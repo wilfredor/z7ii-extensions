@@ -1,0 +1,1168 @@
+# Advanced pixel shift for the Nikon Z 7II: benchmark and evaluation results
+
+All inputs model the Nikon Z 7II (45.7 MP, raw 8288 x 5520, image 8256 x 5504 at left 16 /
+top 8, RGGB, 14-bit, black 1008, white 16383): synthetic frames in real Z 7II NEF containers
+and the two CC0 Z 7II samples from raw.pixls.us (`Z72_0027.NEF`, lossless; `Z72_0031.NEF`,
+packed). Everything was measured with the desktop tool `tools/z7ii_pixelshift`; the
+machine-readable files are in [`results/`](results/). The design is in [DESIGN.md](DESIGN.md).
+**Nothing here ran on a camera.**
+
+## Current state
+
+The core in this tree has these changes over the first version of `ps_core`, all measured
+below:
+
+| change | where | default | effect (synthetic data) |
+|---|---|---|---|
+| G1 same-site motion veto | `ps_merge.c` | on (robust modes) | motion part of `adaptive` +5.0 to +6.4 dB on the chart and +2.2 to +4.0 dB on the image scenes at ISO 100 (pixel-shift pattern, held-out means) |
+| G2 noise model and kernels (consensus noise line, D_tr noise floor, flat-area kernel size) | `ps_align.c`, `ps_merge.c` | on | ISO 1600 +5.6 to +10 dB static on the image scenes; the "high ISO MTF50 collapse" was a metric artefact |
+| G3 band-limited truth (PSNR-BL) | `src/synth.c`, `src/metrics.c` (tool only) | n/a | explains the PSNR drop at 16/32 frames, scale 1 |
+| Dark-block noise constant β | `ps_align.c` | on | model correct in dark areas; PSNR −0.19 to +0.24 dB |
+| Local motion search (tile offsets) | `ps_merge.c` | **off** (`ps_params.local_motion = 0`; desktop `--local-motion`) | +1.4 dB on the chart at 8 frames, but not at 16 frames and −0.1 to −0.4 dB on the image scenes; the camera glue never enables it |
+
+**How to read the tables.** Sections 2–5 show `adaptive` and `handheld` after G1–G3 and
+*before* the β fit, with the pre-G1/G2 `adaptive` value next to it where it explains a
+decision. The β fit moves those values by −0.19 to +0.24 dB; the per-run values of the
+current default are the `*_after` columns of `results/betafix_matrix.csv`. With the local
+search off, the current default is bit-identical to the "before" values of
+`results/motion_local_matrix.csv`. The [held-out validation](#held-out-validation) tables
+(seeds 1–6, two image scenes) were measured with the current code and give both the default
+and the `--local-motion` values.
+
+## Read this first
+
+- **The ground truth is synthetic.** Every quality number below (PSNR, SSIM, false colour,
+  ghosting, MTF50, alignment error) compares a merge with a scene rendered by `src/synth.c`:
+  known sub-pixel shifts, a Gaussian PSF, a 1 px box aperture, RGGB sampling and an
+  approximate Poisson–Gaussian noise model. It is not a measured Z 7II calibration, and
+  there is no real Z 7II pixel-shift series in these tests.
+- **Desktop timings are not camera timings.** They come from an Apple M1 at `-O3`, with
+  large caches and fast RAM. The camera runs the same core sources built for Cortex-A9
+  soft-float, without NEON, on one worker, with synchronous card I/O. Nothing here predicts
+  camera seconds; use the numbers only to compare modes and stages with each other.
+- **The 4 min JPEG / 8 min DNG figures are the upstream project's.** They come from its own
+  16-shot camera test of 2026-12-01 with the legacy merge (`docs/pixel-shift.md:88`,
+  `Version.md:166`). They are not reproduced here.
+- `reference` is multithreaded on macOS (`dispatch_apply_f` in `src/reference.c:92`, all
+  8 cores). `legacy` and the core modes (`fast`, `adaptive`, `handheld`) run on one thread.
+  Comparing `reference` wall time with the others is therefore not like for like.
+- Sections 2–5 use one seed (the default, 1). The seed sets the noise, the IBIS jitter or
+  handheld offsets, the chart's random patches and the motion objects. The spread over
+  seeds 2–6, and a second image scene, are in [Held-out validation](#held-out-validation):
+  on the image scene the standard deviation over seeds is a few hundredths of a dB, on the
+  chart up to 0.8 dB (pixel shift) and 2.6 dB (handheld pattern).
+- The thresholds of G1, G2, the β fit and the local search were tuned on the same synthetic
+  scenes and seed they are evaluated on in sections 2–5. The held-out check is still
+  synthetic data.
+
+## Setup
+
+| item | value |
+|---|---|
+| machine | Apple M1 (8 cores), 16 GB RAM, macOS 15.7.3 (24G419) |
+| compiler | Apple clang 17.0.0 (clang-1700.0.13.5), CMake 4.2.0, Ninja |
+| LibRaw | 0.22.3 (Homebrew), used for the `--scene image` decode only |
+| tool flags | `-O3 -DNDEBUG -std=gnu11 -arch arm64 -Wall -Wextra -mcpu=apple-m1` |
+| core flags | the same plus `-ffreestanding -fno-builtin -Wconversion -Wno-sign-conversion` |
+| build | Release, out of tree, 0 warnings on a clean rebuild |
+| source | upstream commit `3fa532f` (v0.33.0) plus the `advanced-pixel-shift` tree. Source fingerprint, from the repository root: `shasum -a 256 extensions/plugins/pixel_merge/core/*.[ch] tools/z7ii_pixelshift/src/*.[ch] tools/z7ii_pixelshift/CMakeLists.txt \| sort -k2 \| shasum -a 256`. Gap fixes `5da22508…038a40`; β fit `2870dca5…c80b9c`; local search `8c0ef5b6…dff8e7` and `b2133b4b…19a7f7` (held-out runs and bench); local search opt-in `817da7e2…bab7fe`. Later lens-metadata work changed `ps_dng.c`, `ps_lens.c` and the tool, not the merge |
+| tests | `ctest` passing and `scripts/check_core.sh` (Homebrew LLVM + lld) `check_core: OK` at every step; core text 39,935 bytes (first version), 43,717 (gap fixes), 44,025 (β fit), 46,407 (local search), 46,443 (opt-in) |
+| load | Section 1: no other jobs (1-minute load average 2.2 at the start, 3.9–4.5 during the runs, the bench itself). Sections 2–5, the gap-fix, β and local-search runs: other jobs on the machine (load average 7 to 60), so their merge times are rough |
+
+## 1. Bench: 4 × Z72_0031.NEF, all modes, 10 stages
+
+Measured with the gap fixes, the β fit and the local motion search compiled in and enabled.
+The four frames are identical, so the search moves no tile and the output equals the current
+default; the time includes only its gate test. The machine was close to idle: no other jobs, load average 2.2
+at the start of the first run and 3.9–4.5 during the runs (1-minute value, from `uptime`; the
+load is the bench itself, mostly the 8 `reference` threads; the 15-minute value was still
+19–20 from earlier jobs that had finished). The log is `results/bench_real4_load.txt`. An earlier
+run of the first core version on a loaded machine (load 7 to 13) is kept as
+`results/bench_real4_*_firstround.*`; its medians are in the last row of the first table.
+
+Command (run three times without storing the DNG, then once with `--output-dir`; the tool
+deletes each DNG right after timing it):
+
+```sh
+z7ii-pixelshift bench --files Z72_0031.NEF Z72_0031.NEF Z72_0031.NEF Z72_0031.NEF \
+    --algorithms legacy,fast,adaptive,handheld,reference --json F --csv F [--output-dir DIR]
+```
+
+Input: the CC0 raw.pixls.us `Z72_0031.NEF` (8256×5504 active, 14-bit uncompressed,
+85 MB), given four times. The four frames are **identical**, so the true displacement is
+zero. That exercises every stage at full size, but it is not a real pixel-shift series:
+the robustness, local search and fallback paths see no disagreement (no tile is searched
+with a moved offset). Scale is 1 for every mode (the default for 4 frames), output
+8256×5504 = 45.4 MP, DNG 272.6 MB. NEFs are preloaded: stage 1 is the `fread` of 341 MB from
+a warm page cache, stage 2 the decode.
+
+Median of 3 runs without storage, in seconds (min–max in brackets):
+
+| stage | legacy | fast | adaptive | handheld | reference |
+|---|---|---|---|---|---|
+| 1 NEF read | 0.024 (0.024–0.027) | same | same | same | same |
+| 2 RAW decompression | 0.094 (0.094–0.099) | 0.105 (0.104–0.110) | 0.110 (0.109–0.114) | 0.111 (0.110–0.115) | 0.109 (0.108–0.114) |
+| 3 sample normalisation | 0.000 | 0.065 (0.065–0.065) | 0.285 (0.285–0.288) | 0.382 (0.382–0.383) | 0.372 (0.372–0.377) |
+| 4 displacement estimation | 0.000 | 0.002 | 0.005 | 0.078 (0.078–0.078) | 1.181 (1.176–1.182) |
+| 5 alignment | n/a (in 4) | 0.095 (0.094–0.095) | 0.284 (0.284–0.286) | 0.285 (0.284–0.285) | n/a (in 6) |
+| 6 reconstruction | 0.095 (0.095–0.096) | 1.385 (1.384–1.386) | 3.516 (3.515–3.544) | 3.522 (3.521–3.532) | 5.035 (5.028–5.105) |
+| 7 demosaicing | n/a (joint with 6) | n/a | n/a | n/a | n/a |
+| 8 colour processing | n/a (DNG keeps camera RGB) | n/a | n/a | n/a | n/a |
+| 9 DNG generation | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 |
+| 10 storage write | n/a (not stored) | n/a | n/a | n/a | n/a |
+| **total** | **0.214** (0.214–0.223) | **1.676** (1.675–1.684) | **4.224** (4.222–4.266) | **4.419** (4.409–4.422) | **6.759** (6.754–6.836) |
+| MP/s (median) | 212.4 | 27.1 | 10.8 | 10.3 | 6.7 |
+| arena reserved | – | 22.9 MB | 33.1 MB | 47.3 MB | – |
+| arena / heap peak | 1.2 MB (heap) | 19.9 MB | 28.2 MB | 28.3 MB | 2022.1 MB (heap) |
+| allocations | 5 | 55 | 68 | 76 | 423 |
+| first core version, loaded machine: total median | 0.425 | 4.399 | 9.348 | 10.565 | 16.166 |
+
+With `--output-dir` (one run, DNG really written with `F_FULLFSYNC` to the internal SSD,
+then deleted):
+
+| stage | legacy | fast | adaptive | handheld | reference |
+|---|---|---|---|---|---|
+| 9 DNG generation | 0.005 | 0.008 | 0.021 | 0.008 | 0.009 |
+| 10 storage write (272.6 MB) | 0.107 | 0.175 | 0.087 | 0.109 | 0.087 |
+| total | 0.345 | 1.874 | 4.333 | 4.528 | 6.951 |
+
+Process peak RSS over a whole bench run: 2.42 GB (`/usr/bin/time -l`, maximum resident set),
+set by `reference`; before `reference` it was 0.45 GB, most of it the four decoded frames.
+The noise model the core estimated on the reference frame: α 0.420, β 16.75 DN² (all runs).
+
+Notes on the bench:
+
+- **The spread is small**: at most 1 % between runs of the same mode for stages 3–6 and
+  the totals (stages 1–2 up to 13 %, a few ms). The spread of up to 3× in the earlier loaded
+  run was the other jobs on the machine, not the code: on the idle machine every mode is 2.0
+  to 2.6 times faster than those medians, although `adaptive` and `handheld` now do more work
+  (the same-site test, the β fit, the local search gate). The like-for-like cost of the
+  changes is the emulator instruction count (tool README: `adaptive` merge 119.6 → 120.6 M
+  instructions at 4 frames).
+- `reference` runs on 8 threads (`dispatch_apply_f`), the other modes on one, so its wall
+  time is not comparable with theirs.
+- **Stage 9 without storage is 0.000 s** for a reason, not a bug: on a little-endian host
+  `ps_dng_rows` passes the rows straight to the writer (`core/ps_dng.c:385-386`), and with
+  no file there is no copy. With a file it is the copy into the 8 MB output buffer
+  (`OUT_BUFFER_BYTES`, `src/main.c:50`), 5–21 ms.
+- **Stage 10** (0.09–0.18 s for 272.6 MB) is the internal SSD with a full fsync, one run
+  each. It says nothing about an SD or CFexpress card in the camera.
+- **Stages 7 and 8 do not exist as separate steps**: the core reconstructs from the CFA
+  directly (kernel regression), and the DNG keeps linear camera RGB, so there is no colour
+  pass.
+- Reconstruction (stage 6) is 80–83 % of every core mode's time (`fast` 83 %, `adaptive`
+  83 %, `handheld` 80 %). `reference` spends 2 GB of heap at scale 1 with 4 frames.
+- These are M1 desktop timings at `-O3`; they say nothing about camera seconds (see "Read
+  this first").
+
+## 2. Eval: small synthetic chart
+
+Command, for every combination below (`legacy` is skipped on small bursts because it
+needs the full Z 7II geometry):
+
+```sh
+z7ii-pixelshift eval --small --frames N --scale S --iso I [--motion] \
+    --algorithms fast,adaptive,handheld,reference --json F --csv F
+```
+
+Burst: 1024×704 active chart, pixel-shift pattern with 0.03 px IBIS jitter, PSF σ 0.35 px,
+seed 1. Scale 2 is run only for 16 and 32 frames, the series that sample a half-pixel
+lattice. 24 runs in all. The full table is `results/eval_small_chart.csv` (after the gap
+fixes, before the β fit); `results/eval_small_chart_oldcore.csv` has the core before them, measured with the
+same, current tool.
+
+PSNR (all channels, dB) after the gap fixes G1–G3, with `adaptive` before them in its own
+column. `fast` and `reference` did not change. With `--motion`, the static part (outside
+the motion mask) and the motion part are shown as static / motion.
+
+| frames, scale, ISO | fast | adaptive before | **adaptive** | handheld | reference |
+|---|---|---|---|---|---|
+| 4, s1, 100 | 51.72 | 48.51 | **50.37** | 50.37 | 33.62 |
+| 8, s1, 100 | 54.62 | 49.25 | **51.64** | 51.64 | 33.86 |
+| 16, s1, 100 | 42.77 | 42.21 | **42.42** | 42.42 | 34.25 |
+| 32, s1, 100 | 42.75 | 42.21 | **42.41** | 42.41 | 34.30 |
+| 16, s2, 100 | 50.77 | 49.12 | **50.31** | 50.31 | 34.53 |
+| 32, s2, 100 | 52.76 | 50.05 | **51.53** | 51.54 | 34.63 |
+| 4, s1, 100, motion | 51.09 / 32.63 | 47.75 / 34.03 | **49.56 / 42.21** | 49.56 / 42.21 | 32.69 / 42.68 |
+| 8, s1, 100, motion | 53.90 / 33.32 | 48.42 / 36.92 | **50.70 / 43.04** | 50.70 / 43.04 | 32.90 / 43.93 |
+| 16, s1, 100, motion | 41.71 / 33.49 | 41.20 / 37.57 | **41.38 / 42.46** | 41.38 / 42.46 | 33.23 / 44.96 |
+| 32, s1, 100, motion | 41.63 / 31.84 | 41.16 / 37.26 | **41.31 / 43.73** | 41.31 / 43.73 | 33.22 / 45.27 |
+| 16, s2, 100, motion | 50.10 / 30.11 | 48.34 / 34.33 | **49.54 / 40.13** | 49.54 / 40.13 | 33.58 / 44.61 |
+| 32, s2, 100, motion | 52.11 / 30.34 | 49.16 / 35.59 | **50.40 / 42.11** | 50.41 / 42.11 | 33.61 / 44.85 |
+| 4, s1, 1600 | 41.14 | 40.96 | **43.04** | 43.04 | 34.74 |
+| 8, s1, 1600 | 44.13 | 43.57 | **45.58** | 45.58 | 34.40 |
+| 16, s1, 1600 | 41.52 | 41.12 | **41.60** | 41.60 | 34.78 |
+| 32, s1, 1600 | 42.08 | 41.63 | **41.91** | 41.91 | 34.81 |
+| 16, s2, 1600 | 41.12 | 41.07 | **43.64** | 43.64 | 35.19 |
+| 32, s2, 1600 | 44.01 | 43.73 | **46.04** | 46.04 | 35.23 |
+| 4, s1, 1600, motion | 40.61 / 32.36 | 40.39 / 33.67 | **42.69 / 39.40** | 42.69 / 39.40 | 33.83 / 41.41 |
+| 8, s1, 1600, motion | 43.58 / 33.15 | 42.95 / 36.44 | **45.15 / 40.83** | 45.15 / 40.83 | 33.44 / 42.03 |
+| 16, s1, 1600, motion | 40.57 / 33.40 | 40.18 / 37.29 | **40.65 / 40.53** | 40.65 / 40.53 | 33.77 / 42.62 |
+| 32, s1, 1600, motion | 41.07 / 31.81 | 40.63 / 37.12 | **40.89 / 42.20** | 40.89 / 42.20 | 33.75 / 42.14 |
+| 16, s2, 1600, motion | 40.62 / 29.96 | 40.53 / 33.90 | **43.35 / 38.34** | 43.35 / 38.34 | 34.27 / 41.99 |
+| 32, s2, 1600, motion | 43.47 / 30.23 | 43.13 / 35.16 | **45.58 / 40.86** | 45.58 / 40.86 | 34.26 / 41.70 |
+
+Ghosting (lower is better) with motion, ISO 100: `fast` 0.0100–0.0145, `adaptive` and
+`handheld` 0.0032–0.0048 (0.0068–0.0097 before the fixes), `reference` 0.0025–0.0035.
+
+PSNR-BL (gap G3): PSNR against the truth band-limited by a 0.30 output px
+Gaussian, next to the usual point-sampled truth, static runs (point / band-limited):
+
+| frames, scale | ISO 100 fast | ISO 100 adaptive | ISO 1600 fast | ISO 1600 adaptive |
+|---|---|---|---|---|
+| 4, s1 | 51.72 / 42.73 | 50.37 / 43.00 | 41.14 / 39.08 | 43.04 / 40.49 |
+| 8, s1 | 54.62 / 43.14 | 51.64 / 43.31 | 44.13 / 40.77 | 45.58 / 41.80 |
+| 16, s1 | 42.77 / 57.38 | 42.42 / 54.84 | 41.52 / 47.09 | 41.60 / 48.49 |
+| 32, s1 | 42.75 / 59.77 | 42.41 / 55.60 | 42.08 / 50.04 | 41.91 / 50.72 |
+| 16, s2 | 50.77 / 50.14 | 50.31 / 50.08 | 41.12 / 41.05 | 43.64 / 43.65 |
+| 32, s2 | 52.76 / 51.95 | 51.53 / 51.29 | 44.01 / 43.90 | 46.04 / 46.09 |
+
+MTF50 on the slanted edge (cycles per output pixel; truth 0.394 at scale 1, 0.198 at scale
+2), measured with the robust edge fit (see G2 below; the values with the old fit were 0.053–0.066 at scale 2 and ISO 1600 for `fast` and `adaptive`).
+`adaptive` before the gap fixes, with the same fit, in brackets:
+
+| frames, scale | truth | ISO 100: fast / adaptive (before) / reference | ISO 1600: fast / adaptive (before) / reference |
+|---|---|---|---|
+| 4, s1 | 0.394 | 0.390 / 0.389 (0.389) / 0.388 | 0.389 / 0.388 (0.388) / 0.395 |
+| 8, s1 | 0.394 | 0.388 / 0.386 (0.387) / 0.386 | 0.389 / 0.387 (0.388) / 0.388 |
+| 16, s1 | 0.394 | 0.336 / 0.334 (0.334) / 0.388 | 0.334 / 0.335 (0.333) / 0.390 |
+| 32, s1 | 0.394 | 0.335 / 0.333 (0.333) / 0.387 | 0.335 / 0.336 (0.335) / 0.389 |
+| 16, s2 | 0.198 | 0.195 / 0.196 (0.195) / 0.171 | 0.194 / 0.195 (0.194) / 0.178 |
+| 32, s2 | 0.198 | 0.195 / 0.195 (0.195) / 0.171 | 0.194 / 0.194 (0.194) / 0.178 |
+
+Alignment RMS against the truth: core modes 0.007–0.050 raw px in every chart run.
+`reference` 0.074–0.088 px at ISO 100 and 0.56–0.61 px at ISO 1600 (measured only at the
+image centre, see the tool README).
+
+## 3. Eval: real CC0 NEF scene, 16 frames
+
+```sh
+z7ii-pixelshift eval --small --scene image --image Z72_0031.NEF --frames 16 --scale S \
+    --iso I [--motion] --algorithms fast,adaptive,handheld,reference
+```
+
+The scene is `Z72_0031.NEF` decoded with LibRaw, a 2000×1312 active crop. It is still a
+synthetic burst: the real image is only the scene that gets shifted, blurred, sampled
+and noised. 8 runs; full table in `results/eval_image16.csv` (before the fixes:
+`results/eval_image16_oldcore.csv`). MTF50 is not measured (no slanted edge in this scene).
+After the gap fixes, `adaptive` before them in its own column:
+
+| scale, ISO | fast | adaptive before | **adaptive** | handheld | reference |
+|---|---|---|---|---|---|
+| s1, 100 | 60.79 | 63.68 | **63.72** | 63.72 | 61.91 |
+| s1, 1600 | 49.40 | 49.35 | **54.92** | 54.92 | 55.30 |
+| s2, 100 | 55.58 | 60.05 | **62.46** | 62.46 | 61.87 |
+| s2, 1600 | 43.57 | 43.74 | **53.79** | 53.79 | 55.26 |
+| s1, 100, motion (static / motion) | 60.14 / 36.26 | 63.42 / 45.29 | **63.42 / 47.94** | 63.42 / 47.92 | 59.96 / 50.71 |
+| s1, 1600, motion (static / motion) | 48.67 / 36.13 | 48.61 / 44.84 | **54.41 / 45.16** | 54.41 / 45.16 | 54.83 / 49.30 |
+| s2, 100, motion (static / motion) | 54.89 / 32.39 | 59.80 / 42.18 | **62.55 / 44.90** | 62.55 / 44.89 | 59.81 / 49.74 |
+| s2, 1600, motion (static / motion) | 42.95 / 32.30 | 43.45 / 41.58 | **53.20 / 42.89** | 53.20 / 42.89 | 54.81 / 48.64 |
+
+Overall PSNR with motion (s1/s2): ISO 100 `fast` 43.57/39.99, `adaptive` 54.81/52.27
+(52.39/49.55 before), `reference` 56.24/55.75; ISO 1600 `fast` 42.55/38.49, `adaptive`
+50.69/48.97 (47.63/43.07 before), `reference` 53.16/52.96. False colour, static runs:
+`adaptive` 0.0097/0.0129 at ISO 100 (s1/s2) and 0.028/0.032 at ISO 1600, `reference`
+0.012/0.012 and 0.023/0.023, `fast` 0.014/0.028 and 0.056/0.110.
+
+## 4. Handheld displacement pattern (extra)
+
+The pixel-shift pattern never exercises the `handheld` mode's wide search: with it,
+`handheld` and `adaptive` give identical numbers in every run above. So a few runs use
+`--pattern handheld` (random offsets, default ±3 px; `--handheld-px 8` and `24` for larger
+ones). Small chart, ISO 100; full table in `results/eval_handheld_pattern.csv`.
+
+After the gap fixes (`results/eval_handheld_pattern.csv`; before:
+`eval_handheld_pattern_oldcore.csv`), `adaptive` before them in its own column:
+
+| run | fast | adaptive before | **adaptive** | handheld | reference |
+|---|---|---|---|---|---|
+| 8 f, s1, ±3 px | **39.31** | 39.10 | 39.16 | 39.16 | 33.67 |
+| 16 f, s2, ±3 px | **39.78** | 39.44 | 39.51 | 39.51 | 34.21 |
+| 8 f, s1, ±3 px, motion (static / motion) | 38.36 / 33.06 | 38.12 / 36.23 | 38.16 / 36.12 | 38.21 / 36.19 | 32.68 / **43.65** |
+| 16 f, s2, ±3 px, motion | 39.03 / 30.82 | 38.49 / 34.88 | 38.56 / 35.10 | 38.58 / 34.89 | 33.26 / **44.51** |
+| 16 f, s2, ±8 px | 32.27 (3/16 frames used) | 34.01 | 33.97 (14/16, align RMS 2.46 px) | **39.23** (16/16, 0.021 px) | 34.21 |
+| 16 f, s2, ±24 px | 20.93 (4/16, 19.9 px) | 24.25 | 24.41 (11/16, 20.8 px) | **39.55** (16/16, 0.019 px) | 33.62 |
+| image scene, 16 f, s2, ±3 px | 56.51 | 59.31 | 60.77 | 60.77 | **60.86** |
+
+Random offsets almost never put two frames on the same green sites, so the motion test of
+G1 does not apply here; the small changes come from G2. In the ±24 px failure case (11 of
+16 frames used, 20.8 px alignment error) `adaptive` MTF50 went from 0.129 to 0.108.
+
+## 5. Full-size eval, 16 frames
+
+```sh
+z7ii-pixelshift eval --full --frames 16 --iso 100 \
+    --algorithms legacy,fast,adaptive,handheld,reference
+```
+
+Full Z 7II geometry (8288×5520 raw, 8256×5504 active), static chart, scale 2, output
+16512×11008 = 181.8 MP. After the gap fixes: maximum RSS 6.74 GB, peak footprint 7.36 GB
+(`/usr/bin/time -l`), wall time 453 s for the whole command, most of it rendering the burst
+and the two truths (other jobs were running). With the first core version and without the
+band-limited truth: 5.79 GB, 6.28 GB, 288 s.
+
+After the gap fixes (`results/eval_full16.*`; the files of the first core version are
+`eval_full16_oldcore.*`, with the old MTF fit and no PSNR-BL). Values of the first core
+version in brackets where they changed. MTF50 uses the new edge fit for every mode, so the `legacy`
+and `fast` MTF50 changes are the metric, not the merge; their pixels did not change.
+
+| mode | PSNR | PSNR-BL | PSNR-Y | SSIM-Y | false colour | MTF50 (truth 0.198) | align RMS / max (px) | merge time |
+|---|---|---|---|---|---|---|---|---|
+| legacy | 46.65 | 47.04 | 47.05 | 0.9962 | 0.0283 | 0.192 (0.147) | 0.207 / 0.453 | 6.1 s (1.05 s) |
+| fast | 51.92 | 51.24 | **53.73** | 0.9974 | 0.0234 | **0.196** (0.151) | 0.015 / 0.033 | 143.3 s (42.0 s) |
+| adaptive | **52.16** (51.76) | **51.84** | 52.86 (52.46) | **0.9983** (0.9979) | **0.0131** (0.0162) | 0.195 (0.188) | 0.032 / 0.108 | 34.5 s (54.9 s) |
+| handheld | 52.14 (51.73) | 51.82 | 52.84 (52.44) | **0.9983** (0.9978) | **0.0131** (0.0163) | 0.195 (0.189) | 0.079 / 0.163 | 34.6 s (33.0 s) |
+| reference | 34.94 | 35.49 | 33.90 | 0.9559 | 0.0400 | 0.169 | 17.8 / 40.9 (centre) | 77.0 s (89.6 s) |
+
+The merge times were taken under background load (both runs), so they swing by 3× between
+runs (`fast` 42 s then 143 s with identical output) and say nothing about the modes. The `reference`
+centre flow error repeats the known problem described in the tool README: the centre of
+the full chart is flat background, where its tile flow is unconstrained.
+
+## Gap fixes
+
+The first version of the core left three gaps. This section says what was changed for each, how a
+change was accepted, and what it costs. The design side is in [DESIGN.md](DESIGN.md)
+(noise model, tensor, kernel and robustness steps).
+
+**Acceptance rule.** The eval matrix of sections 2–4 (small chart at 4/8/16/32 frames,
+ISO 100/1600, motion on/off, scale 1/2; image scene at 16 frames; handheld pattern) is run
+after each change. A change is kept only if it improves its target and no configuration
+loses more than 0.3 dB PSNR (all, static or motion part), and alignment error and MTF50 do
+not get worse. Every step was compared with the step before it, with the same tool and
+metrics. Per-step `adaptive` numbers are in `results/gapfix_steps.csv`.
+
+### G3: 16 and 32 frames below 8 frames at scale 1 (evaluation)
+
+- **Cause.** At scale 1 the output pixels sit exactly on the raw sites. A 4 or 8 frame
+  series samples every channel at those sites and nowhere else, so it reproduces the
+  point-sampled truth, aliasing included: the chart's zone plate and sub-2 px bars put
+  energy above the raw Nyquist limit into both in the same way. A 16 or 32 frame series
+  adds half-pixel samples between output pixels; the kernel regression blends them in, which
+  band-limits the output. Against an aliased truth that reads as error.
+- **Change (tool only, no core change).** `synth.c` also renders a band-limited truth
+  (the fine scene through a 0.30 output px Gaussian before sampling) and `eval` reports
+  PSNR-BL against it, in the table, the JSON (`psnr_bl_db`) and the CSV.
+- **Result.** Against the band-limited truth the order flips: `fast` at scale 1, ISO 100
+  scores 42.73 / 43.14 dB at 4 / 8 frames and 57.38 / 59.77 dB at 16 / 32 frames (`adaptive`
+  43.00 / 43.31 against 54.84 / 55.60). The point-truth PSNR drop at scale 1 is therefore
+  the metric, not lost detail.
+- **What remains.** MTF50 at scale 1 is still lower with 16/32 frames (0.334 against
+  0.386–0.390 at 4/8 frames, truth 0.394): the half-pixel samples do soften the edge at
+  scale 1. That is the price of using them at that scale; scale 2, the tool's and the
+  camera glue's default for 16+ frames, keeps MTF50 at 0.194–0.196 against 0.198.
+
+### G2: high ISO (MTF50 collapse, scale 2 worse than scale 1)
+
+The first analysis blamed the denoise blend at `core/ps_merge.c:272`. Taken apart, the gap had
+three separate causes, one of them in the metric:
+
+1. **Metric.** `mtf50_slanted_edge` fitted the edge line to the per-row derivative peak.
+   At ISO 1600 the noise moved those peaks, the fitted slope came out wrong and the
+   super-sampled edge profile was smeared. The fit now uses rows averaged over 5 rows and
+   only the part of the derivative above 4 robust sigmas of its noise. With the new fit
+   `fast` and `adaptive` read 0.194–0.195 at scale 2 and ISO 1600 (truth 0.198), not
+   0.053–0.066. The MTF50 "collapse" was a measurement artefact; every MTF50 in this file
+   uses the new fit.
+2. **Noise model (F4).** The least-squares fit through all brightness bins followed the
+   texture in textured bins: α 30.4 on the ISO 100 chart (truth 0.55), 38.9 at ISO 1600
+   (truth 8.75), and on the image scene β 3,795 DN² with α 0.01. A consensus line search
+   (the line through two bins that most bins agree with, then a least-squares refit on
+   those) now gives α 0.54 / 9.7 on the chart and 0.53 / 8.3 on the image. β is still
+   too high (170 to 2,300 DN² against about 3 to 16 in the simulation). The alignment
+   weights keep the old fit, because the new one raised alignment error by up to 0.013 px.
+3. **Tensor and kernel (F1, F2).** The fixed tensor threshold D_tr (60 s-units) lies below
+   the edge strength of pure noise at ISO 1600 (about 100), so every pixel was treated as an
+   edge and the denoise kernel never switched on. D_tr now has a floor of 12 · 8·√α. With
+   16+ frames at scale 2 the automatic k_detail is halved (0.15 px), and that also halved the
+   flat-area kernel; the flat-area kernel now stays 0.9 px.
+
+Tried and dropped: a fixed 0.5 px fallback kernel for rejected samples (+0.4 dB in moving
+areas at ISO 100, −0.6 dB at ISO 1600 on the image scene).
+
+**Result (`adaptive`, static PSNR):** image scene ISO 1600 49.35 → 54.92 dB at scale 1 and
+43.74 → 53.79 dB at scale 2, now within 0.4 and 1.5 dB of `reference`; image scale 2 ISO 100
+60.05 → 62.46 dB (above `reference`, 61.87). Chart: +0.2 to +2.6 dB in every run.
+Scale 2 is still 1.1 dB below scale 1 on the image at ISO 1600 (5.6 dB before).
+
+**Order.** Applied alone, on the old core, G2 lost 0.4–1.0 dB in the motion part of 9
+chart runs (it smooths moving content harder), so it failed the rule. It was accepted on top
+of G1, where no run loses more than 0.3 dB.
+
+### G1: motion
+
+- **Cause.** The quad-mean robustness test cannot see a ripple or texture change that stays
+  within the local variance, so most samples of the other frames were kept inside moving
+  regions, and `adaptive` trailed `reference` by 4.5–10.3 dB there.
+- **Change.** A same-site test in the merge: frames whose global displacements differ by
+  an even-sum integer vector sample the same green sites, so their green difference is noise
+  only, with no aliasing. Each frame is tested against the reference if it is same-site
+  with it, otherwise against another frame of its own site class; a 3×3-quad window with a
+  mean z² above 5 sets that quad's weight to 0 for both frames, and two independent hits
+  against the reference set it to 0 for every frame. Full description in DESIGN.md.
+- **Tried and dropped:** vetoing every frame on any hit (it failed the `test_core_merge`
+  transient-ghost test: ghost 0.058 against 0.003 before); a one-quad dilation of the veto
+  (−0.3 to −0.7 dB in static areas next to moving objects).
+- **Measured alone** (old noise model) it gains only 0.06–0.36 dB in the motion part: with α
+  overestimated 30–55× the z² threshold is almost never reached. It needs the noise model of
+  G2. Static PSNR does not change by more than 0.07 dB.
+- **Result with G2** (`adaptive`, motion part): chart 34.0–37.6 → 40.1–43.7 dB at ISO 100
+  and 33.7–37.3 → 38.3–42.2 dB at ISO 1600; image scene 45.29 / 42.18 → 47.94 / 44.90 dB at
+  ISO 100 (s1 / s2), 44.84 / 41.58 → 45.16 / 42.89 dB at ISO 1600. Ghosting on the chart at
+  ISO 100: 0.0068–0.0097 → 0.0032–0.0048 (`reference` 0.0025–0.0035).
+- **What remains.** `reference` still leads inside moving regions in all but one run: by
+  up to 4.5 dB on the chart (level at 32 frames, scale 1, ISO 1600) and by 2.8–5.8 dB on the
+  image scene. On the chart at 8 frames, ISO 100, `adaptive` is now 0.9 dB behind it (7.0
+  before). The test only exists for the pixel-shift pattern;
+  random handheld offsets give no same-site pairs.
+
+### Whole matrix
+
+Final against the old core with the same tool (`eval_*_oldcore.csv` against `eval_*.csv`):
+
+- PSNR: no configuration of `adaptive` or `handheld` loses more than 0.3 dB in the whole
+  image, the static part or the motion part, on the chart, the image scene or the handheld
+  pattern. `fast` is bit-identical (its pixels and the `fast` emulator hashes did not change).
+- Alignment RMS and max, centre and grid: unchanged in every run (largest increase 0.0000 px).
+- MTF50: largest drop 0.002 (chart); 0.129 → 0.108 in the handheld ±24 px run, where
+  `adaptive` alignment had already failed (20.8 px RMS, 11/16 frames).
+- `adaptive` is now above `fast` on the static chart at ISO 1600 in 5 of 6 configurations
+  (32 frames scale 1: 41.91 against 42.08 dB), and still 0.3–3.0 dB below it at ISO 100.
+
+### Memory and emulator
+
+- **Arena** (`ps_job_memory`, full Z 7II, 10^6 bytes): `adaptive` ×1 band 64 29.3 → 33.0 MB,
+  band 8 9.3 → 11.5 MB; ×2 band 64 37.4 → 40.2 MB, band 8 10.7 → 12.8 MB. The test needs a
+  second frame buffer for pairs that do not include the reference. `motion_pairs = 0`
+  drops it (×1 band 8: 9.5 MB) and keeps only the tests against the reference: about the
+  same result at 8 and 32 frames on the chart, weaker at 16 frames (chart 16 f s2 ISO 1600
+  motion part 34.20 dB instead of 38.34; image s1 ISO 100 45.71 instead of 47.94). `fast`
+  is unchanged. Full table in CAMERA_INTEGRATION.md.
+- **Camera glue.** The arena ladder now runs twice: with pairs at bands 64/32/16/8, then
+  without. Host harness: `adaptive` ×1 fits with pairs down to 13 MiB of free pool 0, without
+  pairs at 12 MiB, and fails cleanly at 11 MiB (before the fixes it would still have fitted
+  at 11 MiB). Camera and desktop output still identical on both NEFs.
+- **Emulator** (`emu/run.sh`, QEMU cortex-a7): all hashes bit-identical to the host. Merge
+  instructions `adaptive` 4 frames 119.6 → 120.2 M, 16 frames scale 2 797.2 → 872.4 M
+  (+9 %, the motion test). `fast` 45.1 → 45.4 M and 506.2 → 509.1 M (its output hash is
+  unchanged). Details in the tool README.
+- **Core text** 39,935 → 43,717 bytes; still integer-only, no runtime division, no static
+  mutable state (`check_core.sh` OK). `psa_noise_estimate` keeps two 64-entry int64 arrays
+  on the stack: 1,176 B instead of 120 (`-fstack-usage`, Cortex-A9 flags), which makes the
+  deepest camera call chain about 4.5 KB instead of 4.2 KB (CAMERA_INTEGRATION.md).
+
+## Noise constant β
+
+**Target.** After the gap fixes the noise model var(x) = α·x + β had a good α but a β 10–100
+times too high (G2 above). β is the read-noise variance; it matters in dark areas, where it
+is not small next to α·x.
+
+**Optical black: not available.** The Z 7II raw is 8288 × 5520 with the active area at
+left 16, top 8 (8256 × 5504), so there are 16 columns left and right and 8 rows top and
+bottom outside it. On both CC0 NEFs (`Z72_0027.NEF`, lossless, and `Z72_0031.NEF`, packed,
+ISO 100, MakerNote black 1008 on all four sites) these samples are illuminated image, not
+optical black:
+
+| margin (Z72_0027 / Z72_0031) | G1 mean (DN) | minimum (DN) | variance of the samples (DN²) |
+|---|---|---|---|
+| top 8 rows | 3801 / 5574 | 2545 / 3873 | 527,063 / 541,928 |
+| left 16 columns | 2400 / 2427 | 1106 / 1103 | 1,642,404 / 1,745,352 |
+| right 16 columns | 2191 / 2427 | 1100 / 1086 | 914,600 / 1,465,031 |
+| bottom 8 rows | 1578 / 1576 | 1183 / 1184 | 16,610 / 14,631 |
+
+Every margin sample is above the black level, the row and column means continue those of
+the adjacent active rows and columns without a step, and the variance is scene variance, not
+read noise. The NEF does not store masked pixels; the margin is just the part of the image
+that the default crop drops. So read noise cannot be measured there, and the synthetic
+generator was left as it is: it already renders the margin as scene (the chart's neutral
+0.18 surround) with the same noise, which is what the real files show.
+
+**Change (core, `psa_noise_dark_beta` in `ps_align.c`).** α stays the consensus value. β is
+the 20th percentile (with the same bias correction, ×277/256, as the bins) of
+var_k − α·mean_k over the darkest 1/256 of the usable 16×16-quad blocks of the reference
+frame, at least 32 blocks, floor 0.25 DN². Texture only adds variance, so this is an upper
+bound of β up to the estimator's noise; an error in α moves it so that the model stays right
+at the darkest level the frame has. It replaces the intercept of the line. Integer only,
+no division in the loop (one `ps_udiv32` for the quantile index), no new arena (it reuses the
+block scratch of the noise pass), 8 more bytes of stack. The alignment weights keep their own
+line (`align_noise`), so alignment is bit-identical.
+
+Tried and dropped: the darkest 1/32 (at least 8 blocks), and capping β at the line's
+intercept. On the synthetic scenes both gave about the same values, but on the real NEFs the
+darkest 1/32 reaches 245 DN, where real shadows carry texture: β 89 and 116 DN² instead of
+20 and 17 with 1/256. The cap kept the intercept where the line fell to its through-origin
+fallback (β 0.25 on a dark-patch test with β = 100). Measured β against the truth of the
+generator (truth: σ_r² + 1/12 of rounding; α 0.547 / 8.75 / 35):
+
+| scene, ISO | β before (DN²) | β after (DN²) | truth (DN²) | model / truth at the darkest block, before → after |
+|---|---|---|---|---|
+| chart, 100 | 270.2 | 47.6 | 3.4 | 2.06 → 1.17 (x = 449 DN) |
+| chart, 1600 | 1,407.6 | 0.25 (floor) | 16.3 | 1.46 → 1.10 |
+| chart, 6400 | 5,878.6 | 0.25 (floor) | 36 | 1.54 → 1.16 (x = 439 DN) |
+| image, 100 (static / motion) | 170.4 / 179.2 | 162.4 / 158.3 | 3.4 | 2.66 → 2.58 (x = 175 DN) |
+| image, 1600 | 2,307 / 2,573 | 237 / 247 | 16.3 | 2.44 → 1.09 |
+| image, 6400 | 7,148 / 11,073 | 392 / 541 | 36 | 2.10 → 1.02 |
+| `test_core_align` dark patch (24 DN), α 0.5 | 126.8 | 5.5 | 9 | — |
+| `test_core_align` dark patch (24 DN), α 8 | 0.25 (floor) | 100.4 | 100 | — |
+| real `Z72_0027.NEF`, ISO 100 | 26.9 | 19.7 | unknown | — |
+| real `Z72_0031.NEF`, ISO 100 | 108.3 | 16.8 | unknown | — |
+
+The chart's darkest blocks are about 450 DN above black, where α·x is 250 times β at ISO 1600:
+β is not resolvable there and falls to the floor, which is under 1 % of the variance at that
+level. On the image scene at ISO 100 the darkest blocks hold the source NEF's own shadow
+noise and texture, which the synthetic burst treats as static scene, so no single-frame
+estimate can get near 3.4 there. On the real NEFs the flattest of the darkest blocks (about
+100 DN, variance 40–45 DN² against α·x ≈ 42) suggest a read-noise variance of a few DN²; the
+estimate of 17–20 is still above that. A real Z 7II read-noise calibration (dark frames per
+ISO) has not been done. `test_core_align` has the dark-patch cases as a check (β must land in
+3–20 and 40–220 DN²).
+
+**Sensitivity.** Forcing the true β into the merge (desktop experiment, not kept) moved
+`adaptive` by −0.22 to +0.22 dB on six representative runs, with the largest loss on the
+image scene at scale 2, ISO 1600, motion part: the merge thresholds were tuned with the
+inflated β. β matters little at these brightness levels; the change is about a correct model
+in dark areas, not about PSNR.
+
+**Acceptance (whole matrix, same 39 runs as sections 2–4, `fast`/`adaptive`/`handheld`,
+`results/betafix_matrix.csv`).**
+- PSNR: worst change −0.19 dB (image scene, 16 frames, scale 2, ISO 1600, motion part;
+  static part of that run −0.11, whole image −0.17); every other run within −0.14 dB. Gains
+  in the chart's motion part at ISO 1600: +0.04 to +0.24 dB in all six runs (+0.17 to +0.24
+  at 4, 8 and 16 frames), with ghosting slightly lower. No configuration loses more than 0.3 dB in
+  the whole image, the static part or the motion part.
+- `fast`: bit-identical in every run (it does not use the noise model; emulator hashes
+  unchanged).
+- Alignment RMS and max, centre and grid: identical in every run.
+- MTF50: largest drop 0.0014 (chart, 4 frames, scale 1, ISO 100, motion: 0.3886 → 0.3872);
+  the others within ±0.0009.
+- Full-size chart, 16 frames, scale 2, ISO 100 (`eval --full`, `adaptive` only): 52.164 →
+  52.162 dB, PSNR-BL 51.843 → 51.841, MTF50 0.1952 and alignment unchanged; maximum RSS
+  5.26 GB.
+- `ctest` 14/14 (134 s, with the new dark-patch cases in `test_core_align`), 0 warnings on a
+  clean rebuild, `check_core: OK (4 objects)`, core text 43,717 → 44,025 bytes.
+- Emulator (`emu/run.sh`, QEMU cortex-a7 and vexpress-a9): all hashes bit-identical to the
+  host. `fast` hashes unchanged; `adaptive` RGB 4 frames `a02db22ceae86801`, 16 frames scale 2
+  `d89f48b94c048935` (masks and fields unchanged). Align instructions change by at most
+  0.1 M (the dark-block selection), merge `adaptive` 120.2 → 120.3 M (4 frames) and 872.4 → 872.8 M (16 frames,
+  scale 2) on cortex-a7.
+- Camera glue harness (`COMPARE=1`, 4 frames, both NEFs): reader 0 mismatches, camera and
+  desktop identical; `fast` unchanged, `adaptive` lossless `5dcf83c0cbd1e5ab`, packed
+  `81e2a6a3301cc419`. Arena unchanged (adaptive ×1: 33.0 MB at band 64, 11.5 MB at band 8,
+  9.5 MB without pairs); pool ladder the same (13 MiB → band 8 with pairs, 12 MiB → without
+  pairs, 11 MiB → `MERGE_MEMORY_ERROR`).
+- Module build (`extensions/build_modules.py --output`): OK, 701,884 bytes.
+- The bench text report now prints the estimated α and β of the reference frame.
+
+## Local motion compensation
+
+**Target.** Inside moving regions `reference` led `adaptive` by up to 4.5 dB on the chart and
+2.8–5.8 dB on the image scene with the pixel-shift pattern, and by 3.0–9.4 dB (chart) and
+5.0–7.1 dB (image) with the handheld pattern, where the same-site test of G1 never applies.
+This section finds what `reference` does differently and ports it to the core.
+
+**What `reference` does differently.** Its robustness (`src/reference.c`, IPOL v1.2.2 style)
+works on half-resolution guides (R, mean G, B per quad) like the core: 3×3 local means of the
+reference and of the warped frame, Dodgson interpolation; d² with a shrinkage term
+dp²·(dp²/(dp²+dt²))², dt² = 0.14·noise; s² = Σ max(var_ref, 0.835·noise) over the channels;
+R = clamp(S·exp(−d²/s²) − 0.12, 0, 1) with S = 2 where the 3×3 tile flow spreads by more than
+0.8 px and 12 elsewhere; a 5×5 raw px min filter; the other frames are dropped where the summed
+R is below 8(N−1)/19, and the reference is then merged with an 8× wider kernel. The core uses
+σ² = max(var_ref, var_warped) + noise/4.5 + unresolved detail, exp2, a 3×3 quad min filter and
+a fallback threshold of (N−1)/4. The decisive difference is not in that list: `reference`
+aligns every 16–32 px tile of every frame on its own (block matching plus ICA), so a moving
+object is followed and merged, while the core field is global (affine plus a smooth residual on
+a 512 px grid) and can only reject it. Measured on four runs (`results/motion_ablation.csv`):
+
+| `reference` variant, motion part (dB) | chart, handheld ±3, 8 f, ISO 100 | image, handheld ±3, 8 f, ISO 100 | chart, pixel shift, 16 f s2, ISO 100 | image, pixel shift, 16 f s2, ISO 1600 |
+|---|---|---|---|---|
+| as is | 43.65 | 50.28 | 44.61 | 48.64 |
+| S fixed at 12 (no flow switch) | 42.59 | 50.23 | 43.18 | 48.49 |
+| no accumulated-robustness fallback | 43.23 | 50.38 | 43.97 | 48.63 |
+| one global flow (median of the tile flows) | **35.29** | **44.86** | **35.64** | **44.81** |
+| core `adaptive` before this change | 36.11 | 44.06 | 40.15 | 42.69 |
+
+With a global flow `reference` falls to the core's level or below. The opposite experiment
+agrees: the `reference` statistic ported into the core (desktop experiment, float, all parts:
+shrinkage, s² floor, no warped variance or detail term, exp, ratio of sums) gained 0.9 dB on
+average in the motion part of 16 runs but cost up to 13.8 dB in static aliased chart areas;
+each part alone gained 0.0–1.2 dB and lost up to 13.8 dB static, or lost in motion (ratio of
+sums −0.7 dB). The reference-style fallback gained 0.5 dB and lost 0.5 dB static; a stricter
+test near rejected quads gained 0.2 dB and lost 1.3–1.6 dB static. None of them was kept. So
+the part of `reference` that matters is its local alignment, and that is what was ported.
+
+**Change (core, `ps_merge.c`, `mg_local`, robust modes only, both patterns).** For each
+non-reference frame and each 16×16 raw px tile of the band (8×8 quads):
+1. After the usual robustness pass, a tile is searched if its mean R (before the min filter) is
+   below 250/255, and, for a frame that has a same-site partner (pixel-shift pattern), if the
+   pair test of G1 found motion in it: with that pattern the field is exact elsewhere, and
+   searching aliased static tiles cost up to 3 dB static.
+2. Integer block search on the quad guide (R2, G2, B2, black-subtracted, bilinear between
+   quads), SSD over the tile, on top of the field: ±24 raw px in 2 px steps on every other quad,
+   then 1, ½ and ¼ px steps on all quads. Vertically the search only reaches the rows the
+   frame buffer already holds for the band (about 6–8 rows beyond the field range); 26 more rows
+   per buffer (+1.7 MB at full size with pairs) changed the motion part by −0.2 to +0.1 dB.
+3. The offset is kept if it is not zero, halves the SSD of the field, and a neighbouring tile
+   found the same offset within ¼ px. Single tiles were spurious matches on periodic or aliased
+   texture (bars, zone plate): −0.5 dB static on the handheld chart without this rule.
+4. If a tile moved, the frame is warped again with the tile offsets and tested again. In a
+   moved tile the same-site veto is skipped (it saw the unmoved frame) and σ² is
+   max(0.4·var_ref, 1.5·noise), without the warped variance and the detail term: the moved
+   samples must agree with the reference, not just stay within its texture. The min filter,
+   coverage and accumulation then use the moved positions.
+
+Tried and dropped: a uniqueness test on the search (best below 60–85 % of the best offset
+2 px away), which removed the good offsets on edges with an aperture problem (gain 1.2 →
+0.1–0.3 dB); choosing per quad between field and offset (−1.3 to −7.8 dB: it kept the field
+samples at object borders that the lenient test does not reject); a per-tile noise floor on the
+SSD gain and propagation of neighbour offsets (no gain or worse at ISO 1600); acceptance at
+30 % of the SSD (worse at ISO 1600); a stricter σ² (0.15×) or the same σ² without the 0.4
+factor (−0.4 to −0.6 dB on the image scene at scale 2).
+
+Integer only, no division, no new libc use; arena +10.6 to +18.3 KB (tile offsets and a
+scratch byte per tile), no extra frame rows; stack `mg_band` 376 → 384 B, `ps_merge` 824 →
+840 B, new leaf `mg_tcost` 160 B (deepest chain unchanged, the align path).
+
+**Result, motion part of `adaptive` (`handheld` within 0.05 dB in the same runs), ISO 100/1600,
+4/8/16/32 frames (scale 1 at 4/8, scale 2 at 16/32), before → after, with `reference` and
+ghosting:**
+
+| scene | pattern | frames, scale, ISO | adaptive motion part (dB) | reference | ghosting |
+|---|---|---|---|---|---|
+| chart | pixel shift | 4, s1, 100 | 42.26 → **43.02** | 42.68 | 0.0038 → 0.0032 |
+| chart | pixel shift | 8, s1, 100 | 43.07 → **44.36** | 43.93 | 0.0034 → 0.0025 |
+| chart | pixel shift | 16, s2, 100 | 40.15 → **40.84** | 44.61 | 0.0049 → 0.0041 |
+| chart | pixel shift | 32, s2, 100 | 42.10 → **43.47** | 44.85 | 0.0040 → 0.0029 |
+| chart | pixel shift | 4, s1, 1600 | 39.56 → **39.76** | 41.41 | 0.0059 → 0.0059 |
+| chart | pixel shift | 8, s1, 1600 | 41.05 → **41.27** | 42.03 | 0.0050 → 0.0049 |
+| chart | pixel shift | 16, s2, 1600 | 38.56 → **38.60** | 41.99 | 0.0065 → 0.0064 |
+| chart | pixel shift | 32, s2, 1600 | 40.90 → **41.51** | 41.70 | 0.0054 → 0.0050 |
+| chart | handheld ±3 | 4, s1, 100 | 34.28 → **35.66** | 41.90 | 0.0101 → 0.0084 |
+| chart | handheld ±3 | 8, s1, 100 | 36.11 → **37.68** | 43.65 | 0.0080 → 0.0065 |
+| chart | handheld ±3 | 16, s2, 100 | 35.09 → **36.62** | 44.51 | 0.0090 → 0.0071 |
+| chart | handheld ±3 | 32, s2, 100 | 41.85 → **43.01** | 44.82 | 0.0042 → 0.0033 |
+| chart | handheld ±3 | 4, s1, 1600 | 34.34 → **34.94** | 41.42 | 0.0108 → 0.0100 |
+| chart | handheld ±3 | 8, s1, 1600 | 35.57 → **35.66** | 41.65 | 0.0091 → 0.0090 |
+| chart | handheld ±3 | 16, s2, 1600 | 34.43 → **34.85** | 41.82 | 0.0104 → 0.0098 |
+| chart | handheld ±3 | 32, s2, 1600 | 36.51 → **37.57** | 41.55 | 0.0083 → 0.0073 |
+| image | pixel shift | 4, s1, 100 | 45.70 → 45.76 | 48.86 | 0.0021 → 0.0021 |
+| image | pixel shift | 8, s1, 100 | 47.09 → 46.97 | 50.76 | 0.0018 → 0.0019 |
+| image | pixel shift | 16, s2, 100 | 44.90 → 44.77 | 49.74 | 0.0023 → 0.0024 |
+| image | pixel shift | 32, s2, 100 | 46.38 → 46.34 | 50.17 | 0.0020 → 0.0020 |
+| image | pixel shift | 4, s1, 1600 | 42.02 → 42.02 | 47.18 | 0.0045 → 0.0045 |
+| image | pixel shift | 8, s1, 1600 | 43.81 → 43.80 | 48.59 | 0.0036 → 0.0036 |
+| image | pixel shift | 16, s2, 1600 | 42.69 → 42.68 | 48.64 | 0.0042 → 0.0041 |
+| image | pixel shift | 32, s2, 1600 | 43.73 → 43.74 | 48.84 | 0.0038 → 0.0037 |
+| image | handheld ±3 | 4, s1, 100 | 41.97 → 42.11 | 48.63 | 0.0040 → 0.0039 |
+| image | handheld ±3 | 8, s1, 100 | 44.06 → 44.28 | 50.28 | 0.0034 → 0.0033 |
+| image | handheld ±3 | 16, s2, 100 | 42.74 → 42.70 | 49.87 | 0.0039 → 0.0037 |
+| image | handheld ±3 | 32, s2, 100 | 45.22 → 45.21 | 50.21 | 0.0025 → 0.0025 |
+| image | handheld ±3 | 4, s1, 1600 | 41.79 → 41.90 | 47.02 | 0.0044 → 0.0044 |
+| image | handheld ±3 | 8, s1, 1600 | 43.14 → 43.35 | 48.50 | 0.0037 → 0.0037 |
+| image | handheld ±3 | 16, s2, 1600 | 42.88 → 42.68 | 48.74 | 0.0041 → 0.0041 |
+| image | handheld ±3 | 32, s2, 1600 | 43.74 → 43.73 | 48.88 | 0.0037 → 0.0037 |
+
+- **Chart:** +0.04 to +1.87 dB in the motion part with the pixel-shift pattern and +0.09 to
+  +1.57 dB with the handheld pattern, ghosting down by up to 28 %. With the pixel-shift pattern
+  at ISO 100 `adaptive` now beats `reference` in the motion part at 4, 8 and 32 frames, scale 1
+  (and at 32 frames, scale 1, ISO 1600); the largest remaining gap with that pattern is 3.8 dB
+  (16 frames, scale 2, ISO 100). With the handheld pattern the gap is still 1.8–7.9 dB (it was
+  3.0–9.4).
+- **Image scene: no gain** (−0.20 to +0.21 dB, ghosting unchanged). The gap to `reference`
+  stays 2.9–6.0 dB (pixel shift) and 5.0–7.2 dB (handheld). What the crops showed: before the
+  change most of the error is a ghost of the person's and the car's outline (frames whose
+  object sits 1–7 px away pass the 3×3-mean test where the object edge meets a low-contrast
+  background); `reference` has none. Earlier variants that moved more tiles did remove part of
+  that ghost (up to +1.2 dB on one run) but left blocky window-edge artefacts on the car, with
+  the tile offsets of the bilinear quad guide, and lost up to 7.8 dB elsewhere; the kept rules
+  move few tiles on this scene. Why the moved car tiles carry those artefacts was not settled; a
+  finer search (1/8 px) changed nothing. `reference` aligns at full resolution with sub-pixel
+  ICA per tile.
+- Read the gains as the chart's: its moving objects (car, person) are rigid translations,
+  exactly what a tile offset models.
+
+**Acceptance (the 39 runs of sections 2–4, `adaptive` and `handheld`, plus the 20 extra motion
+runs above, `results/motion_local_matrix.csv`).**
+- PSNR: worst change −0.20 dB (image, handheld ±3, 16 frames, scale 2, ISO 1600, motion part;
+  whole image −0.14), static parts within −0.07 dB, every other run within −0.14 dB. Every
+  static run of section 2 and 3 is bit-identical in PSNR (the pixel-shift pattern searches only
+  where the pair test fired); handheld-pattern static runs within ±0.12 dB (the ±24 px failure
+  case +0.12). No configuration loses more than 0.3 dB in the whole image, the static part or
+  the motion part. `fast` is not affected (not a robust mode).
+- Alignment RMS and max, centre and grid: identical in every run (pass 1 is unchanged).
+- MTF50: no drop in any run (largest change +0.001).
+- Rejected candidates before this one, on the same matrix: without the neighbour test
+  (−0.5 dB static, handheld chart, 32 frames), without the pixel-shift gate (−3.1 dB static,
+  chart 8 frames), with the lenient σ² in moved tiles (−0.4 dB motion part, image scale 2).
+- `ctest` 14/14 (115 s), 0 warnings on a clean rebuild, `check_core: OK (4 objects)`, core text
+  44,025 → 46,407 bytes.
+- Emulator (`emu/run.sh`, cortex-a7 and vexpress-a9): all hashes bit-identical to the host and
+  unchanged (the emulator burst is static, so no tile moves there; the moved-tile path is
+  checked host-side only, by `ctest` and this matrix). Merge `adaptive` 120.3 → 120.6 M
+  instructions (4 frames) and 872.8 → 867.3 M (16 frames, scale 2) on cortex-a7; arena need of
+  the emulator job +704 to +832 bytes.
+- Camera glue harness (`COMPARE=1`, 4 frames, both NEFs): reader 0 mismatches, camera and
+  desktop identical, hashes unchanged (identical frames: no motion); arena adaptive ×1
+  33,032,320 → 33,050,624 bytes at band 64; pool ladder unchanged (13 MiB → band 8 with pairs,
+  11.5 MB; 12 MiB → band 8 without pairs; 11 MiB → `MERGE_MEMORY_ERROR`).
+- Module build (`extensions/build_modules.py --output`): OK, 701,884 → 704,252 bytes, BSS
+  unchanged.
+
+**Cost.** A searched tile costs about 10,000 bilinear quad samples for the coarse step and
+1,600 for the refinement. On the small evals 0 % (pixel-shift static), 3–5 % (handheld static)
+and up to 10 % (handheld, image, ISO 1600, motion) of the tile visits were searched. Desktop
+merge time of `adaptive` went up by a median 1.5× (static runs) and 2.0× (motion runs), from
+0.6× to 7.8× in single runs, measured on a machine with a load average of 20–60 from other
+jobs, so these ratios are rough. The camera cost was not measured: the emulator burst has no
+moving tile.
+
+## Held-out validation
+
+**Why.** The thresholds of the gap fixes (G1, G2), of the β fit and of the local motion search
+were tuned on seed 1 of two scenes, the chart and `Z72_0031.NEF`, and scored on the same runs.
+This section checks them on data they were not tuned on, with the same core code.
+
+**Matrix (desktop, `eval --small`, 240 runs).**
+- Seeds 2–6 are held out; seed 1 is run too, for comparison with the tables above. The seed
+  sets the noise, the IBIS jitter (pixel shift) or the random offsets (handheld pattern), the
+  chart's random patches and the motion objects.
+- Scenes: the chart; `Z72_0031.NEF` (the tuning image, new seeds); `Z72_0027.NEF`, the other
+  CC0 NEF, as a held-out image scene (same crop rule, 2000×1312 active; it was never used for
+  tuning).
+- 8 frames (scale 1) and 16 frames (scale 2), ISO 100 and 1600, motion on and off.
+- Pixel-shift pattern on all three scenes; handheld pattern (±3 px) on the chart and
+  `Z72_0027`.
+- Modes `fast`, `adaptive`, `handheld`, `reference`.
+- Each new feature switched off in turn, in the same process on the same burst (a desktop-only
+  build with a runtime switch in a copy of the core, not kept): the local motion search; the dark-block β (β back to the line intercept); the G1 same-site veto
+  (no same-site partners, with the local search also off, since its gate uses them); the G2
+  noise floor of D_tr. "Gain of a feature" below is the PSNR with it minus the PSNR without it,
+  paired by seed. G2's consensus noise line and flat-area kernel were not switched off.
+
+At seed 1 the build without the local search reproduces the "before" values of
+[Local motion compensation](#local-motion-compensation)
+(motion part: chart pixel shift 43.07, 41.05 and 40.15 dB at 8 f ISO 100, 8 f ISO 1600 and
+16 f ISO 100; `Z72_0031` 44.90 and 43.81 dB; handheld chart 8 f 36.11 dB), and the current
+build reproduces the "after" values (44.36, 40.84, 44.77 dB).
+
+All values are in `results/heldout_runs.csv` (one row per run and mode or variant),
+`results/heldout_summary.csv` (mean, sd, min, max over seeds 2–6 and the seed-1 value, per
+configuration, mode and metric) and `results/heldout_ablation.csv` (the same for the gain of
+each feature).
+
+### Spread and seed 1
+
+PSNR in dB, mean ± sd over seeds 2–6, with seed 1 in brackets. Pixel-shift pattern, static
+runs, whole image:
+
+| scene | frames, scale, ISO | fast | adaptive | handheld | reference |
+|---|---|---|---|---|---|
+| chart | 8, s1, 100 | 53.41 ± 0.62 (54.62) | 50.88 ± 0.34 (51.64) | 50.88 ± 0.34 (51.64) | 33.82 ± 0.16 (33.87) |
+| chart | 8, s1, 1600 | 44.02 ± 0.08 (44.13) | 45.36 ± 0.10 (45.58) | 45.36 ± 0.10 (45.58) | 34.30 ± 0.21 (34.40) |
+| chart | 16, s2, 100 | 50.55 ± 0.44 (50.77) | 50.04 ± 0.39 (50.30) | 50.05 ± 0.39 (50.30) | 34.49 ± 0.04 (34.53) |
+| chart | 16, s2, 1600 | 41.12 ± 0.05 (41.12) | 43.52 ± 0.09 (43.62) | 43.52 ± 0.09 (43.62) | 35.16 ± 0.02 (35.19) |
+| image 0027 | 8, s1, 100 | 59.16 ± 0.01 (59.17) | 63.27 ± 0.03 (63.27) | 63.27 ± 0.03 (63.27) | 61.87 ± 0.03 (61.91) |
+| image 0027 | 8, s1, 1600 | 47.16 ± 0.00 (47.16) | 52.95 ± 0.02 (52.91) | 52.95 ± 0.02 (52.91) | 54.11 ± 0.01 (54.12) |
+| image 0027 | 16, s2, 100 | 56.26 ± 0.01 (56.26) | 62.85 ± 0.03 (62.84) | 62.85 ± 0.03 (62.84) | 62.30 ± 0.03 (62.33) |
+| image 0027 | 16, s2, 1600 | 44.27 ± 0.01 (44.28) | 54.24 ± 0.03 (54.19) | 54.24 ± 0.03 (54.19) | 55.68 ± 0.00 (55.67) |
+| image 0031 | 8, s1, 100 | 58.48 ± 0.01 (58.49) | 62.73 ± 0.02 (62.74) | 62.73 ± 0.02 (62.74) | 61.40 ± 0.02 (61.43) |
+| image 0031 | 8, s1, 1600 | 46.48 ± 0.01 (46.47) | 52.37 ± 0.03 (52.31) | 52.37 ± 0.03 (52.31) | 53.61 ± 0.01 (53.62) |
+| image 0031 | 16, s2, 100 | 55.58 ± 0.01 (55.58) | 62.47 ± 0.04 (62.46) | 62.47 ± 0.04 (62.46) | 61.85 ± 0.02 (61.87) |
+| image 0031 | 16, s2, 1600 | 43.57 ± 0.01 (43.57) | 53.73 ± 0.05 (53.66) | 53.73 ± 0.05 (53.66) | 55.26 ± 0.01 (55.26) |
+
+Pixel-shift pattern, motion runs, motion part:
+
+| scene | frames, scale, ISO | fast | adaptive | handheld | reference |
+|---|---|---|---|---|---|
+| chart | 8, s1, 100 | 33.30 ± 0.03 (33.32) | 43.90 ± 0.62 (44.36) | 43.90 ± 0.62 (44.36) | 43.90 ± 0.27 (43.93) |
+| chart | 8, s1, 1600 | 33.15 ± 0.03 (33.15) | 41.36 ± 0.09 (41.27) | 41.36 ± 0.09 (41.27) | 42.07 ± 0.08 (42.03) |
+| chart | 16, s2, 100 | 30.10 ± 0.01 (30.11) | 39.30 ± 0.76 (40.84) | 39.73 ± 0.78 (40.84) | 44.63 ± 0.12 (44.61) |
+| chart | 16, s2, 1600 | 29.95 ± 0.01 (29.96) | 38.55 ± 0.79 (38.60) | 38.55 ± 0.80 (38.60) | 41.96 ± 0.05 (41.99) |
+| image 0027 | 8, s1, 100 | 36.86 ± 0.01 (36.87) | 46.91 ± 0.10 (46.97) | 46.91 ± 0.10 (46.97) | 50.83 ± 0.03 (50.76) |
+| image 0027 | 8, s1, 1600 | 36.70 ± 0.04 (36.73) | 43.93 ± 0.07 (43.85) | 43.93 ± 0.07 (43.85) | 48.58 ± 0.08 (48.60) |
+| image 0027 | 16, s2, 100 | 32.37 ± 0.01 (32.39) | 44.62 ± 0.19 (44.99) | 44.66 ± 0.19 (44.94) | 49.73 ± 0.02 (49.74) |
+| image 0027 | 16, s2, 1600 | 32.29 ± 0.01 (32.28) | 42.90 ± 0.07 (42.77) | 42.90 ± 0.06 (42.77) | 48.59 ± 0.04 (48.65) |
+| image 0031 | 8, s1, 100 | 36.87 ± 0.01 (36.88) | 46.93 ± 0.10 (46.97) | 46.93 ± 0.10 (46.97) | 50.84 ± 0.02 (50.76) |
+| image 0031 | 8, s1, 1600 | 36.72 ± 0.03 (36.78) | 43.92 ± 0.08 (43.80) | 43.92 ± 0.08 (43.80) | 48.55 ± 0.09 (48.59) |
+| image 0031 | 16, s2, 100 | 32.39 ± 0.00 (32.39) | 44.57 ± 0.20 (44.77) | 44.57 ± 0.23 (44.75) | 49.74 ± 0.02 (49.74) |
+| image 0031 | 16, s2, 1600 | 32.30 ± 0.02 (32.30) | 42.82 ± 0.13 (42.68) | 42.82 ± 0.13 (42.68) | 48.57 ± 0.04 (48.64) |
+
+Handheld pattern (±3 px), static runs, whole image:
+
+| scene | frames, scale, ISO | fast | adaptive | handheld | reference |
+|---|---|---|---|---|---|
+| chart | 8, s1, 100 | 39.32 ± 2.57 (39.31) | 39.16 ± 2.41 (39.16) | 39.16 ± 2.41 (39.16) | 33.77 ± 0.12 (33.67) |
+| chart | 8, s1, 1600 | 38.05 ± 1.70 (38.22) | 38.34 ± 1.92 (38.51) | 38.35 ± 1.91 (38.51) | 34.29 ± 0.20 (34.07) |
+| chart | 16, s2, 100 | 39.54 ± 1.34 (39.78) | 39.38 ± 1.13 (39.51) | 39.38 ± 1.10 (39.51) | 34.27 ± 0.09 (34.21) |
+| chart | 16, s2, 1600 | 37.92 ± 0.97 (38.19) | 38.55 ± 0.94 (38.68) | 38.56 ± 0.92 (38.69) | 34.85 ± 0.10 (34.78) |
+| image 0027 | 8, s1, 100 | 57.77 ± 0.31 (58.05) | 60.45 ± 0.93 (60.76) | 60.45 ± 0.93 (60.76) | 59.85 ± 0.66 (59.95) |
+| image 0027 | 8, s1, 1600 | 47.12 ± 0.56 (47.22) | 52.73 ± 0.09 (52.81) | 52.73 ± 0.09 (52.81) | 53.83 ± 0.07 (53.89) |
+| image 0027 | 16, s2, 100 | 56.84 ± 0.14 (57.10) | 60.95 ± 0.40 (61.03) | 60.95 ± 0.40 (61.03) | 61.08 ± 0.45 (61.24) |
+| image 0027 | 16, s2, 1600 | 45.91 ± 0.29 (45.95) | 54.30 ± 0.04 (54.29) | 54.30 ± 0.04 (54.29) | 55.51 ± 0.07 (55.56) |
+
+Handheld pattern, motion runs, motion part:
+
+| scene | frames, scale, ISO | fast | adaptive | handheld | reference |
+|---|---|---|---|---|---|
+| chart | 8, s1, 100 | 32.52 ± 0.52 (33.06) | 38.12 ± 2.52 (37.68) | 38.14 ± 2.49 (37.83) | 43.76 ± 0.17 (43.65) |
+| chart | 8, s1, 1600 | 32.40 ± 0.53 (32.93) | 36.91 ± 2.15 (35.66) | 36.88 ± 2.14 (35.66) | 41.98 ± 0.24 (41.65) |
+| chart | 16, s2, 100 | 30.83 ± 0.33 (30.82) | 37.99 ± 2.23 (36.62) | 38.06 ± 2.11 (36.84) | 44.16 ± 0.29 (44.51) |
+| chart | 16, s2, 1600 | 30.73 ± 0.38 (30.71) | 36.20 ± 2.36 (34.85) | 36.24 ± 2.38 (34.90) | 41.89 ± 0.13 (41.82) |
+| image 0027 | 8, s1, 100 | 36.62 ± 0.51 (36.70) | 43.87 ± 1.26 (42.92) | 43.89 ± 1.31 (43.57) | 50.04 ± 0.24 (50.26) |
+| image 0027 | 8, s1, 1600 | 36.58 ± 0.44 (36.62) | 43.14 ± 0.30 (43.52) | 43.14 ± 0.30 (43.52) | 48.41 ± 0.11 (48.53) |
+| image 0027 | 16, s2, 100 | 33.16 ± 0.26 (33.01) | 43.61 ± 0.89 (42.67) | 43.61 ± 0.86 (42.62) | 49.96 ± 0.15 (49.85) |
+| image 0027 | 16, s2, 1600 | 33.09 ± 0.29 (32.94) | 42.93 ± 0.16 (42.80) | 42.93 ± 0.16 (42.81) | 48.71 ± 0.06 (48.75) |
+
+- **Image scenes:** the seed barely matters (sd 0.00–0.05 dB static, 0.07–0.23 dB in the motion
+  part with the pixel-shift pattern). Seed 1 is representative there. The held-out scene
+  `Z72_0027` behaves like the tuning scene: same order of modes, and every gap between
+  modes (`adaptive` minus `fast` or `reference`, static and motion part) within 0.3 dB of the
+  same gap on `Z72_0031`.
+- **Chart, pixel shift:** seed 1 is optimistic. Static at ISO 100 it is 1.2 dB (`fast`) and
+  0.8 dB (`adaptive`) above the held-out mean at 8 frames, about 2 sd. In the motion part at
+  16 frames, ISO 100, `adaptive` scores 40.84 dB at seed 1 against 39.30 ± 0.76 held out.
+- **Handheld pattern:** the spread is large: sd 0.9–2.6 dB on the chart and up to 1.3 dB in the
+  motion part of the image, because the random offsets change from seed to seed. Seed 1
+  understates `adaptive` in the motion part of the chart by 0.4–1.4 dB.
+- Alignment and MTF50 hold: core grid RMS 0.028–0.048 px (`adaptive`) and 0.005–0.016 px
+  (`fast`) on every static chart run; MTF50 on the pixel-shift chart 0.383–0.386 at scale 1 (truth
+  0.394) and 0.194–0.195 at scale 2 (truth 0.198) for `fast` and `adaptive`, `reference`
+  0.169–0.178 at scale 2. With the handheld pattern MTF50 is lower and seed-dependent for the
+  core modes (0.33–0.36 at scale 1, sd 0.010, `reference` 0.38–0.39; 0.18 at scale 2 against
+  `reference` 0.17), which section 4 did not report.
+- On the image scenes with motion, the `adaptive` field's grid maximum error is 0.24–1.17 px
+  (RMS 0.06–0.17 px), seed 1 included: the moving objects pull nodes. This is pass 1, not
+  changed by any of the later changes.
+- `fast` used 15 of 16 frames in 3 of the 24 handheld-pattern `Z72_0027` runs at 16 frames
+  (static, seeds 3 and 4: an offset beyond its ±2 quad px search). Every other run of every
+  mode used all frames.
+
+### Does the ranking hold
+
+Counts are held-out seeds out of 5.
+- `adaptive` above `fast`, static: on every image run (5/5, +1.8 to +10.2 dB), and on the
+  chart at ISO 1600 (5/5, +1.3 to +2.6 dB pixel shift, +0.3 to +0.6 dB handheld pattern).
+  `fast` above `adaptive` on the chart at ISO 100 (5/5 pixel shift: 2.5 dB at 8 frames,
+  0.5–0.7 dB at 16; handheld pattern 0.2–0.3 dB on average, 3 to 5 seeds of 5). As claimed.
+- `adaptive` above `fast` in the motion part: every run (+4.5 to +12.3 dB). As claimed.
+- `reference` above `adaptive` in the motion part: every held-out run except one
+  configuration (pixel-shift chart, 8 frames, ISO 100: a tie, 43.90 against 43.90 dB, 3 of 5
+  seeds for `adaptive`). At seed 1 `adaptive` with the local search beat `reference` there
+  (44.36 against 43.93); held out it is level, not ahead. The gap elsewhere: 0.7 dB
+  (chart 8 frames ISO 1600), 3.4–5.3 dB (chart 16 frames), 3.9–5.8 dB (images, pixel shift),
+  5.1–6.4 dB (handheld pattern).
+- `reference` above `adaptive` static at ISO 1600 on the images (5/5, 1.1–1.8 dB), below it at
+  ISO 100 (static +0.6 to +2.9 dB for `adaptive`, except handheld pattern, 16 frames,
+  `Z72_0027`: −0.13 dB, 0/5). `reference` stays far below on the chart (33–35 dB). As claimed,
+  with that one exception.
+- `handheld` equals `adaptive` on the pixel-shift pattern within 0.08 dB in every run except
+  the 16-frame ISO 100 motion runs: on the chart it scores 39.73 against 39.30 dB in the motion
+  part (+1.4 and +0.7 dB at seeds 2 and 3, otherwise within 0.03 dB), on `Z72_0027` up to
+  +0.16 dB. Its wider search gives a slightly different field on moving content. "Within
+  0.05 dB" is true at seed 1, not at every seed.
+
+### Does each change hold
+
+Gain of each feature in the motion part (dB), mean ± sd [min, max] over seeds 2–6, seed 1 in
+brackets; `adaptive`:
+
+| pattern, scene | frames, ISO | G1 veto | G2 D_tr floor | β fit | local search |
+|---|---|---|---|---|---|
+| pixel shift, chart | 8, 100 | +6.44 ± 0.88 [+5.10, +7.17] (+7.04) | +0.00 ± 0.00 [+0.00, +0.00] (+0.00) | +0.00 ± 0.02 [-0.01, +0.03] (+0.03) | +1.44 ± 0.33 [+1.21, +2.03] (+1.29) |
+| pixel shift, chart | 8, 1600 | +5.28 ± 0.14 [+5.10, +5.47] (+5.16) | +0.09 ± 0.01 [+0.08, +0.10] (+0.10) | +0.32 ± 0.08 [+0.23, +0.44] (+0.16) | +0.24 ± 0.04 [+0.18, +0.28] (+0.23) |
+| pixel shift, chart | 16, 100 | +5.41 ± 0.92 [+4.16, +6.23] (+6.21) | -0.00 ± 0.00 [-0.00, +0.00] (+0.00) | +0.03 ± 0.02 [+0.00, +0.05] (+0.03) | +0.12 ± 0.56 [-0.48, +0.90] (+0.69) |
+| pixel shift, chart | 16, 1600 | +4.95 ± 0.83 [+3.81, +5.75] (+4.75) | +0.16 ± 0.02 [+0.13, +0.19] (+0.17) | +0.33 ± 0.17 [+0.16, +0.60] (+0.11) | -0.05 ± 0.18 [-0.33, +0.17] (+0.04) |
+| pixel shift, image 0027 | 8, 100 | +3.98 ± 0.06 [+3.92, +4.08] (+4.01) | +0.00 ± 0.00 [+0.00, +0.00] (+0.00) | +0.00 ± 0.01 [-0.01, +0.01] (+0.03) | -0.10 ± 0.05 [-0.16, -0.03] (-0.05) |
+| pixel shift, image 0027 | 8, 1600 | +0.85 ± 0.05 [+0.79, +0.92] (+0.80) | +0.38 ± 0.02 [+0.35, +0.40] (+0.38) | +0.08 ± 0.06 [+0.03, +0.17] (+0.17) | +0.01 ± 0.03 [-0.02, +0.04] (-0.01) |
+| pixel shift, image 0027 | 16, 100 | +2.49 ± 0.14 [+2.32, +2.71] (+2.79) | -0.00 ± 0.00 [-0.00, +0.00] (+0.00) | -0.00 ± 0.00 [-0.00, +0.00] (+0.01) | -0.28 ± 0.10 [-0.38, -0.14] (-0.15) |
+| pixel shift, image 0027 | 16, 1600 | +0.13 ± 0.01 [+0.12, +0.14] (+0.13) | +0.92 ± 0.05 [+0.87, +1.00] (+0.85) | -0.11 ± 0.03 [-0.15, -0.08] (-0.12) | -0.06 ± 0.04 [-0.11, -0.01] (+0.00) |
+| pixel shift, image 0031 | 8, 100 | +3.86 ± 0.07 [+3.75, +3.94] (+3.78) | +0.00 ± 0.00 [+0.00, +0.00] (+0.00) | -0.00 ± 0.01 [-0.01, +0.01] (-0.00) | -0.18 ± 0.03 [-0.21, -0.13] (-0.12) |
+| pixel shift, image 0031 | 8, 1600 | +0.86 ± 0.06 [+0.81, +0.94] (+0.82) | +0.35 ± 0.04 [+0.28, +0.39] (+0.39) | +0.16 ± 0.17 [+0.02, +0.44] (+0.23) | +0.03 ± 0.03 [-0.00, +0.07] (-0.00) |
+| pixel shift, image 0031 | 16, 100 | +2.24 ± 0.22 [+1.98, +2.49] (+2.38) | +0.00 ± 0.00 [+0.00, +0.00] (+0.00) | -0.00 ± 0.00 [-0.01, +0.00] (+0.00) | -0.24 ± 0.12 [-0.43, -0.14] (-0.14) |
+| pixel shift, image 0031 | 16, 1600 | +0.14 ± 0.02 [+0.12, +0.18] (+0.12) | +0.86 ± 0.16 [+0.60, +1.02] (+0.84) | -0.09 ± 0.04 [-0.15, -0.04] (-0.13) | -0.02 ± 0.05 [-0.09, +0.04] (-0.01) |
+| handheld ±3, chart | 8, 100 | +1.67 ± 3.08 [-1.10, +6.95] (+0.39) | +0.00 ± 0.00 [-0.00, +0.00] (+0.00) | -0.00 ± 0.01 [-0.01, +0.00] (-0.01) | +1.57 ± 0.88 [+0.22, +2.46] (+1.57) |
+| handheld ±3, chart | 8, 1600 | +1.17 ± 2.30 [+0.03, +5.28] (+0.00) | +0.09 ± 0.02 [+0.08, +0.13] (+0.12) | -0.06 ± 0.11 [-0.17, +0.12] (-0.00) | +0.97 ± 0.83 [-0.07, +2.09] (+0.09) |
+| handheld ±3, chart | 16, 100 | +2.24 ± 2.01 [+1.23, +5.83] (+0.65) | +0.00 ± 0.00 [+0.00, +0.00] (+0.00) | +0.01 ± 0.01 [-0.01, +0.02] (-0.01) | +1.35 ± 0.57 [+0.52, +1.96] (+1.52) |
+| handheld ±3, chart | 16, 1600 | +1.54 ± 1.92 [+0.10, +4.90] (+0.25) | +0.13 ± 0.04 [+0.08, +0.18] (+0.23) | -0.06 ± 0.03 [-0.11, -0.03] (-0.06) | +0.38 ± 0.17 [+0.12, +0.59] (+0.42) |
+| handheld ±3, image 0027 | 8, 100 | +1.27 ± 1.04 [+0.34, +3.03] (+0.28) | +0.00 ± 0.00 [+0.00, +0.00] (+0.00) | +0.01 ± 0.01 [-0.01, +0.02] (+0.03) | +0.12 ± 0.18 [-0.15, +0.32] (-0.21) |
+| handheld ±3, image 0027 | 8, 1600 | +0.14 ± 0.15 [-0.00, +0.32] (+0.29) | +0.46 ± 0.15 [+0.27, +0.63] (+0.31) | -0.05 ± 0.09 [-0.14, +0.11] (+0.01) | +0.15 ± 0.08 [+0.04, +0.27] (+0.04) |
+| handheld ±3, image 0027 | 16, 100 | +0.80 ± 0.68 [+0.10, +1.84] (+0.41) | -0.01 ± 0.02 [-0.03, +0.00] (+0.00) | +0.01 ± 0.02 [-0.00, +0.05] (+0.01) | +0.06 ± 0.18 [-0.15, +0.31] (-0.15) |
+| handheld ±3, image 0027 | 16, 1600 | +0.09 ± 0.07 [+0.04, +0.21] (+0.07) | +0.80 ± 0.09 [+0.74, +0.95] (+0.81) | -0.07 ± 0.09 [-0.14, +0.08] (-0.23) | -0.11 ± 0.05 [-0.19, -0.06] (-0.16) |
+
+Static runs (motion off), whole image, `adaptive`:
+- G1 veto: 0.00 on the pixel-shift pattern (no motion, no hit); −0.09 to 0.00 dB on the
+  handheld chart.
+- G2 D_tr floor: +0.02 dB (chart ISO 100), +0.29 to +0.34 dB (images ISO 100), +1.7 to +2.5 dB
+  (chart ISO 1600), +5.6 to +10.0 dB (images ISO 1600), never negative in PSNR. Its only cost is
+  MTF50 on the chart at 8 frames: worst seed −0.003 (mean −0.001 to +0.001).
+- β fit: −0.10 to +0.10 dB on every run; at ISO 1600 on the images it costs 0.01–0.06 dB on
+  average.
+- Local search: 0.00 on the pixel-shift pattern (static: the pair test never fires), −0.04 to
+  0.00 dB on the handheld pattern.
+
+Reading:
+- **G1 (same-site veto) holds** on held-out seeds and on the held-out scene: +5.3 to +6.4 dB on
+  the chart, +2.2 to +4.0 dB on the images at ISO 100, +0.1 to +0.9 dB at ISO 1600, at a static
+  cost of at most 0.06 dB. With the handheld pattern, where it was said not to apply, random
+  offsets do give same-site pairs now and then: +0.1 to +2.2 dB on average, but per seed from
+  −1.1 to +7.0 dB on the chart at 8 frames, ISO 100. One held-out seed loses 1.1 dB in the motion
+  part (0.34 dB on the whole image) there; this is the largest loss of any change in this
+  matrix.
+- **G2 (D_tr noise floor) holds**: the large ISO 1600 gains reproduce on the new seeds and the
+  new scene to within 0.25 dB of seed 1.
+- **β fit holds**: average losses of at most 0.12 dB, average gains up to 0.33 dB; the gain in the chart's motion part at
+  ISO 1600 is larger held out (+0.32/+0.33 dB) than at seed 1 (+0.16/+0.11). Worst single run:
+  `Z72_0031`, 16 frames, ISO 1600, motion, seed 5, static part −0.38 dB (that seed's static part
+  is 0.9 dB below the others with or without the β fit); mean −0.12 dB.
+- **Local motion search: partly holds.**
+  - Chart, 8 frames: the gain reproduces (+1.44 ± 0.33 dB at ISO 100, +0.24 at ISO 1600,
+    pixel shift; +1.57 and +0.97 handheld pattern). Ghosting falls by 25–30 % at ISO 100 and
+    2–3 % at ISO 1600 with the pixel-shift pattern, by up to 30 % with the handheld pattern
+    (one seed +0.5 %).
+  - Chart, 16 frames, scale 2, pixel shift: the +0.69 dB claimed at seed 1 is +0.12 ± 0.56 held
+    out, from −0.48 to +0.90 per seed; at ISO 1600 −0.05 ± 0.18 (worst −0.33). At ISO 100
+    ghosting still falls by 6–17 % in every seed, also where PSNR falls: the moved tiles remove
+    the ghost but add other error.
+  - Handheld pattern: positive on average in every chart configuration (+0.38 to +1.57 dB) and
+    on `Z72_0027` except at 16 frames, ISO 1600 (−0.11 dB).
+  - **Where it hurts: image scenes, pixel-shift pattern, ISO 100, motion part:** −0.10 and
+    −0.18 dB at 8 frames, −0.28 and −0.24 dB at 16 frames (`Z72_0027` and `Z72_0031`), every
+    one of the 20 held-out runs negative, worst −0.43 dB; ghosting up 3–9 % in every run. Seed 1
+    showed −0.05 to −0.15 dB, so the tuning run understated it. The whole-image loss is
+    −0.09 to −0.26 dB on average, worst −0.40 dB. Under the 0.3 dB rule on the mean, this passes;
+    on single held-out seeds it fails (three configurations with a seed below −0.3 dB:
+    pixel-shift chart 16 frames at ISO 100 and 1600, both images 16 frames ISO 100).
+  - At seed 1 the image scene gained nothing; held out it loses a little, consistently. On these scenes the moving objects are partly non-rigid and partly on
+    low-contrast background, and the moved tiles add more error than the ghost they remove.
+
+**Not a core defect.** Every number above is a tuning outcome, not a bug: no run fails, the
+core robust modes use every frame in every run, and the builds with and without the local
+search reproduce the seed-1 before/after values exactly. The one systematic weakness is the local search on the image scenes at ISO 100 with
+the pixel-shift pattern. Possible follow-ups, not tried: accept a moved tile only when the
+re-test also lowers the rejected fraction, or require the SSD gain to exceed the noise level by
+a margin that scales with ISO. Any such change has to be tuned on some seeds and checked on
+others, with this matrix.
+
+Run time of the matrix: about 50 minutes for the 240 runs on the M1 (two runs at a time).
+
+## Local motion search made opt-in
+
+**Why.** The held-out check above: the search gains on the synthetic chart at 8 frames only,
+does not hold at 16 frames (+0.12 ± 0.56 dB at ISO 100, −0.05 ± 0.18 at ISO 1600, worst seed
+−0.48 dB), and costs 0.10–0.43 dB in the motion part of every one of the 20 held-out
+image-scene runs with the pixel-shift pattern at ISO 100, with ghosting up 3–9 %. It also
+makes the merge slower (below). A default that loses on the scene closest to a real photo is
+the wrong default.
+
+**Change.**
+- `ps_params.local_motion` (`ps_core.h`), u8, default 0 from `ps_params_default` (which zeroes
+  the struct). It sits in the byte of padding after `motion_pairs`: `sizeof(ps_params)` stays
+  64 and no other field moves (checked with `_Static_assert` on the host and on
+  `arm-none-eabi` cortex-a9).
+- `ps_merge.c`: `mg_local` runs only when the mode is robust and `local_motion` is 1, and the
+  tile offset and scratch arrays are only planned and allocated then. With 0 nothing of the
+  search runs (`tact` stays 0, so the warp, the robustness test and the accumulation take the
+  field-only path).
+- Desktop tool: `--local-motion` for `merge`, `eval` and `bench` (sets the field; no effect on
+  `fast`, `legacy`, `reference`).
+- Camera glue (`advanced.h`): unchanged code, a comment that `local_motion` stays 0.
+
+**Verification that the default equals the core before the search**, against outputs
+recorded with the pre-search core:
+- Emulator (`emu/run.sh`, QEMU cortex-a7 and vexpress-a9): every `HASH` line bit-identical to
+  the host on all three runs. RGB `fast` `e0082a6670456fe9` / `fe5ed02facef8720`, `adaptive`
+  `a02db22ceae86801` (4 frames) / `d89f48b94c048935` (16 frames, scale 2), masks and fields
+  unchanged. These two `adaptive` hashes are the ones of the β fit, recorded
+  before the search; the search did not change them either, because the emulator burst is
+  static. What does separate the two builds there is the arena: `arena_need` / `arena_peak`
+  are back to the pre-search 2,351,488 / 2,051,008 (4 frames) and 2,570,752 / 2,267,904
+  (16 frames), against 2,352,320 / 2,051,648 and 2,571,456 / 2,268,416 with the search.
+- Motion data: all 59 configurations of `results/motion_local_matrix.csv` (sections 2–4 plus
+  the 20 extra motion runs, chart and `Z72_0031`, both patterns, 4–32 frames, ISO 100/1600,
+  seed 1) re-run with `adaptive` and `handheld`. Default build: PSNR (all, static, motion, BL),
+  ghosting, MTF50, alignment and grid error and frames used are identical, digit for digit,
+  to the recorded "before" values in all 118 rows. With `--local-motion`: identical to the
+  "after" values in all 118 rows. So the default is the pre-search core on the runs where the
+  search changed something, and the flag restores the search.
+- Camera glue harness (`COMPARE=1`, 4 frames, both NEFs): reader 0 mismatches, camera and
+  desktop identical, hashes unchanged (fast `7c1092be1178b1cb` / `819e782fb91664b1`, adaptive
+  `5dcf83c0cbd1e5ab` / `81e2a6a3301cc419`), arena back to 33,032,320 bytes at band 64; pool
+  ladder 13 MiB → band 8 with pairs (11,505,600), 12 MiB → band 8 without pairs (9,450,112),
+  11 MiB → `MERGE_MEMORY_ERROR` (0x10e), the pre-search values.
+- `ctest` 14/14 (109 s), 0 warnings on a clean rebuild; `check_core: OK (4 objects)`, core
+  text 46,443 bytes (the search code stays in the core); module build OK, 704,252-byte file,
+  BSS 5,882,864 (both unchanged by the switch); stack `ps_merge` 840 → 848 B.
+
+**Cost of the search.** `eval --small`, `adaptive`, seed 1, ISO 100, merge time
+`time_s`, median of 3 runs one at a time (M1, not idle: 1-minute load
+average 5.5 right after the runs):
+
+| run | off (s) | `--local-motion` (s) | ratio |
+|---|---|---|---|
+| chart, pixel shift, 8 f, s1, motion | 0.146 | 0.316 | 2.2 |
+| chart, pixel shift, 16 f, s2, motion | 0.555 | 0.865 | 1.6 |
+| image `Z72_0031`, pixel shift, 8 f, s1, motion | 0.516 | 1.028 | 2.0 |
+| image `Z72_0031`, pixel shift, 16 f, s2, motion | 1.959 | 2.956 | 1.5 |
+| chart, handheld ±3, 8 f, s1, motion | 0.149 | 0.283 | 1.9 |
+| chart, pixel shift, 8 f, s1, static | 0.165 | 0.155 | 0.9 |
+| image `Z72_0031`, pixel shift, 16 f, s2, static | 1.998 | 2.036 | 1.0 |
+
+On moving content the search costs 1.5–2.2× the merge time; on static pixel-shift bursts it
+costs nothing measurable (no tile passes the gate). These are desktop timings, not camera
+timings.
+
+**What the tables mean.** The `adaptive` and `handheld` numbers of sections 2–5 were measured
+without the search and are what the default gives, up to the β fit (see
+[Noise constant β](#noise-constant-β)). The "after" columns of
+[Local motion compensation](#local-motion-compensation) and the held-out "with the feature"
+values are `--local-motion`. Section 1 (bench) ran with the search on, on four identical
+frames, where it moves no tile: same output, its time includes only the gate test.
+
+## Where each mode wins and loses
+
+**`legacy`** (upstream merge, desktop build)
+- Wins: by far the cheapest: 0.4 s for 4 full frames and 1.05 s for the 16-frame
+  full-size merge on the M1 (first measurement; 6.1 s in a loaded re-run), with a 1.2 MB heap.
+  Nothing else comes close.
+- Loses: 5.3–5.5 dB below the core modes on the full-size 16-frame chart, alignment error
+  0.21 px RMS (core 0.015–0.08). Its MTF50 (0.192 with the new edge fit) is close to the
+  core modes' 0.195–0.196. No motion handling, no mask, and it runs only on the full Z 7II
+  geometry with 4/8/16/32 frames, so it is absent from the small, image and motion evals.
+  There are no motion or image-scene numbers for it.
+
+**`fast`**
+- Wins: the best PSNR on the static synthetic chart at ISO 100 in every configuration
+  (0.3–3.0 dB above `adaptive`). It is the cheapest core mode (22.9 MB arena, unchanged by
+  the gap fixes, and less merge work than `adaptive`).
+- Loses: anything that moves (motion-region PSNR 30.0–33.5 dB against 38.3–43.7 for
+  `adaptive` and 41.4–45.3 for `reference`, and 3–4 times the ghosting of `adaptive`); high
+  ISO (below `adaptive` on the static chart at ISO 1600 in 5 of 6 configurations and on the
+  full-size chart); the real-image scene (2.9–6.9 dB below `adaptive` at ISO 100 and
+  5.5–10.2 dB at ISO 1600, static); and handheld offsets beyond its ±2 quad px search
+  (32.3 dB at ±8 px with only 3 of 16 frames used, 20.9 dB at ±24 px).
+- Caveat: the chart's lead partly reflects the chart itself. Its aliased content (zone
+  plate, sub-2 px bars) makes the anisotropic kernels and robustness of `adaptive` reject
+  or smooth correct samples; the tool README already documents this.
+
+**`adaptive`** (default)
+- Wins: the real-image scene at ISO 100 (63.7 dB at scale 1, 62.5 dB at scale 2, both above
+  `reference`), the static chart at ISO 1600 in 5 of 6 configurations, and the full-size
+  chart (52.16 against 51.92 dB for `fast`). Usually the lowest false colour among the core
+  modes. Motion handling well ahead of `fast` (+7.0 to +11.9 dB in the chart's motion region)
+  and, since the gap fixes, close to `reference` on the chart (level to 4.5 dB behind).
+- With `--local-motion`: +0.04 to +1.9 dB more in the chart's motion region at seed 1,
+  nothing on the image scene. Held out, the chart gain holds at 8 frames (+1.4 dB at ISO 100)
+  but not at 16 frames (+0.1 ± 0.6 dB), and on the image scenes at ISO 100 it costs 0.1–0.3 dB
+  in the motion part; `adaptive` with it is level with `reference` in the chart's motion part
+  at 8 frames, ISO 100 (43.90 against 43.90 dB), not ahead. The search is off by default, so
+  the numbers in this section are the default's.
+- Loses: 0.3–3.0 dB below `fast` on the static chart at ISO 100. Still 2.8–5.8 dB behind
+  `reference` inside moving regions of the image scene, and 0.4 / 1.5 dB behind it on the
+  image at ISO 1600 (scale 1 / 2). With handheld offsets of ±8 px or more its ±4 search fails
+  (2.5 px and 20.8 px alignment RMS, 24.4 dB at ±24 px). Since the gap fixes it reserves 2–4
+  MB more arena (33.0 MB ×1 at band 64) and its merge does about 9 % more work at 16 frames.
+- The "high ISO weak point" of the first version (MTF50 0.053–0.066 at scale 2, 11.5 dB below
+  `reference`) is resolved: part of it was the MTF metric, the rest the noise model and the
+  tensor and kernel sizes (G2 above).
+
+**`handheld`**
+- Wins: it is the only mode that survives large handheld offsets: 39.2 dB at ±8 px and
+  39.6 dB at ±24 px, with all 16 frames used and 0.02 px alignment error, while `fast` and
+  `adaptive` collapse.
+- Same as `adaptive` everywhere else: within 0.02 dB in every pixel-shift run. It costs
+  more estimation time (0.1–0.4 s against 0.01 s in the bench) and more arena (47.3 against
+  33.0 MB reserved). It is the right mode for handheld bursts, and it gains nothing on a
+  tripod.
+
+**`reference`** (float, desktop only, multithreaded)
+- Wins: moving regions: 41.4–45.3 dB in the motion region on the chart and 48.6–50.7 dB on
+  the image scene, with the lowest ghosting (1.1–1.7 times lower than `adaptive`, 3–5 times
+  lower than `fast`). It is the best mode on the image scene at ISO 1600 (55.3 dB, 0.4–1.5 dB
+  above `adaptive`, 5.9–11.7 dB above `fast`). Its false colour on the image scene is the
+  lowest at ISO 1600 and at scale 2.
+- Loses: the synthetic chart, badly (33–35 dB in every chart run, and 17.8 px centre flow
+  error at full size), because its tile alignment is ambiguous on aliased chart content.
+  Its MTF50 at scale 2 is 0.17–0.18 against 0.194–0.196 for the core modes. It needs 2 GB of
+  heap for 4 frames at scale 1 and uses float, threads and libm, so it cannot run in the
+  camera. It is a quality yardstick, not a candidate.
+
+**Frames and scale.** On the chart at scale 1, going from 8 to 16 or 32 frames lowers PSNR
+against the point-sampled truth (54.6 → 42.8 dB for `fast`, 51.6 → 42.4 for `adaptive`)
+but raises it against the band-limited truth (43.1 → 57.4 and 59.8 dB for `fast`): see G3.
+MTF50 at scale 1 does drop (0.39 → 0.33): the half-pixel samples fall between output pixels.
+At scale 2 they pay off (MTF50 0.194–0.196 against 0.198). The tool's default (scale 2 at
+16 frames or more) is the right choice at ISO 100 and, since the gap fixes, also at ISO 1600
+on the chart (43.6 / 46.0 dB at scale 2 against 41.6 / 41.9 at scale 1); on the image scene at
+ISO 1600 scale 2 is 1.1 dB below scale 1.
+
+## What is not verified
+
+- Nothing ran on a Z 7II or in a Z 7II firmware emulator (the Cortex-A emulator runs only the
+  core). Camera speed, memory headroom and card
+  throughput are unknown for every mode, including `legacy` against its published 4/8 min.
+- No real pixel-shift NEF series exists for these tests. The bench input is four copies of
+  one NEF (zero displacement), and every quality figure is against synthetic ground truth
+  with an approximate noise model. Sections 2–5 use a single seed; the held-out check adds seeds 2–6 and a second image scene, still synthetic, at 8 and 16 frames only
+  (4 and 32 frames, the full size and the ±8/±24 px handheld runs were not re-checked).
+- The causes of the high-ISO loss and of the scale-1 drop at 16/32 frames were isolated
+  (gaps G2 and G3), but only on synthetic data.
+- β comes from the darkest blocks. It is an upper bound: right where the
+  frame has flat dark areas, not resolvable (floor 0.25 DN²) where the darkest areas are
+  hundreds of DN above black, and still too high where the darkest areas are textured
+  (image scene ISO 100: 162 against 3.4). The Z 7II NEF has no optical-black samples, and a
+  real read-noise calibration (dark frames per ISO) has not been done.
+- The motion test of G1 was tuned and measured on one chart and one image scene with
+  synthetic motion (leaves, water, car, person, cloud shadow). On real scenes, a transient
+  object seen by only one frame of a same-site pair vetoes both frames of that pair at that
+  place (fewer samples, more noise there); this was not measured on real data.
+- The second frame buffer of G1 raises the `adaptive` arena by 2–2.5 MB. The camera glue
+  falls back to `motion_pairs = 0`, and below about 12 MiB of free pool 0 to an error, but
+  the free heap in the merge menu on a real camera is still unknown.
+- Section 1 ran on an idle machine (spread under 1 %); the merge times in sections 2–5
+  and in the sections on the changes were taken on a shared, loaded machine, where differences under
+  about 2× between core modes in one run are within the observed noise.
+- `reference` alignment error is measured only at the image centre.
+- The local motion search was tuned and measured on the same two synthetic
+  scenes, one seed. Its cost on the camera is unknown: the emulator burst is static, so no tile
+  moves there and its instruction count does not include the search on moving content. It finds
+  rigid translations only; it gave nothing on the image scene's motion, and on held-out seeds it
+  costs 0.1–0.3 dB there at ISO 100. It is opt-in and the camera module does not use it.
+
+## Files in `results/`
+
+| file | content |
+|---|---|
+| `bench_real4_null_run{1..3}.{json,csv}` | section 1: the three bench runs without storage, current code, idle machine |
+| `bench_real4_write.{json,csv,txt}` | section 1: the bench run with the DNG written (and deleted) |
+| `bench_real4_load.txt` | `uptime` load averages before and after each of those bench runs |
+| `bench_real4_null_run{1..5}_firstround.{json,csv}`, `bench_real4_write_firstround.*` | the bench of the first core version (loaded machine) |
+| `heldout_runs.csv` | all 240 held-out validation runs, one row per run and mode or feature-off variant (`adaptive-nolocal`, `-nobeta`, `-nog1-nolocal`, `-nodtrfloor`; the same for `handheld` on the handheld pattern) |
+| `heldout_summary.csv` | per configuration, mode and metric: mean, sd, min, max over seeds 2–6, and the seed-1 value |
+| `heldout_ablation.csv` | per feature, configuration and metric: gain with the feature minus without it, mean, sd, min, max over seeds 2–6, and seed 1 |
+| `eval_small_chart.{json,csv}` | section 2, 24 runs, after the gap fixes (columns `psnr_bl_db`, `noise_alpha`, `noise_beta`) |
+| `eval_image16.{json,csv}` | section 3, 8 runs, after the gap fixes |
+| `eval_handheld_pattern.{json,csv}` | section 4, 7 runs, after the gap fixes |
+| `eval_full16.{json,csv,txt}` | section 5, after the gap fixes |
+| `eval_small_chart_oldcore.{json,csv}`, `eval_image16_oldcore.*`, `eval_handheld_pattern_oldcore.*` | the same runs with the core before the gap fixes, measured with the current tool (PSNR-BL, new MTF50 fit), for like-for-like deltas |
+| `eval_full16_oldcore.{json,csv,txt}` | section 5 with the first core version and the old tool (old MTF50 fit, no PSNR-BL) |
+| `betafix_matrix.csv` | `adaptive` and `handheld`, every run of sections 2–4, before and after the dark-signal β fit: β, PSNR (all, static, motion, BL), MTF50, alignment, ghosting |
+| `motion_local_matrix.csv` | `adaptive` and `handheld` before and after the local motion search, every run of sections 2–4 plus 20 motion runs (4/8/16/32 frames, ISO 100/1600, chart and image, both patterns), with `reference` |
+| `motion_ablation.csv` | the robustness experiments of [Local motion compensation](#local-motion-compensation) and the `reference` ablation (S switch, fallback, global flow) |
+| `gapfix_steps.csv` | `adaptive` per step for every small-chart and image run: before, G2 alone (rejected), G1 alone, G1 + G2 (final) |
+
+In the CSV files, the `run` column encodes the frames, scale, ISO and motion flag
+(`f16_s2_iso1600_m1`).
+
+## Changelog
+
+All on 2026-12-11, in this order; each step was accepted on the whole eval matrix of
+sections 2–4 (no configuration loses more than 0.3 dB, alignment and MTF50 not worse).
+
+1. First version of `ps_core` (`fast`, `adaptive`, `handheld`), desktop modes `legacy` and
+   `reference`, bench and eval.
+2. Gap fixes G1 (same-site motion veto), G2 (noise model, D_tr floor, flat-area kernel), G3
+   (band-limited truth in the tool). `ps_params.motion_pairs` added (default 1).
+3. Dark-block noise constant β.
+4. Local motion search in the robust modes.
+5. Held-out validation on seeds 2–6 and `Z72_0027.NEF`; bench re-run on an idle machine.
+6. Local motion search made opt-in (`ps_params.local_motion`, default 0), because it did not
+   hold on held-out data.
