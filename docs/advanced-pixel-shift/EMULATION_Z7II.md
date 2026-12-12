@@ -91,14 +91,37 @@ has the commands; `docs/z7ii_addresses.md` has every Z 7II address with how it w
   sample NEF scaled by the exposure (x 1.258 for 1/125 s ISO 2000 against the sample's 1/8 s
   ISO 100), every pixel, with no seam between the master's and the slave's columns. The Z 6II
   machine gives the same flash image, panel and JPEG as before with `QUALITY` unset.
-- **Open.** On the Z 6II machine `QUALITY=raw+jpeg` writes a NEF and a JPEG, but `QUALITY=raw`
-  leaves live view black and writes nothing (cause not known; the Z 7II is not affected). The
-  JPEG codec model overruns the destination the Z 7II firmware gives a Normal JPEG (14.8 MB for
-  a 19.1 MB stream; Fine and NEF alone are not cut). The sensor's gain mode registers are sent
-  as zero, and live view's readout records are empty.
-  The firmware calls in qemu-expeed's `programs/` (file I/O, codec, audio) and the status words
-  (0xb25eaeac) are matched, but the headers still hold the Z 6II values; the DOOM demo
-  addresses are not ported.
+- **Z 6II NEF only.** On the Z 6II machine `QUALITY=raw` left live view black and wrote nothing:
+  the Ex MCU model did not answer request 0x0109, a master task waited for the next pushed
+  block, its work queue filled, and the item that starts live view was dropped (with NEF + JPEG it
+  came 0.7 ms later and got in). The model now answers 0x0109 at once; the Z 6II writes a
+  28.4 MB NEF with `QUALITY=raw`, and the other outputs of both bodies are unchanged.
+- **JPEG size, explained (2026-12-12).** JPEG Normal and Fine are size priority: the slave
+  encodes with a quantisation scale, checks the length against a band around a target (a
+  quarter of a byte a pixel for Normal, half for Fine, so 11.36 MB for 8256 x 5504 Normal; band
+  about 0.8 to 1.3 times it) and encodes again with another scale when it falls outside. The
+  destination is 1.3 times the target, rounded up to 512 bytes (14,768,640 bytes), so the codec
+  model's cut of a too large first pass is that loop's normal path: the second pass fits. The
+  codec model read the firmware's quantisation tables in the wrong order (zigzag; the registers
+  hold them row by row, as a real Z 7II JPEG's tables show); with that fixed, every JPEG of both
+  bodies changes size (Z 6II baseline 7,882,121 bytes instead of 8,220,246; Z 7II 14,549,305),
+  the Z 6II's flash image and panel stay the same, and the Z 7II's first Normal pass is still
+  18.6 MB: encoded with the same tables, the emulated picture takes twice the bytes of the
+  camera's own preview of the same scene (16.0 MB against 8.2 MB).
+- **Open.** What Ex MCU command 9 does is not known (the answer is the block the firmware's
+  wait accepts).
+  What the real JPEG codec does past its destination (stop, error or count on) is not known.
+  The sensor's gain mode registers are sent
+  as zero: the firmware switches them at ISO 400 (the Z 6II at ISO 800) and by gain code, but
+  their values come from the camera's own sensor blob, not the firmware. Live view's readout
+  records now hold 2781 x 2 and 2781 x 918 (the firmware's live view front end table gives
+  2760 x 918; the width follows the Z 6II's still width / 3); the release's records 10 and 11
+  are still empty, and the readout size they should hold is not known.
+  qemu-expeed's `programs/` headers now give the Z 7II values when built with
+  `-DZ6II_BODY_Z7II` (task table, file I/O, codec and audio calls, status words, and the 114
+  task values, mapped by task id from both bodies' task tables at run time; the Z 6II build is
+  unchanged), but no program has run on the Z 7II: no free memory for one is known, and the
+  DOOM demo's addresses are not ported.
 - **Payload area.** The Z 6II payload address 0xd0000000 is DRAM in use on the Z 7II, and so
   are the gaps of its scatter-load table; the power-on payload goes to VA 0x1001fc00, the end
   of the boot block, which the firmware's MMU maps executable and which holds only the boot
