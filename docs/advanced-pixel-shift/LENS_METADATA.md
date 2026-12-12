@@ -285,7 +285,7 @@ camera.**
 | LensSpecification 0xA432 | Exif | same | known |
 | LensMake 0xA433, LensModel 0xA434 | Exif | lens table (normalised), else the NEF strings | always; normalised for table lenses |
 | LensSerialNumber 0xA435 | Exif | NEF | not empty, not all zeros, not a value the lens writes on every copy |
-| OpcodeList3 51022 | IFD0 | lens table | lens has correction data (distortion, TCA, or vignetting at the shot's f-number) and the frame is 3:2 |
+| OpcodeList3 51022 | IFD0 | the shot's own NEFInfo coefficients, else the lens table ([Per-shot lens data](#per-shot-lens-data-from-the-nef-nikonnefinfo)) | the NEF carries usable VignetteInfo or non-zero DistortionInfo (any lens), or the table has correction data (distortion, TCA, or vignetting at the shot's f-number); the frame is 3:2 |
 
 Every tag is optional in `ps_dng_meta`, so a caller that does not set the new fields writes
 the same header as before (`test_core_common` unchanged). Vignetting (FixVignetteRadial) and
@@ -294,6 +294,11 @@ for them. Both lenses now have vignetting data, neither has CA data (sources and
 uncertainties: [LENS_CALIBRATION.md](LENS_CALIBRATION.md), "Viltrox data"). OpcodeList3 for
 the 14 mm is FixVignetteRadial + WarpRectilinear2 (268 bytes); for the 35 mm,
 FixVignetteRadial alone (76 bytes), and nothing at an f-number outside f/1.2 to f/22.
+When the NEF carries the lens's own coefficients, they take precedence per opcode
+(FixVignetteRadial from VignetteInfo, a one-plane WarpRectilinear2 from non-zero
+DistortionInfo), for every lens including Nikkors; the table fills only what the shot lacks.
+The two Z 7II samples (NIKKOR Z 24-70mm f/2.8 S) now get FixVignetteRadial +
+WarpRectilinear2 from their own data (268 bytes).
 The advanced writer does not correct CA in the pixels, so a CA warp corrects nothing twice.
 The legacy writer (`dng.h`) applies the Nikon CA profile to the pixels and gets no opcodes,
 only the normalised LensMake/LensModel.
@@ -323,7 +328,7 @@ only the normalised LensMake/LensModel.
 
 | Path | Licence | Role |
 |---|---|---|
-| `extensions/plugins/pixel_merge/core/ps_lens.h`, `ps_lens.c` | MIT | `ps_lens_find`, `ps_lens_opcode_list3`, `ps_lens_serial_is_constant`, `ps_lens_apply`. Freestanding, integer only, no division, no mutable statics (`check_core.sh`). |
+| `extensions/plugins/pixel_merge/core/ps_lens.h`, `ps_lens.c` | MIT | `ps_lens_find`, `ps_lens_opcode_list3`, `ps_lens_serial_is_constant`, `ps_lens_apply`; per-shot NEFInfo data: `ps_lens_shot_parse`, `ps_lens_shot_vignette`, `ps_lens_shot_warp`, `ps_lens_opcode_list3_shot`, `ps_lens_apply_shot`. Freestanding, integer only, no division, no mutable statics (`check_core.sh`). |
 | `extensions/plugins/pixel_merge/core/ps_lens_db.h` | **CC BY-SA 3.0** (generated, Lensfun-derived) | The table. Only `ps_lens.c` includes it. Names are fixed-size arrays, doubles are IEEE-754 bit patterns, so the table is `.rodata` without relocations and the core stays float-free. |
 | `tools/z7ii_pixelshift/scripts/gen_lens_table.py` | MIT | The generator (pure Python 3, no numpy). `--check` compares instead of writing. |
 | `tools/z7ii_pixelshift/data/lenses.json` | MIT (facts) | Names, strings, LensID, LensSpecification, constant serials, which Lensfun model holds the calibration, with a source per field. |
@@ -331,7 +336,8 @@ only the normalised LensMake/LensModel.
 | `tools/z7ii_pixelshift/data/lensfun/viltrox_14mm_vignetting.xml`, `viltrox_35mm_f1.2_lab_z.xml` | **CC BY-SA 3.0** | Vignetting of both lenses, with source, method and limits in the XML comment. |
 | `tools/z7ii_pixelshift/data/lensfun/upstream/viltrox_misc_additions.xml` | **CC BY-SA 3.0** | The same data in Lensfun `misc.xml` layout, for submission; not read by the generator. |
 | `core/ps_dng.h`, `ps_dng.c` | MIT | New optional fields and tags (table above). `PS_DNG_OPCODE_LIST3_MAX` = 576 bytes inside `ps_dng_meta` (FixVignetteRadial 72 + three-plane WarpRectilinear2 496 + count 4 = 572 at most). |
-| `tools/z7ii_pixelshift/src/nef_io.{h,c}` | MIT | Reads 0x10e, 0x13b, 0x8298, 0xA431, 0xA432, 0xA435 (and MakerNote 0x1d); `nef_fill_dng_meta` fills them and calls `ps_lens_apply`. |
+| `tools/z7ii_pixelshift/src/nef_io.{h,c}` | MIT | Reads 0x10e, 0x13b, 0x8298, 0xA431, 0xA432, 0xA435 (and MakerNote 0x1d) and the raw SubIFD's 0xc7d5 (`nef_meta.lens_shot`, up to 2,048 bytes like the camera); `nef_fill_dng_meta` fills them and calls `ps_lens_apply_shot`. |
+| `tools/z7ii_pixelshift/scripts/camera_glue_harness/lens_tags.py` | MIT | Compares the lens tags (names, LensInfo, LensSpecification, OpcodeList3) of the camera and desktop DNG headers in `run.sh` with `COMPARE=1`. |
 | `extensions/plugins/pixel_merge/metadata.h`, `advanced.h`, `output.c` | MIT | Camera side, see [CAMERA_INTEGRATION.md](CAMERA_INTEGRATION.md) "Lens metadata". |
 | `tools/z7ii_pixelshift/tests/test_lens.c` (+ additions in `test_nef_io.c`), ctest `lens_table_up_to_date` | MIT | Tests below. |
 | `tools/z7ii_pixelshift/tests/data/lens_fixture.json`, `lensfun_fixture.xml` | MIT (made-up values) | Two fictitious lenses (ptlens + poly3 TCA + pa at 4 apertures; linear TCA + pa at one aperture), turned into `build/generated/ps_lens_fixture_db.h` at build time so `test_lens` covers the three-plane warp and FixVignetteRadial. Never shipped. |
@@ -441,6 +447,109 @@ s = corner / half short side = √13/2 = 1.802776 for any 3:2 frame:
   is not reproduced. With this convention every edge pixel of the corrected frame samples
   inside the source (tested; the top and bottom edge centres land exactly on the source edge).
 
+### Per-shot lens data from the NEF (NikonNEFInfo)
+
+Z bodies record, in every NEF, the vignetting and distortion coefficients the lens reports
+for that shot (focal length, aperture, focus). The pixel-shift DNG uses them first; the
+table is the fallback. Code: `ps_lens_shot_parse`, `ps_lens_shot_vignette`,
+`ps_lens_shot_warp`, `ps_lens_opcode_list3_shot`, `ps_lens_apply_shot` (`core/ps_lens.{h,c}`).
+
+**Where.** Tag 0xc7d5 (UNDEFINED) in the full-size raw SubIFD (SubIFD1) on the Z 7II samples
+and on the Z 8 reference file, not IFD0. The value is `"Nikon\0"`, 4 bytes (01 01 00 00), then a
+little-endian TIFF whose offsets count from byte 10. Entries (tag names from ExifTool): 5
+DistortionInfo (84 bytes), 6 VignetteInfo (116 bytes), 7 lateral CA (read by the legacy
+`lens_correction.h`), 8 and 9 unknown. Z 7II blocks are 448 bytes in all, Z 8 912 bytes.
+
+**Layout** (signed rationals, numerator then denominator; the coefficients use 2^20):
+
+| Offset | VignetteInfo | DistortionInfo |
+|---|---|---|
+| 0x00 | `"0100"` | `"0100"` |
+| 0x04 | 1 byte, 1 (Z 7II, VignetteControl Normal) or 2 (Z 8, Off); not used | DistortionCorrection: 0 no lens, 1 On (optional), 2 Off, 3 On (required) |
+| 0x08 | R = 88474/4096 = 21.600 mm, the radius r = 1 stands for | same |
+| 0x10 | degree 8 | degree 4 |
+| 0x14 ... | a row r^0..r^7 at 8-byte steps: r^0 at 0x14 = 0/2^20, v1 (r^2) at 0x24, v2 (r^4) at 0x34, v3 (r^6) at 0x44; the odd slots 0x1c, 0x2c, 0x3c, 0x4c hold 0/1 | d1 at 0x14, d2 at 0x1c, d3 at 0x24, 0/1 at 0x2c and 0x34 |
+| 0x40 | | e (0.0606 on the samples), the scale m = 1 / (1 + e) |
+| other | 0x54 1/1, 0x60 410/1024 (Z 7II) or 0/1024 (Z 8), last 4 bytes vary: not used | last 4 bytes vary: not used |
+
+Values seen (all from `exiftool -VignetteInfo -DistortionInfo` and a byte dump):
+
+| File | Lens, setting | v1, v2, v3 | d1, d2, d3 | e |
+|---|---|---|---|---|
+| Z72_0027.NEF (Z 7II) | NIKKOR Z 24-70mm f/2.8 S, 70 mm f/11, 16.4 m | 0.10146, -0.05952, 0.41710 | 0.02206, -0.02521, 0.04776 | 0.06057 |
+| Z72_0031.NEF (Z 7II) | same, infinity | 0.10098, -0.05828, 0.41673 | 0.02218, -0.02517, 0.04790 | 0.06104 |
+| dpr35lab_8359867509.nef (Z 8) | Viltrox AF 35mm f/1.2 LAB Z, f/1.2 | 3.64146, -2.41908, 2.91432 | 0, 0, 0 | 0 |
+
+**Models.** With r = h / R (h the distance from the image centre on the sensor):
+
+- vignetting: the pixel is multiplied by G(r) = 1 + v1 r^2 + v2 r^4 + v3 r^6;
+- distortion: the corrected image at radius r takes the recorded pixel at radius
+  m r (1 + d1 r + d2 r^2 + d3 r^3), the ptlens form (odd and even powers), and m keeps the
+  corrected frame filled.
+
+Nikon does not document either. The evidence:
+
+1. Vignetting, Viltrox 35 mm on a Z 8: lab corner falloff agrees with G(1) within
+   0.15 to 0.2 EV, half-height normalisation would give 6.5 EV at f/1.2
+   ([LENS_CALIBRATION.md](LENS_CALIBRATION.md), "35 mm: vignetting from the lens data in Z 8 NEFs").
+2. Vignetting, NIKKOR Z 24-70mm f/2.8 S on the Z 7II samples (70 mm, f/11) against the
+   Lensfun `mil-nikon.xml` entry of that lens (pa, Z 7 calibration, the 70 mm f/8 and f/22
+   entries interpolated at f/11 the way Lensfun does): corner 0.55 EV against 0.44 EV, and
+   over the 3:2 frame the difference is 0.037 EV rms, 0.095 EV at most. The same
+   coefficients read with r = 1 at half the frame height would give 3.9 EV at the corner; read
+   as odd powers r^3, r^5, r^7 (the slot row also allows that), 0.060 EV rms. So: even powers,
+   r = 1 at R.
+3. Distortion, the camera's own rendering: the embedded full-size JPEG of both samples
+   (8256 x 5504, distortion control on) was matched against the raw (green, half resolution,
+   normalised cross-correlation of 96 x 96 half-resolution patches, 52 matches per file from the centre to
+   0.86 of the corner radius). The WarpRectilinear2 below, exactly as written to the DNG,
+   puts the raw position of every match within 3.1 px rms, 5.4 px at most (2-D, after a
+   common shift of under 1 px), against 56 to 62 px rms with the d terms dropped. With m and
+   the radius left free, the best radius is 4,810 to 4,850 px against the 4,967 px of 21.6 mm
+   (1.6 instead of 1.9 px rms radially) and m comes out 0.9432 / 0.9428 against
+   1 / (1 + e) = 0.9429 / 0.9425. The other readings are worse: the raw radius as the
+   argument (the inverse direction) 26 to 29 px rms, even powers r^2, r^4, r^6 4.6 to
+   5.2 px.
+4. Distortion against Lensfun (ptlens, 70 mm, same file and lens): after a free scale the two
+   mappings differ by 10 px at most (5.9 px rms) on the 45 MP frame, where the distortion
+   itself moves the corner by 99 px; the even-power reading 31 px, the inverse 181 px.
+   This is the "coefficients fed in reverse order come close to ptlens" observation of the
+   pixls.us threads, with the order and normalisation now fixed.
+
+Limits: one Nikkor zoom at one focal length on the Z 7II, and the Viltrox 35 mm vignetting on
+a Z 8. The radius fits within about 3 %; the coefficients may be meant for a slightly
+different radius than 21.6 mm, which would change the corner gain or position by well under
+the residuals above.
+
+**Conversion to DNG** (exact). FixVignetteRadial and WarpRectilinear2 put r = 1 at the
+farthest corner of the stage-3 image, here the corner of the 3:2 frame, whose radius is
+C = 35.9 sqrt(13) / 6 = 21.5726 mm (Nikon's 35.9 mm sensor width over the 8256 px image
+area; 1x and 2x outputs cover the same area). With s = C / R (0.998749 for R = 21.6 mm):
+
+- FixVignetteRadial: k0 = v1 s^2, k1 = v2 s^4, k2 = v3 s^6, k3 = k4 = 0, centre (0.5, 0.5);
+- WarpRectilinear2, one plane: kr0 = m, kr1 = m d1 s, kr2 = m d2 s^2, kr3 = m d3 s^3, the
+  rest 0, kt 0, valid radius 0 to 1, centre (0.5, 0.5).
+
+s^2 = 359^2 * 13 / (3600 R^2) is rational. The core computes the doubles with integer
+arithmetic only (a 64-bit mantissa and an exponent; 32 x 32-bit products, shift-subtract
+division, Newton square root for s; rounded to nearest even at the end) and gets the correctly
+rounded value of the exact expression: checked against rational arithmetic with 80-digit
+square roots for both samples and the Z 8 file (`test_nef_io`, `test_lens`) and bit for bit on
+the emulated Cortex-A7/A9 (`emu/run.sh`, `HASH lens`). Leaving s out (taking r = 1 at the DNG
+corner) would change the Z72_0027 corner gain by 0.2 %.
+
+**Use.** A block counts only when its version, degree and unused slots are as above, R is 10
+to 40 mm, |v| <= 64, |d| <= 1, 0 <= e < 1/2, the coefficients are not all zero, the gain
+stays within 1/2 to 64 on the frame and the distortion mapping rises monotonically to below
+1.25 at the corner (65 points each). Then, per opcode, the shot's data replaces the table's:
+the Viltrox 35 mm on a Z 8 would get its FixVignetteRadial from VignetteInfo at any aperture
+(the table holds the same data, converted through Lensfun pa), and with its zero
+DistortionInfo no warp; a lens with table distortion and only VignetteInfo in the NEF gets
+the shot's vignetting and the table's warp. DistortionInfo with 0 in byte 4 ("no lens") is
+ignored. When an entry repeats, the last one decides (a failing repeat drops the block). The DistortionCorrection and VignetteControl settings do not matter: the
+coefficients describe the lens either way. The desktop tool reads the reference frame of the
+series, the camera the first frame (same lens settings in one series).
+
 ### Adding calibration data
 
 `z7ii-pixelshift lenscal` measures vignetting, TCA and distortion on the Z 7II and writes the
@@ -465,9 +574,12 @@ under CC BY-SA 3.0 (its upload service or a GitHub issue) also makes them legal 
 | `exiftool -validate` | the 96 x 64 test DNGs (14 mm: `OpcodeList3: WarpRectilinear2`; fixture: `FixVignetteRadial, WarpRectilinear2`): OK; a full-size header from the camera glue (adaptive x1, Viltrox case) padded to full size as a sparse file: OK. exiftool reads LensMake, LensModel, LensInfo, DNGLensInfo, SerialNumber, CameraSerialNumber, Artist, Copyright, ImageDescription |
 | LibRaw 0.22.3 | opens and unpacks the test DNG (lens "Viltrox" / "Viltrox AF 14mm f/4.0 Z/FE"); rawpy opens the full-size camera header |
 | darktable, RawTherapee | not checked (not installed) |
-| `test_nef_io` | Z72_0031 (Nikkor): body serial 6000842, lens serial 20019155, LensSpecification 24 70 2.8 2.8, Artist/Copyright all spaces → empty, no opcodes; the same metadata with a Viltrox 14 mm LensModel gets the normalised names, serial 0 dropped, OpcodeList3 of 268 bytes |
+| `test_nef_io` | Z72_0031 (Nikkor): body serial 6000842, lens serial 20019155, LensSpecification 24 70 2.8 2.8, Artist/Copyright all spaces → empty; NEFInfo of both samples parsed (R 88474/4096, the v, d and e rationals of the table above) and their FixVignetteRadial and WarpRectilinear2 doubles bit-identical to the exact conversion; OpcodeList3 268 bytes from the shot; the same metadata with a Viltrox 14 mm LensModel and no NEFInfo gets the normalised names, serial 0 dropped, the table's OpcodeList3 of 268 bytes |
+| `test_lens`, per-shot part | a synthetic NikonNEFInfo in the Z 7II layout (Z72_0027 values): exact doubles, gain and source radius equal to Nikon's polynomials at the same sensor point within 1e-14 over 1,001 radii, 16 rejected variants (version, degree, filled unused slot, radius, zero denominator, gain below 1/2, no lens, negative or too large e, folding or too strong distortion, bad IFD offset), zero blocks, truncation, big-endian; precedence (shot over table per opcode, table when the shot has nothing, unknown lens, 3:2 only, 1x = 2x) |
 | Camera glue (`camera_glue_harness`, temporary copies of Z72_0031 with Viltrox Exif written by exiftool: 14 mm at f/8, 35 mm at f/1.2) | advanced DNG header: LensMake Viltrox, LensModel normalised, LensInfo/DNGLensInfo, constant serial dropped, all-space Artist dropped, padded Copyright trimmed; OpcodeList3 byte-identical to the desktop tool's (14 mm: FixVignetteRadial + WarpRectilinear2, 268 bytes; 35 mm: FixVignetteRadial, 76 bytes); legacy DNG: LensMake/LensModel normalised, Nikkor file unchanged |
-| Pixels | camera and desktop pixel hashes unchanged and identical (packed fast `819e782fb91664b1`, adaptive `81e2a6a3301cc419`); emulator bit-identical on cortex-a7, cortex-a9 code on cortex-a7, and vexpress-a9 |
+| Camera glue, per-shot data (`camera_glue_harness/run.sh`, `COMPARE=1`, both samples) | LensMake, LensModel, LensInfo, LensSpecification and OpcodeList3 byte-identical to the desktop tool's (`lens_tags.py`); FixVignetteRadial 0.10121 -0.05922 0.41399 (0027) / 0.10073 -0.05799 0.41363 (0031), WarpRectilinear2 0.94289 0.02077 -0.02371 0.04486 / 0.94247 0.02088 -0.02366 0.04498; header 2,180 / 2,184 bytes (fast / adaptive) |
+| `exiftool -validate` on a full desktop DNG of Z72_0031 (fast x1) | OK, `OpcodeList3: FixVignetteRadial, WarpRectilinear2` |
+| Pixels | camera and desktop pixel hashes unchanged and identical (lossless fast `7c1092be1178b1cb`, adaptive `5dcf83c0cbd1e5ab`; packed fast `819e782fb91664b1`, adaptive `81e2a6a3301cc419`); emulator bit-identical on cortex-a7, cortex-a9 code on cortex-a7, and vexpress-a9 |
 | ctest | all pass (see the tool README) |
 
 ## Colour (camera matrices, not lens)
@@ -495,7 +607,14 @@ A lens profile does not carry colour; colour accuracy comes from the camera matr
 - The 14 mm LensID, and both lenses' real NEF strings on a Z 7II (the strings come from Z 8
   JPEGs and Flickr pages).
 - The 35 mm fills NEFInfo 0xc7d5 sub-tag 06 (VignetteInfo) and writes zeros in 05 on a Z 8;
-  whether the 14 mm Z does, and what sub-tag 07 holds for either, is not known.
+  whether the 14 mm Z does, and what sub-tag 07 holds for either, is not known. Whether the
+  Z 7II (firmware C 1.70) fills the blocks for the Viltrox lenses as the Z 8 does is not
+  known either; without them the table is used.
+- Per-shot data: the models are confirmed on one Nikkor zoom at one focal length (and the
+  Viltrox 35 mm vignetting on a Z 8). More Z 7II NEFs (other Nikkors, wide ends, close focus)
+  would tighten the radius (best fit 3 % below 21.6 mm for the distortion) and test the
+  even-power reading of VignetteInfo with a flat field. NEFInfo entry 7 (lateral CA) is not
+  turned into a three-plane warp.
 - Distortion and CA for the 35 mm, CA for the 14 mm, and a Z 7II flat-field series for both
   to replace the converted and Sony-based vignetting: to be measured with `lenscal`
   ([LENS_CALIBRATION.md](LENS_CALIBRATION.md)).
@@ -524,7 +643,7 @@ upstream master Nikon.pm (`$VERSION='4.60'`); **exiv2** is
 | LensData0800, "new" Z block | 0x2f probe; **0x30 `LensID` int16u**; 0x34 LensFirmwareVersion; 0x36 MaxAperture; 0x38 FNumber; 0x3c FocalLength; 0x4c/0x4e FocusDistance; 0x56, 0x58, 0x5a focus position; 0x5f LensMountType (0=Z, 1=F) | Nikon.pm:5810-5990. The comment at 0x30 says "0 => FTZ or non-Nikon Z-mount lens", but third-party AF Z lenses **do** report a non-zero ID (below). |
 | Composite `LensID` | Built from the 8 old-style bytes | Nikon.pm:13436-13451. For Z lenses ExifTool uses LensData 0x30 instead. |
 | Exif `LensMake`/`LensModel`/`LensSerialNumber`/`LensSpecification` (0xA433/0xA434/0xA435/0xA432) | ExifIFD | Exif.pm:3048-3062. |
-| Z distortion and vignette coefficients | IFD tag 0xc7d5 `NikonNEFInfo` | Exif.pm:4328 says SubIFD1; Nikon.pm:12366 says IFD0. Sub-tag 0x05 `DistortionInfo` holds `DistortionCorrection` (0 none, 1 On-optional, 2 Off, 3 On-required; "used by ACR"), with RadialDistortionCoefficient1-3 at rational64s 0x14/0x1c/0x24, cubic model. Sub-tag 0x06 `VignetteInfo` holds VignetteCoefficient1-3 at 0x24/0x34/0x44, even polynomial. ET marks 0x07 (undef[104]) as "possibly diffraction". |
+| Z distortion and vignette coefficients | IFD tag 0xc7d5 `NikonNEFInfo` | Exif.pm:4328 says SubIFD1; Nikon.pm:12366 says IFD0. In the Z 7II samples and the Z 8 file it is in the raw SubIFD (SubIFD1). Layout and models as used here: [Per-shot lens data](#per-shot-lens-data-from-the-nef-nikonnefinfo). Sub-tag 0x05 `DistortionInfo` holds `DistortionCorrection` (0 none, 1 On-optional, 2 Off, 3 On-required; "used by ACR"), with RadialDistortionCoefficient1-3 at rational64s 0x14/0x1c/0x24, cubic model. Sub-tag 0x06 `VignetteInfo` holds VignetteCoefficient1-3 at 0x24/0x34/0x44, even polynomial. ET marks 0x07 (undef[104]) as "possibly diffraction". |
 | In-camera settings | MakerNote 0x002a `VignetteControl` (Off/Low/Normal/High); 0x002b `DistortInfo` → `AutoDistortionControl` at offset 4 | Nikon.pm:2087-2102 and 4046-4060. |
 
 - **NEFInfo entry 7.** Upstream `extensions/plugins/pixel_merge/lens_correction.h:9-46` reads
@@ -628,8 +747,9 @@ and [41635](https://discuss.pixls.us/t/reverse-engineering-nikon-z-series-lens-c
 (Nikon distortion coefficients fed in reverse order into the WarpRectilinear model come close
 to Lensfun PTLens; vignetting did not match). Nikon's normalisation is undocumented. For the
 35 mm VignetteInfo it was settled with lab numbers and a JPEG ratio check (r = 1 at the frame
-corner, gain = 1 + k1 r² + k2 r⁴ + k3 r⁶; LENS_CALIBRATION.md, "Viltrox data"); the other
-NEFInfo coefficients are not converted.
+corner, gain = 1 + k1 r² + k2 r⁴ + k3 r⁶; LENS_CALIBRATION.md, "Viltrox data"), then
+cross-checked on Nikkor data together with DistortionInfo; both are written to the DNG from the
+shot's own block ("Per-shot lens data from the NEF" above).
 
 ### Review measurements (sanity checks, not calibration)
 
@@ -664,8 +784,9 @@ NEFInfo coefficients are not converted.
   again no Nikon.
 - So Nikon's maker-note distortion and vignetting data is not decoded by these open-source
   tools, and the practical route for corrections is standard DNG opcodes in the pixel-shift
-  DNG. NEF has no opcode mechanism, and writing Nikon's 0xc7d5 05/06 would need the
-  undocumented normalisation and could mislead ACR, so corrections go only into the DNG.
+  DNG (built from those same 0xc7d5 05/06 blocks when the NEF has them). NEF has no opcode
+  mechanism, and writing Nikon's 0xc7d5 05/06 could mislead ACR, so corrections go only into
+  the DNG.
 - DNG opcode IDs and tags: WarpRectilinear (1), WarpRectilinear2 (14, DNG 1.6),
   FixVignetteRadial (3); OpcodeList1/2/3 = 0xC740/0xC741/0xC74E (Exif.pm:378-391, 4103-4105).
   The pixel-shift DNG is LinearRaw, so all opcodes go into OpcodeList3.

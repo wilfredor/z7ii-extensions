@@ -485,6 +485,38 @@ static void test_burst_memory(void)
     printf("memory burst: clamping and initial guess ok\n");
 }
 
+/* NikonNEFInfo of the two samples (exiftool -VignetteInfo/-DistortionInfo values; NIKKOR Z
+ * 24-70mm f/2.8 S at 70 mm f/11): the parsed rationals, then the DNG coefficients, which must
+ * equal the exact conversion (rational arithmetic, correctly rounded; LENS_METADATA.md). */
+struct shot_expect {
+    int32_t vig[3], dist[3], scale;
+    double k[3], kr[4];
+};
+
+static uint64_t dbits(double v) { uint64_t b; memcpy(&b, &v, 8); return b; }
+
+static void check_lens_shot(const nef_meta *m, const struct shot_expect *x, const char *name)
+{
+    const ps_lens_shot *s = &m->lens_shot;
+    CHECK_EQ(s->has_vignette, 1);
+    CHECK_EQ(s->has_distortion, 1);
+    CHECK_EQ(s->vig_radius_n, 88474); CHECK_EQ(s->vig_radius_d, 4096);       /* 21.6 mm */
+    CHECK_EQ(s->dist_radius_n, 88474); CHECK_EQ(s->dist_radius_d, 4096);
+    for (int i = 0; i < 3; ++i) {
+        CHECK_EQ(s->vig_n[i], x->vig[i]); CHECK_EQ(s->vig_d[i], 1u << 20);
+        CHECK_EQ(s->dist_n[i], x->dist[i]); CHECK_EQ(s->dist_d[i], 1u << 20);
+    }
+    CHECK_EQ(s->dist_scale_n, (uint32_t)x->scale); CHECK_EQ(s->dist_scale_d, 1u << 20);
+    uint64_t k[PS_LENS_VIG_TERMS], kr[PS_LENS_WARP_TERMS];
+    CHECK(ps_lens_shot_vignette(s, k) && ps_lens_shot_warp(s, kr));
+    for (int i = 0; i < 3; ++i) CHECK_EQ(k[i], dbits(x->k[i]));
+    for (int i = 0; i < 4; ++i) CHECK_EQ(kr[i], dbits(x->kr[i]));
+    printf("NEFInfo %s: vignette %d/%d/%d, distortion %d/%d/%d, scale %d (/2^20): "
+           "FixVignetteRadial %.9g %.9g %.9g, WarpRectilinear2 %.9g %.9g %.9g %.9g\n", name,
+           s->vig_n[0], s->vig_n[1], s->vig_n[2], s->dist_n[0], s->dist_n[1], s->dist_n[2],
+           (int)s->dist_scale_n, x->k[0], x->k[1], x->k[2], x->kr[0], x->kr[1], x->kr[2], x->kr[3]);
+}
+
 static void test_dng_meta(const nef_meta *m)
 {
     ps_dng_meta d;
@@ -510,15 +542,21 @@ static void test_dng_meta(const nef_meta *m)
     CHECK_EQ(d.baseline_noise.n, 1); CHECK_EQ(d.baseline_noise.d, 1);
     CHECK_EQ(d.baseline_exposure.n, 0); CHECK_EQ(d.baseline_exposure.d, 1);
     CHECK_EQ(d.crop_width, 0);
-    /* Not in the lens table: names, serial and LensSpecification as read, no opcodes. */
+    /* Not in the lens table: names, serial and LensSpecification as read; OpcodeList3 from
+     * the shot's own NEFInfo coefficients (FixVignetteRadial + one-plane WarpRectilinear2). */
     CHECK_STR(d.lens_make, "NIKON");
     CHECK_STR(d.lens_serial, "20019155");
     CHECK_STR(d.body_serial, "6000842");
     CHECK(d.artist == 0 && d.copyright == 0 && d.image_description == 0);
     CHECK_EQ(d.has_lens_spec, 1);
-    CHECK_EQ(d.opcode_list3_bytes, 0);
-    /* The same frame as if a Viltrox AF 14mm f/4.0 Z had been on the body. */
+    CHECK_EQ(d.opcode_list3_bytes, 4 + PS_LENS_VIGNETTE_BYTES + PS_LENS_WARP2_BYTES_1);
+    uint8_t ops[PS_DNG_OPCODE_LIST3_MAX];
+    CHECK_EQ(ps_lens_opcode_list3_shot(0, &m->lens_shot, 16512, 11008, m->fnumber, ops, sizeof ops),
+             d.opcode_list3_bytes);
+    CHECK(!memcmp(ops, d.opcode_list3, d.opcode_list3_bytes));
+    /* The same frame as if a Viltrox AF 14mm f/4.0 Z had been on the body (no NEFInfo data). */
     nef_meta v = *m;
+    ps_lens_shot_parse(0, 0, &v.lens_shot);
     snprintf(v.lens_make, sizeof(v.lens_make), "%s", "");
     snprintf(v.lens_model, sizeof(v.lens_model), "%s", "Viltrox AF 14mm f/4.0 Z");
     snprintf(v.lens_serial, sizeof(v.lens_serial), "%s", "0");
@@ -620,6 +658,16 @@ int main(void)
         nef_meta m31, m27;
         check_meta(&x31, &m31);
         check_meta(&x27, &m27);
+        static const struct shot_expect s31 = {
+            {105883, -61110, 436975}, {23257, -26388, 50231}, 64005,
+            {0x1.9c939c0306aedp-4, -0x1.db0cb24f117e7p-5, 0x1.a78e863b7d9cfp-2},
+            {0x1.e28ba35be152ap-1, 0x1.560f2163f0975p-6, -0x1.83a04cf78ffbdp-6, 0x1.707982443c1a0p-5}};
+        static const struct shot_expect s27 = {
+            {106391, -62410, 437359}, {23127, -26435, 50080}, 63511,
+            {0x1.9e8e5882611e1p-4, -0x1.e527c6fc00e66p-5, 0x1.a7edcf49049b5p-2},
+            {0x1.e2c28318692e9p-1, 0x1.544c55fcb948bp-6, -0x1.847d33f9f8c44p-6, 0x1.6f87b84e20013p-5}};
+        check_lens_shot(&m31, &s31, "Z72_0031");
+        check_lens_shot(&m27, &s27, "Z72_0027");
         uint16_t *f31 = decode_and_bench(p31, &m31, "Z72_0031");
         uint16_t *f27 = decode_and_bench(p27, &m27, "Z72_0027");
 #ifdef T_LIBRAW

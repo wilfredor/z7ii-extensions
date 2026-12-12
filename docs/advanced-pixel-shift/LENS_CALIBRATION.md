@@ -250,6 +250,11 @@ the Lensfun entry. The generator merges entries of the same model from all XML f
 
 The DNG then carries FixVignetteRadial for the shot's f-number (one gain per 1/3 stop,
 interpolated like Lensfun does) and a three-plane WarpRectilinear2 (distortion + TCA).
+The table is the fallback: when the NEF of the shot carries the lens's own VignetteInfo or
+non-zero DistortionInfo, that opcode is built from the NEF instead
+([LENS_METADATA.md](LENS_METADATA.md), "Per-shot lens data from the NEF"). A table
+vignetting entry still matters for lenses or bodies that leave VignetteInfo out, and a table
+distortion entry for lenses that report zeros, as the 35 mm does.
 
 ## Submitting to Lensfun
 
@@ -338,6 +343,13 @@ cannot decode, so only the header and the embedded JPEGs were usable. The coeffi
 the same in every frame of one aperture, at focus distances from 6.7 m to infinity, and the
 lens reports nine apertures (f/1.2 to f/8; f/9 and beyond repeat f/8). The distortion
 coefficients in the same files (DistortionInfo) are all zero.
+
+Since then the block layout has been read in full: the value at offset 0x08 of the block is
+the radius r = 1 stands for, 88474/4096 = 21.6 mm (Nikon's full-frame image height, the
+corner within 0.13 %), and the even-power reading was cross-checked on a NIKKOR Z 24-70mm
+f/2.8 S against Lensfun (LENS_METADATA.md, "Per-shot lens data from the NEF"). The pixel-shift
+DNG now builds FixVignetteRadial directly from the shot's VignetteInfo when the NEF has it;
+the table entry below is the fallback.
 
 Reading: correction gain G(r) = 1 + k1 r² + k2 r⁴ + k3 r⁶ with r = 1 at the frame corner, and
 falloff V = 1 / G. Nikon does not document the normalisation. The first check below decides

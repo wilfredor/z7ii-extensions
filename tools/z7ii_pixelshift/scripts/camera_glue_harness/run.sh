@@ -6,7 +6,9 @@
 #      desktop nef_io reader on one NEF;
 #   2. runs merge_write_image(MERGE_DNG_FAST/ADAPTIVE) with every frame mapped to that NEF
 #      and prints an FNV-1a hash of the DNG pixel data (the header is skipped);
-#   3. with COMPARE=1, runs the desktop tool on the same input and hashes its pixel data.
+#   3. with COMPARE=1, runs the desktop tool on the same input, hashes its pixel data and
+#      compares the lens tags of the two DNG headers (LensMake, LensModel, LensInfo,
+#      LensSpecification, OpcodeList3): "lens tags camera == desktop" or a list of differences.
 # Usage: run.sh NEF WORKDIR   (WORKDIR is created; nothing is written to the card or repo)
 # Env: FRAMES (default 4), HARNESS_POOL_FREE (simulate pool 0 free bytes),
 #      HARNESS_CANCEL_AT (cancel at this percent), HARNESS_HEADER_OUT (save the first written
@@ -39,16 +41,18 @@ cc -O2 -w -include "$W/harness.h" -I"$W/inc" -I"$E/sdk/core" -I"$E/sdk/abi" -I"$
 cc -O2 "$W/tailhash.c" -o "$W/tailhash"
 "$W/harness" read "$FRAMES" "$NEF"
 for alg in fast adaptive; do
-  echo "camera  $alg x$FRAMES: $("$W/harness" $alg "$FRAMES" "$NEF" 2>/dev/null | grep -E 'status|io:' | tr '\n' ' ')"
+  echo "camera  $alg x$FRAMES: $(HARNESS_HEADER_OUT="$W/camera_header.bin" "$W/harness" $alg "$FRAMES" "$NEF" 2>/dev/null | grep -E 'status|io:' | tr '\n' ' ')"
+  [ -n "${HARNESS_HEADER_OUT:-}" ] && cp "$W/camera_header.bin" "$HARNESS_HEADER_OUT"
   if [ "${COMPARE:-0}" = 1 ]; then
     scale=1; [ "$FRAMES" -ge 16 ] && scale=2
     px=$((8256*5504*6*scale*scale))
     rm -f "$W/p.dng"; mkfifo "$W/p.dng"
-    "$W/tailhash" "$px" < "$W/p.dng" > "$W/hash.txt" &
+    "$W/tailhash" "$px" "$W/desktop_header.bin" < "$W/p.dng" > "$W/hash.txt" &
     files=(); for _ in $(seq "$FRAMES"); do files+=("$NEF"); done
     "$T/build/z7ii-pixelshift" merge --files "${files[@]}" --algorithm $alg --scale $scale --output "$W/p.dng" --quiet
     wait
     echo "desktop $alg x$FRAMES: $(cat "$W/hash.txt")"
+    python3 "$HERE/lens_tags.py" "$W/camera_header.bin" "$W/desktop_header.bin"
     rm -f "$W/p.dng"
   fi
 done

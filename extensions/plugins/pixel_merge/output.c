@@ -165,7 +165,16 @@ static int merge_read_layout(z72_u32 file[10],struct merge_source *source,struct
     if (source->strip<8 || source->strip>source->size || !bytes || bytes>source->size-source->strip)
         return 0;
     source->compressed.end=source->strip+bytes;
+    /* NikonNEFInfo of the raw SubIFD: located now, read after the CA profile (both use
+     * nx_scan). Type UNDEFINED, value always out of line. */
+    const unsigned char *nefinfo=metadata ? nx_entry(nx_scan,0xc7d5) : 0;
+    unsigned nefinfo_offset=0,nefinfo_bytes=0;
+    if (nefinfo && nx_u16(nefinfo+2)==7) {
+        nefinfo_bytes=nx_u32(nefinfo+4);
+        nefinfo_offset=nx_u32(nefinfo+8);
+    }
     if (profile) merge_ca_read(file,profile);
+    if (metadata) merge_read_lens_shot(file,nefinfo_offset,nefinfo_bytes);
     if (!merge_read_note(file,note,size,source,color)) return 0;
     if (metadata) merge_read_metadata(file,root,metadata);
     return 1;

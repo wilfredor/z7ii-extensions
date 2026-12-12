@@ -320,6 +320,17 @@ int nef_read_meta(const char *path, nef_meta *m, char *err, size_t err_len)
     m->info.white = (uint16_t)((1u << bps) - 1u);
     m->strip_offset = strip;
     m->strip_bytes = sbytes;
+    /* NikonNEFInfo (0xc7d5, UNDEFINED) in the raw SubIFD: the lens's own correction data.
+     * The camera glue reads the same tag from the same IFD, up to the same 2048 bytes
+     * (pixel_merge/output.c). */
+    ps_lens_shot_parse(0, 0, &m->lens_shot);
+    const tiff_entry *nefinfo = tf_find(sub, 0xc7d5);
+    if (nefinfo && nefinfo->type == 7 && nefinfo->count >= 20 && nefinfo->count <= 2048) {
+        uint8_t *blob = malloc(nefinfo->count);
+        if (blob && !tf_read(&t, nefinfo->data, blob, nefinfo->count))
+            ps_lens_shot_parse(blob, nefinfo->count, &m->lens_shot);
+        free(blob);
+    }
 
     /* ---- Exif IFD */
     uint32_t note = 0, note_bytes = 0;
@@ -994,5 +1005,5 @@ void nef_fill_dng_meta(const nef_meta *m, uint32_t out_w, uint32_t out_h, const 
     /* ExifIFD FNumber (0x829d), never the MakerNote LensData f-number: the latter is wrong for
      * at least the Viltrox AF 35mm f/1.2 LAB Z (LENS_METADATA.md). */
     const ps_lens_entry *lens = ps_lens_find(dng->lens_model, m->lens_id, m->focal_length, m->fnumber);
-    ps_lens_apply(lens, dng);
+    ps_lens_apply_shot(lens, &m->lens_shot, dng);
 }

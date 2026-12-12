@@ -191,6 +191,12 @@ Lens metadata (details in `docs/advanced-pixel-shift/LENS_METADATA.md`, section
   approximate WarpRectilinear (DNG 1.3) fallback is written. Readers without DNG 1.6 opcode
   support skip the warp; darktable and other Lensfun-based programs can use their Lensfun
   module instead, which finds the same profile by the lens name in the DNG.
+- The shot's own lens data comes first: Z bodies record the lens's vignetting and distortion
+  coefficients in every NEF (raw SubIFD tag 0xc7d5 NikonNEFInfo, VignetteInfo and
+  DistortionInfo). When present they give FixVignetteRadial and a one-plane
+  WarpRectilinear2 for any lens, Nikkors included (the two CC0 samples get both); the table
+  fills only what the NEF does not have. Layout, models, evidence and the exact conversion:
+  `LENS_METADATA.md`, "Per-shot lens data from the NEF".
 - The table is generated: `scripts/gen_lens_table.py --lenses data/lenses.json --lensfun
   data/lensfun/*.xml --output ../../extensions/plugins/pixel_merge/core/ps_lens_db.h`.
   `data/lensfun/` and the generated header are CC BY-SA 3.0 (Lensfun), not MIT. The ctest

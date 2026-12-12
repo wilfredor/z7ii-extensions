@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include "ps_core.h"
 #include "ps_dng.h"
+#include "ps_lens.h"
 
 /* The only supported body: Nikon Z 7II (Exif Model "NIKON Z 7_2"), FX image area, 14-bit.
  * nef_read_meta refuses every other camera, image area and bit depth. Black level (1008 at
@@ -49,6 +50,9 @@ typedef struct nef_meta {
     uint8_t has_lens_spec;
     /* Nikon LensData (MakerNote 0x98) LensID: not decoded (the block is encrypted), always 0. */
     uint16_t lens_id;
+    /* The lens's own vignetting and distortion coefficients for this shot: raw SubIFD tag
+     * 0xc7d5 NikonNEFInfo, parsed by ps_lens_shot_parse (has_* = 0 when absent). */
+    ps_lens_shot lens_shot;
 } nef_meta;
 
 /* Parse metadata. Returns 0 on success, nonzero with a message in err otherwise. */
@@ -75,8 +79,9 @@ int nef_write_synthetic(const char *template_path, const char *out_path, const u
                         char *err, size_t err_len);
 
 /* Fill ps_dng_meta from frame metadata (colour matrices for the Z 7II included), then apply
- * the lens table (core/ps_lens.h): normalised lens names, LensSpecification and, for lenses
- * with distortion data, OpcodeList3. The strings point into `m`. */
+ * the lens data (core/ps_lens.h): normalised lens names and LensSpecification from the table,
+ * and OpcodeList3 from the shot's own NEFInfo coefficients first, the table second. The
+ * strings point into `m`. */
 void nef_fill_dng_meta(const nef_meta *m, uint32_t out_w, uint32_t out_h, const char *software,
                        ps_dng_meta *dng);
 

@@ -158,12 +158,23 @@ Details, sources and the opcode math are in [LENS_METADATA.md](LENS_METADATA.md)
   BodySerialNumber, LensSpecification, LensSerialNumber (Exif) into `merge_extra`. No new
   firmware call, address or property ID is used: only `nx_entry`/`nx_read`/`nx_directory`.
   The Nikon MakerNote LensData (LensID) is not read: it is encrypted.
+- **Per-shot lens data.** `merge_read_layout` also takes the 0xc7d5 NikonNEFInfo entry of the
+  raw SubIFD with `nx_entry` while `nx_scan` still holds that directory (first frame only,
+  the same entry the legacy `merge_ca_read` uses), then, after `merge_ca_read`, reads the
+  value with `nx_read` into `nx_scan` (64-byte aligned, 2,048 bytes; 448 bytes on the Z 7II)
+  and hands it to the core's `ps_lens_shot_parse` (`metadata.h` `merge_read_lens_shot`,
+  module-static `merge_lens_shot`, 64 bytes of BSS). Nothing else is read and no firmware call
+  is added. `merge_read_note` reloads `nx_scan` itself, as it did after `merge_ca_read`.
+  The parser reads bytes one at a time, so it does not depend on unaligned word loads.
 - **Advanced DNG** (`adv_dng_meta`): the fields go into the static `adv_meta`, then
-  `ps_lens_apply(ps_lens_find(LensModel, 0, FocalLength, FNumber), meta)` normalises the
-  names, sets LensSpecification, drops a constant lens serial (Viltrox 35 mm: 20013077; zeros
-  for every lens) and writes OpcodeList3: for the 14 mm, FixVignetteRadial (picked by the
-  shot's FNumber) and an optional WarpRectilinear2, 268 bytes; for the 35 mm,
-  FixVignetteRadial alone, 76 bytes. A three-plane WarpRectilinear2 for lateral CA is written
+  `ps_lens_apply_shot(ps_lens_find(LensModel, 0, FocalLength, FNumber), &merge_lens_shot,
+  meta)` normalises the names, sets LensSpecification, drops a constant lens serial (Viltrox
+  35 mm: 20013077; zeros for every lens) and writes OpcodeList3. When the first frame's
+  NEFInfo has usable VignetteInfo and/or non-zero DistortionInfo, FixVignetteRadial and/or a
+  one-plane WarpRectilinear2 come from it, for any lens (the Nikkor samples: both, 268
+  bytes); otherwise from the table: for the 14 mm, FixVignetteRadial (picked by the shot's
+  FNumber) and an optional WarpRectilinear2, 268 bytes; for the 35 mm, FixVignetteRadial
+  alone, 76 bytes. A three-plane WarpRectilinear2 for lateral CA is written
   once the table has that data (`PS_DNG_OPCODE_LIST3_MAX` = 576 bytes inside `ps_dng_meta`,
   about 1 KB on ARM). The header is sized by `ps_dng_header_bytes` (2,156 / 2,160 bytes
   fast / adaptive for the Viltrox 14 mm test case at f/8, 1,964 / 1,968 for the 35 mm at
@@ -173,8 +184,9 @@ Details, sources and the opcode math are in [LENS_METADATA.md](LENS_METADATA.md)
   unchanged (the names are shorter than the 64-byte field maximum it budgets for). It gets no
   opcode: it applies the Nikon lateral CA to the pixels. TIFF, JPEG and NEFX outputs are
   unchanged.
-- **Cost.** `ps_lens.o` 6,338 bytes of text including the table; `ps_dng.o` 2,945; no
-  data/BSS in the core; `merge_extra` 390 bytes and `adv_meta` about 1 KB of module BSS.
+- **Cost.** `ps_lens.o` 10,684 bytes of text including the table and the per-shot
+  conversion (6,338 before it); `ps_dng.o` 2,945; no data/BSS in the core; `merge_extra`
+  390 bytes, `merge_lens_shot` 64 bytes and `adv_meta` about 1 KB of module BSS.
 
 Checked in `camera_glue_harness` with a copy of `Z72_0031.NEF` whose Exif was changed by
 exiftool to a Viltrox AF 14mm f/4.0 Z at 14 mm, f/8, serial 0, padded Copyright (a temporary
@@ -185,6 +197,12 @@ and an OpcodeList3 byte-identical to the desktop tool's for the same file. `exif
 -validate` is OK on that header padded (sparse) to the full file size; LibRaw opens it. The
 legacy DNG header has the normalised names; the unmodified Nikkor file keeps NIKON /
 NIKKOR Z 24-70mm f/2.8 S. Pixel hashes are unchanged (below).
+
+The unmodified samples check the per-shot path: with `COMPARE=1` the harness saves both DNG
+headers and `lens_tags.py` compares LensMake, LensModel, LensInfo, LensSpecification and
+OpcodeList3. For `Z72_0027.NEF` and `Z72_0031.NEF`, fast and adaptive, all five are
+byte-identical to the desktop tool's; OpcodeList3 is FixVignetteRadial + WarpRectilinear2 from
+each file's own NEFInfo (268 bytes), header 2,180 / 2,184 bytes.
 
 ## Memory
 
@@ -278,14 +296,14 @@ change.
 
 | Check | Command | Result |
 |---|---|---|
-| Module build | `python3 extensions/build_modules.py --output OUT.bin` with Homebrew `llvm` and `lld` on `PATH` | OK. 716,048-byte file (limit 4 MiB), BSS 5,898,632 (image + BSS under the 12 MiB limit). For scale: upstream 654,548 bytes; the core and glue first added about 43 KB, the gap fixes, β fit and local search about 6.5 KB, the lens metadata and its opcodes about 7 KB, and the separate `z72_lens_exif` feature 4,372 bytes plus 14,680 bytes of BSS. |
+| Module build | `python3 extensions/build_modules.py --output OUT.bin` with Homebrew `llvm` and `lld` on `PATH` | OK, 0 warnings. 720,464-byte file (limit 4 MiB), BSS 5,898,696 (image + BSS under the 12 MiB limit). For scale: upstream 654,548 bytes; the core and glue first added about 43 KB, the gap fixes, β fit and local search about 6.5 KB, the lens metadata and its opcodes about 7 KB, the per-shot NEFInfo lens data 4,416 bytes plus 64 bytes of BSS, and the separate `z72_lens_exif` feature 4,372 bytes plus 14,680 bytes of BSS. |
 | `ld.lld --no-undefined` | run by `tools/module.py` inside the build above | passes (the build fails otherwise) |
 | Undefined externals of the pixel_merge + core objects | same flags, `-fstack-usage`, then `llvm-nm -u` minus the symbols they define | only SDK symbols (`nx_*`, `pixel_nef_path`, `z72_*`) and `__aeabi_memcpy4`/`__aeabi_memclr8`, both defined in `sdk/core/runtime.c` and already used by the upstream `output.c`. No `__aeabi_*div*`, no soft-float helper, no `memcpy`/`memset`. |
 | VFP/NEON and `udiv`/`sdiv` instructions | `llvm-objdump -d` on the same objects | 0 in every object |
-| Core rules | `tools/z7ii_pixelshift/scripts/check_core.sh` | `check_core: OK (5 objects)`, core text 53,055 bytes (`ps_lens.o` 6,338 with its table, `ps_dng.o` 2,945). The merge and alignment part grew from 39,935 bytes (first version) to 46,443 (gap fixes, β fit, local search code). |
+| Core rules | `tools/z7ii_pixelshift/scripts/check_core.sh` | `check_core: OK (5 objects)`, core text 57,401 bytes (`ps_lens.o` 10,684 with its table and the per-shot conversion, `ps_dng.o` 2,945). The merge and alignment part grew from 39,935 bytes (first version) to 46,443 (gap fixes, β fit, local search code). |
 | Desktop tests | `ctest` in `tools/z7ii_pixelshift/build` | all pass, 0 warnings on a clean rebuild (see the tool README) |
 | Reader equivalence | `camera_glue_harness/run.sh` on `Z72_0027.NEF` (lossless) and `Z72_0031.NEF` (packed), 4 frames | 232 `adv_read_rows` calls (forward chunks, overlapping bands with halos, rows outside the strip, random jumps, frames interleaved) compared byte for byte with the desktop `nef_read_rows`: **0 mismatches** for both |
-| End-to-end vs desktop tool | harness `merge_write_image(MERGE_DNG_FAST/ADAPTIVE)` vs `z7ii-pixelshift merge --files N×4 --algorithm …`, FNV-1a 64 of the DNG pixel data (`COMPARE=1`) | identical: lossless fast ×1 `7c1092be1178b1cb`, lossless adaptive ×1 `5dcf83c0cbd1e5ab`, packed fast ×1 `819e782fb91664b1`, packed adaptive ×1 `81e2a6a3301cc419`. `fast` hashes have not changed since the first version (which also matched lossless fast ×2 with 16 frames, per-call open path, `27e6ebf1932533a4`); the `adaptive` hashes changed with the gap fixes and with the β fit (the β of the real frames changed), never with the local search (identical frames: no tile is searched) or the lens metadata. Camera and desktop headers differ only in the Software string. With the Viltrox 14 mm copy of `Z72_0031.NEF` (f/8): same pixel hashes, header 2,156 / 2,160 bytes, OpcodeList3 = FixVignetteRadial (flags 1, 56 parameter bytes) + WarpRectilinear2 (flags 1, 176 parameter bytes), 268 bytes, byte-identical to the desktop tool's. With a Viltrox 35 mm copy (f/1.2): same pixel hashes, header 1,964 / 1,968 bytes, OpcodeList3 = FixVignetteRadial only, 76 bytes, byte-identical to the desktop tool's. DNGBackwardVersion 1.3.0.0. |
+| End-to-end vs desktop tool | harness `merge_write_image(MERGE_DNG_FAST/ADAPTIVE)` vs `z7ii-pixelshift merge --files N×4 --algorithm …`, FNV-1a 64 of the DNG pixel data (`COMPARE=1`) | identical: lossless fast ×1 `7c1092be1178b1cb`, lossless adaptive ×1 `5dcf83c0cbd1e5ab`, packed fast ×1 `819e782fb91664b1`, packed adaptive ×1 `81e2a6a3301cc419`. `fast` hashes have not changed since the first version (which also matched lossless fast ×2 with 16 frames, per-call open path, `27e6ebf1932533a4`); the `adaptive` hashes changed with the gap fixes and with the β fit (the β of the real frames changed), never with the local search (identical frames: no tile is searched), the lens metadata or the per-shot lens data. Camera and desktop headers differ only in the Software string; the lens tags, OpcodeList3 included, are compared by `lens_tags.py` and identical for both samples. With the Viltrox 14 mm copy of `Z72_0031.NEF` (f/8): same pixel hashes, header 2,156 / 2,160 bytes, OpcodeList3 = FixVignetteRadial (flags 1, 56 parameter bytes) + WarpRectilinear2 (flags 1, 176 parameter bytes), 268 bytes, byte-identical to the desktop tool's. With a Viltrox 35 mm copy (f/1.2): same pixel hashes, header 1,964 / 1,968 bytes, OpcodeList3 = FixVignetteRadial only, 76 bytes, byte-identical to the desktop tool's. DNGBackwardVersion 1.3.0.0. |
 | Band ladder | harness with pool 0 reporting a given free size (`HARNESS_POOL_FREE`, MiB; arenas in 10^6 bytes) | fast: 16 / 12 / 9 MB → band 32 / 16 / 8, 5 MB → `MERGE_MEMORY_ERROR` (0x10e), nothing written. Adaptive ×1 (packed, 4 frames): 16 MiB → band 16 with pairs (14.6 MB arena), 14 and 13 MiB → band 8 with pairs (11,505,600 bytes), 12 MiB → band 8 without pairs (9,450,112), 11 and 10 MiB → `MERGE_MEMORY_ERROR`; pixel hash the same in every successful case (identical frames, so the motion test never fires). In the first core version adaptive band 8 needed 9.3 MB, which would still have fitted at 11 MiB. |
 | Cancel | harness cancel at 10 % (alignment) and 50 % (merge) | `MERGE_CANCELLED` (0x110). At 10 %: no file created. At 50 %: `.TMP` deleted. |
 | Stack | `-fstack-usage` | `merge_write_image` 2,688 B (unchanged from upstream), `merge_write_advanced` 112 B, `ps_merge` 848 B, `mg_band` 384 B, `mg_veto` 168 B, `psa_noise_estimate` 1,184 B (two 64-entry int64 arrays for the consensus noise fit), `psa_frame_pass` 592 B, `ps_align` 440 B. Deepest chain: `merge_write_image` → `merge_write_advanced` → `ps_align` → `psa_noise_estimate` → `psa_noise_fit` → `psa_noise_iso`, about 4.5 KB; the merge path with the reader about 4.4 KB (estimated from the per-function figures). Legacy (`merge_align` path) about 3.7 KB, plus the native file calls in both. The native task stack size is not known. |

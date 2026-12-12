@@ -15,8 +15,8 @@ Dockerfile pins (`de8019ee…`); it is a 9.7 KB C# source file, not firmware.
 |---|---|
 | ps_core on an emulated Cortex-A (no firmware) | **Working.** `tools/z7ii_pixelshift/emu/run.sh`: the cortex-a9 and cortex-a7 module-flag builds of the core give output bit-identical to the desktop build on a small synthetic burst, under `-M virt -cpu cortex-a7` and `-M vexpress-a9 -cpu cortex-a9`. It reports instruction counts (`-icount shift=0`), not camera timing. See the "Emulated Cortex-A run" section of `tools/z7ii_pixelshift/README.md`. |
 | qemu-expeed unpacker for the Z 7II package | **Done** (section [Unpacker patch](#unpacker-patch)): on the owner's `Z7_2_0170.bin` it gives `eg1840_mas_01700` and `eg1840_sla_01700` with the `STOCK_SHA` and `STOCK_SLAVE_SHA` hashes. Commit `4f93dd2` on the qemu-expeed fork, branch `z7ii`; not sent upstream. |
-| A `z7ii` machine in qemu-expeed | **Boots to the shooting screen, then shows an error dialog** (section [Current state of the `z7ii` machine](#current-state-of-the-z7ii-machine)). Uncommitted changes on the qemu-expeed branch `z7ii`. |
-| Running `Z72APP.BIN` or the pixel_merge plugin in an emulator | **Not possible yet**: the firmware stops at the error dialog before live view, and no card or module path has been tried. |
+| A `z7ii` machine in qemu-expeed | **Boots to live view of the scene** with the shooting screen; auto exposure is off and a shutter press writes no file (section [Current state of the `z7ii` machine](#current-state-of-the-z7ii-machine)). Uncommitted changes on the qemu-expeed branch `z7ii`. |
+| Running `Z72APP.BIN` or the pixel_merge plugin in an emulator | **Not possible yet**: the card mounts, but stills capture does not complete, and no module path has been tried. |
 
 qemu-expeed now builds and runs natively on macOS (Apple Silicon); no Linux VM was needed.
 No Nikon firmware, nor anything taken from it beyond addresses, is in this repository.
@@ -29,9 +29,11 @@ has the commands; `docs/z7ii_addresses.md` has every Z 7II address with how it w
 - **Machine.** `-M z7ii` next to `-M z6ii`, from one table of bodies in `qemu/z6ii.c`. The
   master's DRAM is 0x50000000..0xffffffff plus 64 KiB at 0x40000000 (Z 6II: from
   0x80100000); the RTOS memory the DMA models avoid is 0xb1800000..0xb5f00000; the
-  DualEngine ring block without a slave is at 0xb7cf0000 (Z 6II: 0xc7ef0000); the sensor parameter block is not located, so the sensor model uses unit exposure
-  and gain. The Z 6II machine is unchanged: booted with `Z6_2_0170.bin` it reaches live view, with a
-  panel and run log identical to a build before the body table.
+  DualEngine ring block without a slave is at 0xb7cf0000 (Z 6II: 0xc7ef0000); the MIPU
+  stream page is 0x40000000 (Z 6II: 0x80000000); the sensor parameter block is at 0xb18a769c,
+  but the Z 7II driver does not fill the fields the sensor model reads, so it uses unit
+  exposure and gain. The Z 6II machine is unchanged: booted with `Z6_2_0170.bin` it reaches
+  live view, with a panel and run log identical to a build before these changes.
 - **Scripts.** `param_flash.py` recognises the Z 7II master by its holder table;
   `settings_region.py` has the Z 7II settings store; `run_emulator.sh` and
   `default_settings.sh` take `MODEL=z7ii`; `drive_poweron.py` takes `EXPEED_MACHINE=z7ii`,
@@ -42,16 +44,29 @@ has the commands; `docs/z7ii_addresses.md` has every Z 7II address with how it w
   the LLI window to the slave at 0x40000000, as on the Z 6II; the slave cluster up; 275 tasks
   in the task table at 9 s; the power-on event at 10 s (device-state object 0xb1818bd0);
   display and GUI up at 11 s with the shooting screen; the mode dial from the Ex MCU status
-  shown on screen; the settings store restored and dumped (0x84000 bytes at 0xb2551000).
-- **Where it stops.** From 11 s the panel shows "Error. Turn camera off and then on again."
-  The cause is not established. It does not depend on the slave, on the scene, or on the
-  contents of the synthetic parameter banks (empty banks give the same result; no banks stop
-  the display). Leads: SIO channel 9 is read at 10.29 s right after the sensor is programmed on
-  channel 8, and the machine models no device there; six Ex MCU requests have no reply file
-  (0x0201, 0x0204, 0x020a, 0x0211, 0x0109, 0x0301).
-- **Not ported.** The sensor parameter blob and readout tables (the Z 7II reads 8288x5520,
-  the synthetic tables are the Z 6II's), the firmware calls in qemu-expeed's `programs/`
-  (file I/O, audio), the DOOM demo addresses, the status block address.
+  shown on screen; the settings store restored and dumped (0x84000 bytes at 0xb2551000);
+  live view of the scene at 22 s, in its colours.
+- **The error dialog, solved.** "Error. Turn camera off and then on again." came from the
+  sensor driver's version check of the sensor parameter blob (Z 7II code 0x10305dac, blob
+  +0xbe014; the Z 6II reads +0xce014): with the Z 6II blob the Z 7II read version 0. The
+  synthetic blob now has a Z 7II declaration with the version byte and the black level table
+  (+0xaf440) at the Z 7II offsets. Two machine fixes followed: the MIPU stream page and the
+  DRAM floor of the MIPU and IIP models are per body (the Z 7II streams through 0x40000000,
+  which the models took for a DRAM buffer: green frame), and the black levels (magenta cast).
+  The leads looked at before (SIO channel 9, six unanswered Ex MCU requests) behave the same
+  on the Z 6II.
+- **Where it stops.** Auto exposure: ISO 100 (140 in some runs) at 1/30 s, then 1/8000 s and ISO 25600 after a
+  half-press, and an empty shot counter, because the Z 7II sensor driver writes neither the
+  IMX410 exposure registers nor the parameter block fields the sensor model reads. Capture:
+  with a card, a half-press and a shutter press, the Z 6II machine writes
+  `DCIM/100NZ6_2/DSC_0001.JPG`; the Z 7II machine creates `DCIM` and `NIKON/Z_7_2` but no
+  image.
+- **Not ported.** The rest of the sensor blob: timing, gain codes, channel trims and readout
+  modes were located in the Z 7II code (the addresses page has the offsets), but the 8288x5520
+  readout layout and the mode command sets are not filled in; the sensor model is the IMX410's.
+  The firmware calls in qemu-expeed's `programs/` (file I/O, codec, audio) and the status words
+  (0xb25eaeac) are matched, but the headers still hold the Z 6II values; the DOOM demo
+  addresses are not ported.
 - **Payload area.** The Z 6II payload address 0xd0000000 is DRAM in use on the Z 7II, and so
   are the gaps of its scatter-load table; the power-on payload goes to VA 0x1001fc00, the end
   of the boot block, which the firmware's MMU maps executable and which holds only the boot

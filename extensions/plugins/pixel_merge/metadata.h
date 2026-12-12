@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: MIT */
+#include "core/ps_lens.h"
 enum { MERGE_HEADER_BYTES=1024, MERGE_TIFF_EXIF=224, MERGE_TIFF_VALUES=480 };
 enum {
     META_MAKE,META_MODEL,META_EXPOSURE,META_APERTURE,META_PROGRAM,
@@ -39,6 +40,21 @@ static const struct merge_metadata_tag merge_extra_tags[META_X_FIELDS]={
     [META_X_LENS_SPEC]={0xa432,5,32}, [META_X_LENS_SERIAL]={0xa435,2,32}
 };
 static struct merge_metadata_value merge_extra[META_X_FIELDS];
+
+/* The lens's own vignetting and distortion coefficients of the first frame (raw SubIFD tag
+ * 0xc7d5 NikonNEFInfo), parsed by the core (core/ps_lens.h) exactly as the desktop reader
+ * does; used for the advanced DNG's OpcodeList3. */
+static ps_lens_shot merge_lens_shot;
+
+/* `offset`/`bytes`: the 0xc7d5 entry of the raw SubIFD, taken before nx_scan was reused.
+ * The value is read into nx_scan (aligned, NX_SCAN_BYTES), so nx_scan is clobbered. */
+static void merge_read_lens_shot(z72_u32 *file,unsigned offset,unsigned bytes)
+{
+    ps_lens_shot_parse(0,0,&merge_lens_shot);
+    if (bytes<20 || bytes>NX_SCAN_BYTES || offset<8 || offset>file[6] || bytes>file[6]-offset ||
+        !nx_read(file,offset,nx_scan,bytes)) return;
+    ps_lens_shot_parse(nx_scan,bytes,&merge_lens_shot);
+}
 
 static unsigned merge_read_tags(z72_u32 *file,const struct merge_metadata_tag *tags,
                                 struct merge_metadata_value *values,unsigned first,unsigned end)

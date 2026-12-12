@@ -279,8 +279,11 @@ static void adv_dng_meta(ps_dng_meta *meta,unsigned format,unsigned count,unsign
     /* Lens table (core/ps_lens.h): matched by the Exif LensModel, checked against the Exif
      * FocalLength and ExifIFD FNumber. The MakerNote LensData LensID is not read in camera
      * (encrypted block, LENS_METADATA.md), so 0 is passed. Sets the normalised names,
-     * LensSpecification, drops a constant lens serial and adds OpcodeList3 (distortion). */
-    ps_lens_apply(ps_lens_find(meta->lens_model,0,meta->focal_length,meta->fnumber),meta);
+     * LensSpecification, drops a constant lens serial and adds OpcodeList3: vignetting and
+     * distortion from the first frame's own NEFInfo coefficients (metadata.h
+     * merge_lens_shot) when present, from the table otherwise. */
+    ps_lens_apply_shot(ps_lens_find(meta->lens_model,0,meta->focal_length,meta->fnumber),
+                       &merge_lens_shot,meta);
 }
 
 /* Legacy DNG (dng.h): only the normalised LensMake/LensModel of a lens in the table. */

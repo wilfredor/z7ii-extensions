@@ -439,6 +439,185 @@ static void test_apply(void)
     CHECK(m.lens_serial == 0, "zero serial dropped for any lens");
 }
 
+/* ------------------------------------------------------------- per-shot NEFInfo data */
+
+static void put16(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
+static void put32le(uint8_t *p, uint32_t v) { put16(p, v); put16(p + 2, v >> 16); }
+static void put_rat(uint8_t *p, int32_t n, uint32_t d) { put32le(p, (uint32_t)n); put32le(p + 4, d); }
+
+enum { NI_DIST = 10 + 8 + 2 + 2 * 12 + 4, NI_VIG = NI_DIST + 84, NI_BYTES = NI_VIG + 116 };
+
+/* A NikonNEFInfo value laid out as the Z 7II writes it ("Nikon\0" 01 01 00 00, a TIFF with
+ * entry 5 DistortionInfo (84 bytes) and entry 6 VignetteInfo (116 bytes); placeholders 0/1
+ * as in the camera's files). Coefficients are numerators over 2^20. */
+static void make_nefinfo(uint8_t b[NI_BYTES], const int32_t v[3], const int32_t d[3], int32_t e)
+{
+    memset(b, 0, NI_BYTES);
+    memcpy(b, "Nikon\0\1\1\0\0II*\0", 14);
+    put32le(b + 14, 8);
+    uint8_t *ifd = b + 18;
+    put16(ifd, 2);
+    put16(ifd + 2, 5); put16(ifd + 4, 7); put32le(ifd + 6, 84); put32le(ifd + 10, NI_DIST - 10);
+    put16(ifd + 14, 6); put16(ifd + 16, 7); put32le(ifd + 18, 116); put32le(ifd + 22, NI_VIG - 10);
+    uint8_t *q = b + NI_DIST;
+    memcpy(q, "0100\1\1", 6);
+    put_rat(q + 8, 88474, 4096);
+    put32le(q + 16, 4);
+    for (int i = 0; i < 3; ++i) put_rat(q + 0x14 + 8 * i, d[i], 1u << 20);
+    put_rat(q + 0x2c, 0, 1); put_rat(q + 0x34, 0, 1);
+    put_rat(q + 0x40, e, 1u << 20);
+    q = b + NI_VIG;
+    memcpy(q, "0100\1\1", 6);
+    put_rat(q + 8, 88474, 4096);
+    put32le(q + 16, 8);
+    put_rat(q + 0x14, 0, 1u << 20);
+    for (int i = 0; i < 3; ++i) {
+        put_rat(q + 0x1c + 16 * i, 0, 1);
+        put_rat(q + 0x24 + 16 * i, v[i], 1u << 20);
+    }
+    put_rat(q + 0x4c, 0, 1);
+    put_rat(q + 0x54, 1, 1);
+    put_rat(q + 0x60, 410, 1024);
+}
+
+/* Z72_0027.NEF (NIKKOR Z 24-70mm f/2.8 S at 70 mm f/11) */
+static const int32_t NI_V27[3] = {106391, -62410, 437359}, NI_D27[3] = {23127, -26435, 50080};
+static const int32_t NI_E27 = 63511;
+/* the same coefficients converted exactly (rational arithmetic, correctly rounded) */
+static const double NI_K27[3] = {0x1.9e8e5882611e1p-4, -0x1.e527c6fc00e66p-5, 0x1.a7edcf49049b5p-2};
+static const double NI_KR27[4] = {0x1.e2c28318692e9p-1, 0x1.544c55fcb948bp-6, -0x1.847d33f9f8c44p-6,
+                                  0x1.6f87b84e20013p-5};
+
+static void test_shot(void)
+{
+    uint8_t b[NI_BYTES], c[NI_BYTES];
+    ps_lens_shot shot, other;
+    make_nefinfo(b, NI_V27, NI_D27, NI_E27);
+    CHECK(ps_lens_shot_parse(b, NI_BYTES, &shot) == 3u && shot.has_vignette && shot.has_distortion,
+          "synthetic NEFInfo: vignetting and distortion");
+    CHECK(shot.vig_radius_n == 88474 && shot.vig_radius_d == 4096 && shot.dist_scale_n == 63511u,
+          "radius and scale read");
+    uint64_t k[PS_LENS_VIG_TERMS], kr[PS_LENS_WARP_TERMS];
+    CHECK(ps_lens_shot_vignette(&shot, k) && ps_lens_shot_warp(&shot, kr), "coefficients");
+    for (int i = 0; i < 3; ++i) CHECK(dbl(k[i]) == NI_K27[i], "k%d %.17g, exact %.17g", i, dbl(k[i]), NI_K27[i]);
+    CHECK(k[3] == 0 && k[4] == 0, "k3 = k4 = 0");
+    for (int i = 0; i < 4; ++i) CHECK(dbl(kr[i]) == NI_KR27[i], "kr%d %.17g, exact %.17g", i, dbl(kr[i]), NI_KR27[i]);
+    for (int i = 4; i < PS_LENS_WARP_TERMS; ++i) CHECK(kr[i] == 0, "kr%d = 0", i);
+
+    /* The model in the DNG's terms: the same gain and source radius as Nikon's polynomials at
+     * the same point on the sensor (r = 1 at 21.6 mm for Nikon, at the 3:2 corner for DNG). */
+    const double R_mm = 88474.0 / 4096.0, corner_mm = 35.9 * sqrt(13.0) / 6.0, m = 1.0 / (1.0 + NI_E27 / 1048576.0);
+    double worst_g = 0, worst_w = 0;
+    for (int i = 0; i <= 1000; ++i) {
+        double r = i / 1000.0, x = r * r, rho = r * corner_mm / R_mm;
+        double g_dng = 1 + x * (dbl(k[0]) + x * (dbl(k[1]) + x * dbl(k[2])));
+        double g_nik = 1 + NI_V27[0] / 1048576.0 * rho * rho + NI_V27[1] / 1048576.0 * pow(rho, 4) +
+                       NI_V27[2] / 1048576.0 * pow(rho, 6);
+        double w_dng = dng_src_px(kr, r * 4961.2, 4961.2) / 4961.2;
+        double w_nik = m * r * (1 + NI_D27[0] / 1048576.0 * rho + NI_D27[1] / 1048576.0 * rho * rho +
+                                NI_D27[2] / 1048576.0 * rho * rho * rho);
+        if (fabs(g_dng / g_nik - 1) > worst_g) worst_g = fabs(g_dng / g_nik - 1);
+        if (fabs(w_dng - w_nik) > worst_w) worst_w = fabs(w_dng - w_nik);
+    }
+    CHECK(worst_g < 1e-14 && worst_w < 1e-14, "DNG model = Nikon model: gain %.3g, radius %.3g", worst_g, worst_w);
+
+    /* Rejected blocks (each keeps the other block). */
+    struct { uint32_t at; uint32_t value; uint32_t flags; const char *what; } bad[] = {
+        {NI_VIG + 0, '1' | '1' << 8 | '0' << 16 | '0' << 24, 2, "vignette version 1100"},
+        {NI_VIG + 16, 6, 2, "vignette degree 6"},
+        {NI_VIG + 0x2c, 5, 2, "vignette odd slot set"},
+        {NI_VIG + 0x14, 1, 2, "vignette r^0 slot set"},
+        {NI_VIG + 8, 88474u * 3u, 2, "vignette radius 64.8 mm"},
+        {NI_VIG + 0x28, 0, 2, "vignette zero denominator"},
+        {NI_VIG + 0x44, (uint32_t)-(1 << 22), 2, "vignette gain below 1/2"},
+        {NI_DIST + 0, '0' | '2' << 8 | '0' << 16 | '0' << 24, 1, "distortion version 0200"},
+        {NI_DIST + 4, 0, 1, "distortion: no lens"},
+        {NI_DIST + 16, 3, 1, "distortion degree 3"},
+        {NI_DIST + 0x2c, 7, 1, "distortion r^4 slot set"},
+        {NI_DIST + 0x40, (uint32_t)-5, 1, "negative scale"},
+        {NI_DIST + 0x40, 1u << 19, 1, "scale e = 1/2"},
+        {NI_DIST + 0x24, (uint32_t)-(1 << 20), 1, "distortion folds back"},
+        {NI_DIST + 0x24, 1u << 19, 1, "distortion corner beyond 1.25"},
+        {14, 9, 0, "IFD offset past the block"},
+    };
+    for (unsigned i = 0; i < sizeof bad / sizeof *bad; ++i) {
+        memcpy(c, b, NI_BYTES);
+        if (bad[i].at == NI_DIST + 4) c[bad[i].at] = 0;
+        else put32le(c + bad[i].at, bad[i].value);
+        if (bad[i].at == 14) put32le(c + 14, NI_BYTES);
+        CHECK(ps_lens_shot_parse(c, NI_BYTES, &other) == bad[i].flags, "%s: flags %u", bad[i].what,
+              ps_lens_shot_parse(c, NI_BYTES, &other));
+    }
+    static const int32_t zero[3] = {0, 0, 0};
+    make_nefinfo(c, NI_V27, zero, 0);
+    CHECK(ps_lens_shot_parse(c, NI_BYTES, &other) == 1u, "zero distortion (Viltrox on a Z 8): vignetting only");
+    make_nefinfo(c, zero, NI_D27, NI_E27);
+    CHECK(ps_lens_shot_parse(c, NI_BYTES, &other) == 2u, "zero vignetting: distortion only");
+    CHECK(ps_lens_shot_parse(b, NI_VIG + 0x50, &other) == 2u, "truncated vignette block dropped");
+    /* A repeated VignetteInfo entry that fails the checks must not leave the first one's flag
+     * set over partly overwritten coefficients. */
+    memcpy(c, b, NI_BYTES);
+    put16(c + 20, 6); put32le(c + 24, 116); put32le(c + 28, NI_VIG - 10);
+    put16(c + 32, 6); put32le(c + 36, 84); put32le(c + 40, NI_DIST - 10);
+    CHECK(ps_lens_shot_parse(c, NI_BYTES, &other) == 0 && !ps_lens_shot_vignette(&other, k),
+          "repeated entry, invalid last: dropped (flags %u)", ps_lens_shot_parse(c, NI_BYTES, &other));
+    CHECK(ps_lens_shot_parse(b, 19, &other) == 0 && !other.has_vignette, "too short");
+    memcpy(c, b, NI_BYTES); c[10] = 'M'; c[11] = 'M';
+    CHECK(ps_lens_shot_parse(c, NI_BYTES, &other) == 0, "big-endian block not read");
+    CHECK(ps_lens_shot_parse(0, 0, &other) == 0 && !ps_lens_shot_vignette(&other, k) && !ps_lens_shot_warp(&other, kr),
+          "absent");
+
+    /* Precedence: shot data, then the table, per opcode. */
+    const ps_lens_entry *e35 = by_model(L35), *e14 = by_model(L14N);
+    uint8_t buf[PS_DNG_OPCODE_LIST3_MAX];
+    uint32_t n = ps_lens_opcode_list3_shot(0, &shot, 8256, 5504, NONE, buf, sizeof buf);
+    CHECK(n == 4 + PS_LENS_VIGNETTE_BYTES + PS_LENS_WARP2_BYTES_1, "lens not in the table: %u bytes", n);
+    if (n == 4 + PS_LENS_VIGNETTE_BYTES + PS_LENS_WARP2_BYTES_1) {
+        CHECK(be32(buf) == 2 && be32(buf + 4) == 3 && be32(buf + 76) == 14, "FixVignetteRadial then WarpRectilinear2");
+        for (int i = 0; i < 5; ++i) CHECK(be64(buf + 20 + 8 * i) == k[i], "FVR k%d from the shot", i);
+        CHECK(be_dbl(buf + 60) == 0.5 && be_dbl(buf + 68) == 0.5, "FVR centre");
+        CHECK(be32(buf + 92) == 1, "one plane");
+        for (int i = 0; i < 15; ++i) CHECK(be64(buf + 96 + 8 * i) == kr[i], "WR2 kr%d from the shot", i);
+        CHECK(be_dbl(buf + 96 + 17 * 8) == 0.0 && be_dbl(buf + 96 + 18 * 8) == 1.0, "WR2 valid radius");
+    }
+    uint8_t buf2[PS_DNG_OPCODE_LIST3_MAX];
+    CHECK(ps_lens_opcode_list3_shot(0, &shot, 16512, 11008, R(11, 1), buf2, sizeof buf2) == n && !memcmp(buf, buf2, n),
+          "x2 frame: same opcodes");
+    CHECK(ps_lens_opcode_list3_shot(0, &shot, 8256, 5500, NONE, buf2, sizeof buf2) == 0, "shot data needs 3:2");
+    if (e35) {
+        make_nefinfo(c, NI_V27, zero, 0);
+        ps_lens_shot_parse(c, NI_BYTES, &other);
+        n = ps_lens_opcode_list3_shot(e35, &other, 8256, 5504, R(2, 1), buf2, sizeof buf2);
+        CHECK(n == 4 + PS_LENS_VIGNETTE_BYTES && be64(buf2 + 20) == k[0] &&
+              be64(buf2 + 20) != ps_lens_vignette_for(e35, R(2, 1))->k[0], "35 mm: the shot's vignetting wins");
+        n = ps_lens_opcode_list3_shot(e35, &other, 8256, 5504, R(30, 1), buf2, sizeof buf2);
+        CHECK(n == 4 + PS_LENS_VIGNETTE_BYTES, "shot vignetting also outside the table's f-numbers");
+    }
+    if (e14) {
+        make_nefinfo(c, NI_V27, zero, 0);
+        ps_lens_shot_parse(c, NI_BYTES, &other);
+        n = ps_lens_opcode_list3_shot(e14, &other, 8256, 5504, R(8, 1), buf2, sizeof buf2);
+        CHECK(n == 4 + PS_LENS_VIGNETTE_BYTES + PS_LENS_WARP2_BYTES_1 && be64(buf2 + 20) == k[0] &&
+              be64(buf2 + 96) == e14->warp_kr[0][0], "14 mm: shot vignetting, table distortion");
+        n = ps_lens_opcode_list3_shot(e14, &shot, 8256, 5504, R(8, 1), buf2, sizeof buf2);
+        CHECK(n == 4 + PS_LENS_VIGNETTE_BYTES + PS_LENS_WARP2_BYTES_1 && be64(buf2 + 96) == kr[0],
+              "14 mm: the shot's distortion wins");
+        ps_lens_shot_parse(0, 0, &other);
+        uint8_t buf3[PS_DNG_OPCODE_LIST3_MAX];
+        uint32_t n1 = ps_lens_opcode_list3_shot(e14, &other, 8256, 5504, R(8, 1), buf2, sizeof buf2);
+        CHECK(n1 && n1 == ps_lens_opcode_list3(e14, 8256, 5504, R(8, 1), buf3, sizeof buf3) && !memcmp(buf2, buf3, n1),
+              "no shot data: table only, as before");
+    }
+    ps_dng_meta dm;
+    memset(&dm, 0, sizeof dm);
+    dm.width = 8256; dm.height = 5504;
+    dm.lens_make = "NIKON"; dm.lens_model = "NIKKOR Z 24-70mm f/2.8 S"; dm.lens_serial = "20019155";
+    ps_lens_apply_shot(0, &shot, &dm);
+    CHECK(!strcmp(dm.lens_model, "NIKKOR Z 24-70mm f/2.8 S") && dm.lens_serial && !dm.has_lens_spec &&
+          dm.opcode_list3_bytes == 4 + PS_LENS_VIGNETTE_BYTES + PS_LENS_WARP2_BYTES_1 &&
+          !memcmp(dm.opcode_list3, buf, dm.opcode_list3_bytes), "apply: unknown lens keeps its names, gets the shot's opcodes");
+}
+
 typedef struct mem_out { uint8_t *buf; size_t cap, len; } mem_out;
 static int mem_write(void *ctx, const void *data, uint32_t bytes)
 {
@@ -614,6 +793,7 @@ int main(void)
     test_opcodes();
     test_fit();
     test_apply();
+    test_shot();
     test_viltrox_vignetting();
 #if defined(Z7PS_HAVE_LENS_FIXTURE)
     test_fixture();

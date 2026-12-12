@@ -10,12 +10,16 @@
  * find) or 16 (1 px x half-pixel pattern), Gaussian-like noise sigma^2 = x/2 + 16 from a
  * fixed-seed xorshift generator.
  * Output: FNV-1a 64 of the RGB rows (u16 little endian), of the mask rows and of the fields.
+ * Lens: a NikonNEFInfo block with the Z72_0027.NEF coefficients goes through
+ * ps_lens_shot_parse and ps_lens_opcode_list3_shot; the double bit patterns made with integer
+ * arithmetic and the OpcodeList3 hash must match the host.
  */
 #include "burst_job.h"
 
 #include "ps_core.h"
 #include "ps_fixed.h"
 #include "ps_internal.h"   /* ps_field_eval */
+#include "ps_lens.h"
 
 enum { RAW_W = 288, RAW_H = 208, ACT_L = 16, ACT_T = 8, ACT_W = 256, ACT_H = 192, BLACK = 1008 };
 
@@ -352,6 +356,69 @@ static int run_case(emu_ctx *c, const emu_case *k, uint8_t *mem, size_t mem_size
     return rc;
 }
 
+/* ------------------------------------------------------------------ lens */
+
+/* Byte stores the compiler cannot merge: the block has fields at 2 mod 4, and the guest runs
+ * with the MMU off, where unaligned word accesses fault. */
+static void le16_put(uint8_t *p, uint32_t v)
+{
+    volatile uint8_t *q = p;
+    q[0] = (uint8_t)v;
+    q[1] = (uint8_t)(v >> 8);
+}
+static void le32_put(uint8_t *p, uint32_t v) { le16_put(p, v); le16_put(p + 2, v >> 16); }
+static void rat_put(uint8_t *p, int32_t n, uint32_t d) { le32_put(p, (uint32_t)n); le32_put(p + 4, d); }
+
+/* NikonNEFInfo as the Z 7II writes it (layout: core/ps_lens.h), Z72_0027.NEF values. */
+static int run_lens(emu_ctx *c)
+{
+    enum { DIST = 48, VIG = DIST + 84, BYTES = VIG + 116 };
+    static const uint8_t head[14] = {'N', 'i', 'k', 'o', 'n', 0, 1, 1, 0, 0, 'I', 'I', 42, 0};
+    static const int32_t v[3] = {106391, -62410, 437359}, d[3] = {23127, -26435, 50080};
+    uint8_t b[BYTES];
+    ps_zero(b, sizeof b);
+    for (unsigned i = 0; i < 14; ++i) b[i] = head[i];
+    le32_put(b + 14, 8);
+    le16_put(b + 18, 2);
+    le16_put(b + 20, 5); le16_put(b + 22, 7); le32_put(b + 24, 84); le32_put(b + 28, DIST - 10);
+    le16_put(b + 32, 6); le16_put(b + 34, 7); le32_put(b + 36, 116); le32_put(b + 40, VIG - 10);
+    for (unsigned blk = 0; blk < 2; ++blk) {
+        uint8_t *q = b + (blk ? VIG : DIST);
+        q[0] = '0'; q[1] = '1'; q[2] = '0'; q[3] = '0'; q[4] = 1; q[5] = 1;
+        rat_put(q + 8, 88474, 4096);
+        le32_put(q + 16, blk ? 8u : 4u);
+    }
+    for (unsigned i = 0; i < 3; ++i) {
+        rat_put(b + DIST + 0x14 + 8 * i, d[i], 1u << 20);
+        rat_put(b + VIG + 0x24 + 16 * i, v[i], 1u << 20);
+        rat_put(b + VIG + 0x2c + 16 * i, 0, 1);
+    }
+    rat_put(b + DIST + 0x2c, 0, 1);
+    rat_put(b + DIST + 0x40, 63511, 1u << 20);
+    rat_put(b + VIG + 0x14, 0, 1u << 20);
+    rat_put(b + VIG + 0x1c, 0, 1);
+
+    ps_lens_shot shot;
+    uint32_t flags = ps_lens_shot_parse(b, BYTES, &shot);
+    uint64_t k[PS_LENS_VIG_TERMS], kr[PS_LENS_WARP_TERMS];
+    ps_zero(k, sizeof k);
+    ps_zero(kr, sizeof kr);
+    ps_lens_shot_vignette(&shot, k);
+    ps_lens_shot_warp(&shot, kr);
+    uint8_t ops[PS_DNG_OPCODE_LIST3_MAX];
+    ps_urational none = {0, 0};
+    uint32_t n = ps_lens_opcode_list3_shot(0, &shot, 16512, 11008, none, ops, sizeof ops);
+    out(c, "HASH lens flags="); put_u64(c, flags);
+    out(c, " k=");
+    for (unsigned i = 0; i < 3; ++i) { put_hex64(c, k[i]); out(c, i < 2 ? "," : ""); }
+    out(c, " kr=");
+    for (unsigned i = 0; i < 4; ++i) { put_hex64(c, kr[i]); out(c, i < 3 ? "," : ""); }
+    out(c, " opcodes="); put_u64(c, n);
+    out(c, " opcode_hash="); put_hex64(c, fnv_bytes(1469598103934665603ull, ops, n));
+    out(c, "\n");
+    return flags == 3u && n == 4u + PS_LENS_VIGNETTE_BYTES + PS_LENS_WARP2_BYTES_1 ? PS_OK : -1;
+}
+
 int emu_run_all(const emu_plat *p, uint8_t *mem, size_t mem_size)
 {
     emu_ctx c;
@@ -362,6 +429,7 @@ int emu_run_all(const emu_plat *p, uint8_t *mem, size_t mem_size)
     int fail = 0;
     for (unsigned i = 0; i < sizeof CASES / sizeof CASES[0]; ++i)
         if (run_case(&c, &CASES[i], mem, mem_size) != PS_OK) fail = 1;
+    if (run_lens(&c) != PS_OK) fail = 1;
     out(&c, fail ? "RESULT fail\n" : "RESULT ok\n");
     return fail;
 }
