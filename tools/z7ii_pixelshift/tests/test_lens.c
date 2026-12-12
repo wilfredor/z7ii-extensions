@@ -80,9 +80,12 @@ static void test_table(void)
     if (!e35 || !e14) return;
     CHECK(!strcmp(e35->make, "Viltrox") && !strcmp(e14->make, "Viltrox"), "make");
     CHECK(e35->lens_id == 2820 && e35->lens_id_shared && e14->lens_id == 0, "lens ids");
-    CHECK(e35->warp_planes == 0 && e35->vig_count == 0, "no correction data for the 35 mm yet");
+    /* 35 mm: vignetting only (lens data from Nikon NEFs, f/1.2..f/8, reused up to f/22) */
+    CHECK(e35->warp_planes == 0, "35 mm: no distortion or TCA data");
+    CHECK(e35->vig_count == 26, "35 mm: FixVignetteRadial at 26 third stops f/1.2..f/22, got %u", e35->vig_count);
+    /* 14 mm: Lensfun distortion (one plane, no TCA) + own vignetting at f/10 used for f/4..f/22 */
     CHECK(e14->warp_planes == 1, "14 mm: one-plane WarpRectilinear2 (distortion only)");
-    CHECK(e14->vig_count == 0, "14 mm: no vignetting data yet");
+    CHECK(e14->vig_count == 16, "14 mm: FixVignetteRadial at 16 third stops f/4..f/22, got %u", e14->vig_count);
     CHECK(e35->constant_serial[0] == 20013077u, "35 mm constant serial");
     /* Lensfun misc.xml:2940-2951, exact decimals */
     CHECK(e14->ptlens_e8[0] == 3431000 && e14->ptlens_e8[1] == -11264000 && e14->ptlens_e8[2] == 9647000,
@@ -186,19 +189,26 @@ static void test_opcodes(void)
     const ps_lens_entry *e35 = by_model(L35), *e14 = by_model(L14N);
     uint8_t buf[PS_DNG_OPCODE_LIST3_MAX];
     uint32_t n1 = ps_lens_opcode_list3(e14, 8256, 5504, R(8, 1), buf, sizeof buf);
-    CHECK(n1 == 4 + 192 && n1 == 4 + PS_LENS_WARP2_BYTES_1, "14 mm list %u bytes", n1);
-    CHECK(check_opcodes(buf, n1, e14, 0) == 1, "one opcode: WarpRectilinear2");
-    /* big-endian on the wire: count 1, then opcode id 14 */
-    static const uint8_t head[8] = {0, 0, 0, 1, 0, 0, 0, 14};
+    CHECK(n1 == 4 + 72 + 192 && n1 == 4 + PS_LENS_VIGNETTE_BYTES + PS_LENS_WARP2_BYTES_1, "14 mm list %u bytes", n1);
+    CHECK(check_opcodes(buf, n1, e14, ps_lens_vignette_for(e14, R(8, 1))) == 2,
+          "two opcodes: FixVignetteRadial, WarpRectilinear2");
+    /* big-endian on the wire: count 2, then opcode id 3 */
+    static const uint8_t head[8] = {0, 0, 0, 2, 0, 0, 0, 3};
     CHECK(!memcmp(buf, head, 8), "big-endian header");
     uint8_t buf2[PS_DNG_OPCODE_LIST3_MAX];
     CHECK(ps_lens_opcode_list3(e14, 16512, 11008, R(8, 1), buf2, sizeof buf2) == n1 && !memcmp(buf, buf2, n1),
           "x2 output: same normalised opcodes");
-    CHECK(ps_lens_opcode_list3(e14, 96, 64, NONE, buf2, sizeof buf2) == n1, "any 3:2 size, f-number unknown");
+    CHECK(ps_lens_opcode_list3(e14, 96, 64, R(8, 1), buf2, sizeof buf2) == n1, "any 3:2 size");
+    uint32_t nw = ps_lens_opcode_list3(e14, 8256, 5504, NONE, buf2, sizeof buf2);
+    CHECK(nw == 4 + PS_LENS_WARP2_BYTES_1 && check_opcodes(buf2, nw, e14, 0) == 1,
+          "f-number unknown: WarpRectilinear2 only");
     CHECK(ps_lens_opcode_list3(e14, 8256, 5500, R(8, 1), buf2, sizeof buf2) == 0, "not 3:2: no opcode");
     CHECK(ps_lens_opcode_list3(e14, 5504, 8256, R(8, 1), buf2, sizeof buf2) == 0, "portrait storage: no opcode");
     CHECK(ps_lens_opcode_list3(e14, 8256, 5504, R(8, 1), buf2, n1 - 1) == 0, "cap too small");
-    CHECK(ps_lens_opcode_list3(e35, 8256, 5504, R(2, 1), buf2, sizeof buf2) == 0, "35 mm: no data, no opcode");
+    uint32_t n35 = ps_lens_opcode_list3(e35, 8256, 5504, R(2, 1), buf2, sizeof buf2);
+    CHECK(n35 == 4 + PS_LENS_VIGNETTE_BYTES && check_opcodes(buf2, n35, e35, ps_lens_vignette_for(e35, R(2, 1))) == 1,
+          "35 mm: FixVignetteRadial only");
+    CHECK(ps_lens_opcode_list3(e35, 8256, 5504, NONE, buf2, sizeof buf2) == 0, "35 mm, f-number unknown: no opcode");
     CHECK(ps_lens_opcode_list3(0, 8256, 5504, R(8, 1), buf2, sizeof buf2) == 0, "no lens");
     CHECK(PS_LENS_OPCODES_MAX == 4 + 72 + 496 && PS_LENS_OPCODES_MAX <= PS_DNG_OPCODE_LIST3_MAX, "sizes");
 }
@@ -285,6 +295,39 @@ static double dng_gain(const ps_lens_vignette *v, double x)
     double sum = 0;
     for (int i = 4; i >= 0; --i) sum = x * (dbl(v->k[i]) + sum);
     return sum + 1.0;
+}
+
+/* The Viltrox gains against the Lensfun-format pa terms of data/lensfun (corner and mid-radius,
+ * DNG x = r^2 with r = 1 at the corner, the same point as Lensfun's pa radius at crop 1). */
+static void test_viltrox_vignetting(void)
+{
+    static const struct { const char *model; uint32_t n, d; double k1, k2, k3; } cal[] = {
+        {L35, 12, 10, -2.43263, 3.04516, -1.42860},   /* viltrox_35mm_f1.2_lab_z.xml */
+        {L35, 2, 1, -0.87198, 0.46916, -0.15741},
+        {L35, 8, 1, -0.13068, -0.18159, -0.03934},
+        {L14N, 10, 1, -2.24290, 2.54581, -1.16993},   /* viltrox_14mm_vignetting.xml */
+        {L14N, 4, 1, -2.24290, 2.54581, -1.16993},    /* the only entry, used at every f-number */
+    };
+    for (unsigned i = 0; i < sizeof cal / sizeof cal[0]; ++i) {
+        const ps_lens_entry *e = by_model(cal[i].model);
+        const ps_lens_vignette *v = e ? ps_lens_vignette_for(e, R(cal[i].n, cal[i].d)) : 0;
+        CHECK(v != 0, "%s f/%g: gain", cal[i].model, (double)cal[i].n / cal[i].d);
+        if (!v) continue;
+        double worst = 0;
+        for (int j = 0; j <= 100; ++j) {
+            double x = j / 100.0, V = 1 + x * (cal[i].k1 + x * (cal[i].k2 + x * cal[i].k3));
+            double err = fabs(dng_gain(v, x) * V - 1.0);
+            if (err > worst) worst = err;
+        }
+        double V1 = 1 + cal[i].k1 + cal[i].k2 + cal[i].k3;
+        printf("vignetting %s f/%g: corner gain %.4f (%.2f EV), max |gain x V - 1| %.2e\n", cal[i].model,
+               (double)cal[i].n / cal[i].d, dng_gain(v, 1.0), log2(dng_gain(v, 1.0)), worst);
+        /* bound: the generator's minimax error (ps_lens_db.h notes): 4.8e-3 for the 35 mm at
+         * f/1.2, 1.3e-2 for the 14 mm (2.9 EV corner falloff) */
+        double tol = strcmp(cal[i].model, L14N) ? 5e-3 : 1.4e-2;
+        CHECK(worst < tol && fabs(dng_gain(v, 1.0) * V1 - 1.0) < tol, "%s f/%g: gain = 1 / V", cal[i].model,
+              (double)cal[i].n / cal[i].d);
+    }
 }
 
 static void test_fixture(void)
@@ -555,7 +598,8 @@ static void dng_case(const char *tag, const ps_lens_entry *lens, const char *len
 
 static void test_dng(void)
 {
-    dng_case("14mm", 0, L14, R(14, 1), R(8, 1), "WarpRectilinear2");
+    dng_case("14mm", 0, L14, R(14, 1), R(8, 1), "FixVignetteRadial, WarpRectilinear2");
+    dng_case("35mm", 0, L35, R(35, 1), R(12, 10), "FixVignetteRadial");
 #if defined(Z7PS_HAVE_LENS_FIXTURE)
     dng_case("fixture20", fixture("Test 20mm f/1.8 full"), "Test 20mm f/1.8 full", R(20, 1), R(28, 10),
              "FixVignetteRadial, WarpRectilinear2");
@@ -570,6 +614,7 @@ int main(void)
     test_opcodes();
     test_fit();
     test_apply();
+    test_viltrox_vignetting();
 #if defined(Z7PS_HAVE_LENS_FIXTURE)
     test_fixture();
 #else

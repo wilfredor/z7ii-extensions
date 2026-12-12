@@ -12,7 +12,7 @@
   This file and everything generated from it (extensions/plugins/pixel_merge/core/ps_lens_db.h)
   are under CC BY-SA 3.0, not under the MIT licence of the code around them.
 -->
-<lensdatabase>
+<lensdatabase version="2">
 	<lens>
         <maker>Viltrox</maker>
         <model>Viltrox AF 14mm f/4.0 Z/FE</model>

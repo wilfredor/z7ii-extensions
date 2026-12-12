@@ -466,7 +466,7 @@ def build(args):
                     die("%s: too many vignetting stops" % lf_model)
                 e["vig_err_e9"] = int(math.ceil(worst * 1e9))
                 text.append("vignetting pa at f/%s (distance %s)" % (
-                    ", f/".join("%g" % c["aperture"] for c in vig),
+                    ", f/".join("%g" % a for a in sorted(set(c["aperture"] for c in vig))),
                     ", ".join(sorted(set("%g" % c["distance"] for c in vig)))))
             e["aspect"] = OUTPUT_ASPECT
             note = "%s: Lensfun-format \"%s\" focal %g mm, cropfactor %s: %s." % (

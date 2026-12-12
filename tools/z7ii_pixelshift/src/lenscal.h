@@ -1,8 +1,11 @@
 /* SPDX-License-Identifier: MIT */
-/* Lens calibration from Nikon Z 7II NEFs in Lensfun's models (desktop only, float OK).
+/* Lens calibration in Lensfun's models (desktop only, float OK), from Nikon Z 7II NEFs and,
+ * for calibration only, raws of other full-frame bodies (lc_raw_load).
  *
- * Frame: the Z 7II active area (8256 x 5504, RGGB, left 16 / top 8 inside the 8288 x 5520
- * raw), linear values = raw - black (1008 per site on the Z 7II, from the MakerNote).
+ * Frame: the image area of the body, RGGB from the origin (Z 7II: 8256 x 5504, left 16 / top
+ * 8 inside the 8288 x 5520 raw), linear values = raw - black (1008 per site on the Z 7II, from
+ * the MakerNote). Lensfun's radii are relative to the frame size, so any full-frame 3:2 body
+ * gives the same normalised coordinates.
  * Coordinates are active-area pixels, pixel centres at integers, origin top left, landscape
  * as stored; the optical centre is the frame centre ((w - 1) / 2, (h - 1) / 2), as in
  * Lensfun (modifier.cpp, lfModifier::lfModifier with the lens centre at 0, 0).
@@ -56,14 +59,42 @@ typedef struct lc_vignetting {
     double gx, gy;          /* fitted linear illumination gradient, per corner radius */
     double rms_rel;         /* RMS of (block - model) / model               */
     double corner_ev;       /* -log2 V(1): falloff at the corner, in stops  */
+    double corner_ev_sigma; /* formal 1-sigma of corner_ev (joint fit)      */
     uint32_t blocks, used;  /* blocks measured / kept by the robust fit     */
 } lc_vignetting;
 
 /* Fit pa on plane `plane` (LC_G normally) of a flat-field frame: block means (block x block
  * plane pixels), model level (1 + gx X + gy Y) V(r) with X, Y the offsets from the centre
- * over the corner radius, Gauss-Newton with Huber weights on relative residuals. */
+ * over the corner radius, Gauss-Newton with Huber weights on relative residuals. Same as
+ * lc_vig_add_frame(LC_VIG_FLAT) + lc_fit_vignetting_blocks(illum 1) on one frame. */
 int lc_fit_vignetting(const lc_frame *f, int plane, uint32_t block, lc_vignetting *out,
                       char *err, size_t err_len);
+
+/* Block means of one or more frames of the same lens and aperture, for a joint fit. */
+typedef struct lc_vig_blocks {
+    size_t n, cap;
+    double *X, *Y, *S, *I;  /* offsets over the corner radius, r^2, block mean      */
+    uint32_t *frame;        /* frame index of each block                            */
+    uint32_t frames;        /* frames added                                         */
+    uint32_t measured;      /* blocks measured (before masking)                     */
+} lc_vig_blocks;
+
+/* LC_VIG_FLAT: every unclipped block (flat fields). LC_VIG_SMOOTH: real photos (overcast
+ * sky, uniform ground): only blocks whose log level differs from the mean of their 8
+ * neighbours by less than smooth_tol (texture, edges and clouds with structure are dropped). */
+enum { LC_VIG_FLAT = 0, LC_VIG_SMOOTH = 1 };
+int lc_vig_add_frame(lc_vig_blocks *b, const lc_frame *f, int plane, uint32_t block, int mode,
+                     double smooth_tol, char *err, size_t err_len);
+void lc_vig_blocks_free(lc_vig_blocks *b);
+
+/* Joint fit over all frames in b: shared pa k1..k3, per frame a level and an illumination
+ * field. illum 1: 1 + gx X + gy Y; illum 2: + qxy X Y + qd (X^2 - Y^2) (the two second-order
+ * terms that are not radially symmetric; a radially symmetric light field cannot be told
+ * apart from vignetting in a single scene). out->level/gx/gy are those of frame 0;
+ * out->corner_ev_sigma is the formal 1-sigma error of the corner falloff (spatially
+ * correlated scene residuals make the true error larger). */
+int lc_fit_vignetting_blocks(const lc_vig_blocks *b, int illum, lc_vignetting *out,
+                             char *err, size_t err_len);
 
 /* ---------------------------------------------------------------- TCA */
 typedef struct lc_tca {
@@ -122,6 +153,31 @@ int lc_fit_distortion(const lc_lines *lines, uint32_t w, uint32_t h, lc_distorti
  * the inverse (Newton). */
 double lc_ptlens_distort_px(double a, double b, double c, double r_u_px, uint32_t w, uint32_t h);
 double lc_ptlens_undistort_px(double a, double b, double c, double r_d_px, uint32_t w, uint32_t h);
+
+/* ---------------------------------------------------------------- input (lenscal_raw.c) */
+/* A raw frame for calibration: the Z 7II through nef_io, other full-frame bodies (Nikon Z FX
+ * NEFs, Sony ILCE-7/9/1 ARWs) through LibRaw when built with it. The frame origin is moved to
+ * a red site (RGGB quad); width x height is the body's 3:2 image area. Calibration only: the
+ * merge and DNG path reads Z 7II NEFs only. */
+typedef struct lc_raw {
+    uint16_t *raw;              /* raw_width x raw_height                          */
+    ps_frame_info info;         /* geometry, black per quad site, white            */
+    char make[64], model[64], lens_model[128];
+    double fnumber, focal, focal35;
+    int z7ii;                   /* 1: Z 7II NEF through nef_io                     */
+    const char *decoder;        /* "nef_io" or "LibRaw"                            */
+} lc_raw;
+
+/* 1 for the full-frame bodies accepted for calibration (Exif Make/Model as in the file or
+ * as LibRaw normalises them). */
+int lc_body_full_frame(const char *make, const char *model);
+int lc_raw_load(const char *path, lc_raw *r, char *err, size_t err_len);
+void lc_raw_free(lc_raw *r);
+
+/* Binary PGM (P5, 8 or 16 bit) as the image for lc_refine_lines, for bodies whose raw data
+ * cannot be decoded (e.g. the luminance of a camera JPEG with distortion control off, same
+ * pixel grid as the raw image area). Only gfull and the G plane are set. */
+int lc_frame_from_pgm(const char *path, lc_frame *f, char *err, size_t err_len);
 
 /* ---------------------------------------------------------------- output */
 typedef struct lc_xml {

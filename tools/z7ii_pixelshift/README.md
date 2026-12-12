@@ -15,7 +15,9 @@ The design is in `docs/advanced-pixel-shift/DESIGN.md`.
 ## Supported camera: Nikon Z 7II only
 
 Every input NEF must come from a **Nikon Z 7II** (Exif Model `NIKON Z 7_2`); the reader
-refuses any other body with an error that names the camera. Settings it reads:
+refuses any other body with an error that names the camera. The one exception is lens
+calibration (`lenscal`), which also reads raws of other full-frame bodies through LibRaw
+(below); nothing else in the tool accepts them. Settings it reads:
 
 | Z 7II setting | Supported | NEF as read |
 |---|---|---|
@@ -201,8 +203,9 @@ must ship with any binary; `z7ii-pixelshift licenses` (or `--version`) prints it
 
 ## Lens calibration (`lenscal`)
 
-`z7ii-pixelshift lenscal` measures a lens on the Z 7II in Lensfun's models, from NEFs shot
-with in-camera corrections off: vignetting (`pa`, one flat field per aperture), lateral CA
+`z7ii-pixelshift lenscal` measures a lens in Lensfun's models, from Z 7II NEFs (or, for
+calibration only, raws of other full-frame Nikon Z and Sony bodies) shot with in-camera
+corrections off: vignetting (`pa`, one flat field per aperture), lateral CA
 (`linear` or `poly3`, from high-contrast edges) and distortion (`ptlens`, from straight
 lines, with guide points you click). It writes a Lensfun `<lens>` entry (Nikon Z mount, crop
 factor 1) that can go to `data/lensfun/` for the DNG opcodes and be contributed to Lensfun.
@@ -285,19 +288,32 @@ z7ii-pixelshift eval [--frames N] [--scene chart|image] [--image NEF] [--iso N] 
   With `--motion` it checks the static part. The smoke tests use it.
 
 ```
-z7ii-pixelshift lenscal --model NAME --focal MM [--maker NAME] [--xml OUT.xml]
-      [--vignetting FLAT.NEF ...] [--tca EDGES.NEF ...] [--tca-model linear|poly3]
-      [--distortion-points P.txt [--distortion-nef LINES.NEF] [--feature edge|line]
-       [--search PX] [--step PX] [--write-points F.txt]] [--distance M,M]
-z7ii-pixelshift lenscal --distortion-nef LINES.NEF --export-green LINES.pgm
+z7ii-pixelshift lenscal --model NAME --focal MM [--maker NAME] [--mount NAME] [--comment TEXT]
+      [--xml OUT.xml] [--vignetting RAW ...] [--vignetting-mode flat|smooth] [--smooth-tol T]
+      [--illumination linear|quadratic] [--tca RAW ...] [--tca-model linear|poly3]
+      [--distortion-points P.txt [--distortion-nef RAW | --distortion-pgm IMG.pgm]
+       [--feature edge|line] [--search PX] [--step PX] [--write-points F.txt] [--frame WxH]]
+      [--distance M,M]
+z7ii-pixelshift lenscal --distortion-nef RAW --export-green LINES.pgm
 z7ii-pixelshift licenses        # third-party data notice (also --version)
 ```
 
-- Accepts only full-frame Nikon Z 7II NEFs (Exif Model `NIKON Z 7_2`, 8256 x 5504 active
-  area at 16, 8), lossless or uncompressed 14-bit.
-- `--vignetting`: one flat field per aperture (the aperture is read from Exif FNumber);
-  Lensfun `pa` k1..k3 fitted on the green channel with a linear illumination gradient as a
-  nuisance term. Refuses a frame that is not flat (more than 5 % rms around the fit).
+- Input: Nikon Z 7II NEFs through the tool's own reader (lossless or uncompressed 14-bit).
+  When the tool is built with LibRaw, also full-frame raws of other bodies, for calibration
+  only: Nikon Z FX bodies (Z 5, Z 5II, Z 6, Z 6II, Z 6III, Z 7, Z 8, Z 9, Z f) and Sony
+  ILCE-7*, ILCE-9*, ILCE-1*. A file is refused if the frame is not 3:2 or Exif
+  FocalLengthIn35mmFormat shows a crop mode. Lensfun's radii are relative to the frame, so the
+  result applies to the Z 7II as long as the lens is the same optical design. Nikon "High
+  Efficiency" NEFs (Z 8, Z 9, Z f) cannot be decoded by LibRaw 0.22.
+- `--vignetting`: frames grouped by aperture (Exif FNumber); several frames of one aperture
+  are fitted jointly (shared k1..k3, own level and light field each). Lensfun `pa` k1..k3 on
+  the green channel with an illumination field as a nuisance term (`--illumination linear`:
+  gradient; `quadratic`: also X Y and X² - Y², the default for `smooth`). `flat` (default)
+  uses every unclipped block and refuses a frame with more than 5 % rms around the fit;
+  `smooth` is for real photos (overcast sky, uniform ground): it keeps only blocks whose log
+  level differs from the mean of their 8 neighbours by less than `--smooth-tol` (0.005).
+  A radially symmetric light field (a sky brighter at the zenith, seen straight up) cannot
+  be told apart from vignetting in one scene; the printed formal error does not include that.
 - `--tca`: one or more frames with high-contrast edges over the whole frame; red and blue
   radial scale against green per 48 x 48 px tile, then the Lensfun `linear` (default) or
   `poly3` model.
@@ -305,6 +321,10 @@ z7ii-pixelshift licenses        # third-party data notice (also --version)
   lines, active-area pixels of the uncorrected image). With `--distortion-nef` the points are
   only guides: the tool finds the edge (`--feature edge`) or thin line (`--feature line`)
   every `--step` px (16) within `--search` px (8) of the guide on the full-resolution green.
+  `--distortion-pgm` does the same on a binary PGM (8 or 16 bit) whose pixel grid is the raw
+  image area, e.g. the luminance of a camera JPEG with distortion control off when the raw
+  cannot be decoded. Without an image, `--frame` gives the frame size of the points
+  (default 8256x5504).
 - `--export-green`: writes the uncorrected full-resolution green of `--distortion-nef` as an
   8-bit PGM (8256 x 5504, about 45 MB), in the same pixel coordinates as the points file, to
   read guide points off in an image editor.

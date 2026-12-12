@@ -6,7 +6,8 @@
  *   synth  : write a full-size synthetic NEF burst from the CC0 template + truth.json
  *   eval   : in-memory synthetic burst + ground truth, quality and alignment metrics
  *   bench  : per-stage timing, memory, allocations, I/O, MP/s (JSON/CSV)
- *   lenscal: Lensfun calibration (vignetting, TCA, distortion) from Z 7II NEFs
+ *   lenscal: Lensfun calibration (vignetting, TCA, distortion) from Z 7II NEFs (other
+ *            full-frame raws through LibRaw, calibration only)
  *
  * Algorithms: fast, adaptive, handheld (ps_core, the camera sources), legacy (the current
  * in-camera merge, desktop driver), reference (float IPOL v1.2.2 style implementation).
@@ -1040,13 +1041,15 @@ static void usage(FILE *f)
 "  bench  [--input DIR | --files ...] [--frames N] [--algorithms list] [--small | --full]\n"
 "         [--nef-dir DIR] [--stream] [--output-dir DIR] [--json F] [--csv F] [--motion]\n"
 "         [--local-motion]\n"
-"  lenscal --model NAME --focal MM [--maker NAME] [--xml OUT.xml]\n"
-"         [--vignetting FLAT.NEF ...] [--tca EDGES.NEF ...] [--tca-model linear|poly3]\n"
-"         [--distortion-points P.txt [--distortion-nef LINES.NEF] [--feature edge|line]\n"
-"         [--search PX] [--step PX] [--write-points F.txt]] [--distance M,M]\n"
-"         [--distortion-nef LINES.NEF --export-green F.pgm]  (image for picking guide points)\n"
-"         Lensfun calibration from Nikon Z 7II NEFs (in-camera corrections off), written as a\n"
-"         Lensfun <lens> entry; see docs/advanced-pixel-shift/LENS_CALIBRATION.md\n"
+"  lenscal --model NAME --focal MM [--maker NAME] [--mount NAME] [--comment TEXT] [--xml OUT.xml]\n"
+"         [--vignetting RAW ...] [--vignetting-mode flat|smooth] [--smooth-tol T]\n"
+"         [--illumination linear|quadratic] [--tca RAW ...] [--tca-model linear|poly3]\n"
+"         [--distortion-points P.txt [--distortion-nef RAW | --distortion-pgm IMG.pgm]\n"
+"         [--feature edge|line] [--search PX] [--step PX] [--write-points F.txt] [--frame WxH]]\n"
+"         [--distance M,M] [--distortion-nef RAW --export-green F.pgm]  (image for guide points)\n"
+"         Lensfun calibration from raw files (in-camera corrections off), written as a Lensfun\n"
+"         <lens> entry. RAW: Nikon Z 7II NEF; with LibRaw also other full-frame Nikon Z NEFs and\n"
+"         Sony ILCE-7/9/1 ARWs (calibration only); see docs/advanced-pixel-shift/LENS_CALIBRATION.md\n"
 "  licenses   third-party data notices (Lensfun-derived lens table, CC BY-SA 3.0)\n"
 "  --version  version and licences\n"
 "\n"
@@ -1869,31 +1872,26 @@ static int lenscal_files(args *a, const char **files, int max, int n)
     return n;
 }
 
-/* Load a Z 7II NEF as colour planes; checks the body and the frame geometry. */
-static int lenscal_load(const char *path, nef_meta *m, lc_frame *f, int green_full)
+/* Load a raw as colour planes: Z 7II NEFs, or (calibration only) another full-frame body
+ * through LibRaw (lenscal_raw.c). */
+static int lenscal_load(const char *path, lc_raw *rw, lc_frame *f, int green_full)
 {
     char err[512];
-    uint16_t *raw = nef_load_full(path, m, err, sizeof err);
-    if (!raw) { die_msg("%s", err); return -1; }
+    if (lc_raw_load(path, rw, err, sizeof err)) { die_msg("%s", err); return -1; }
     int rc = -1;
-    if (strcmp(m->model, "NIKON Z 7_2") || m->info.width != 8256 || m->info.height != 5504 ||
-        m->info.left != 16 || m->info.top != 8) {
-        die_msg("%s: not a full-frame Nikon Z 7II NEF (model '%s', %ux%u at %u,%u); lenscal is calibrated "
-                "for the Z 7II only", path, m->model, m->info.width, m->info.height, m->info.left, m->info.top);
-        goto done;
-    }
-    if (lc_frame_from_raw(raw, &m->info, f, err, sizeof err)) { die_msg("%s: %s", path, err); goto done; }
-    if (green_full && lc_frame_add_green(f, raw, &m->info, err, sizeof err)) {
+    if (lc_frame_from_raw(rw->raw, &rw->info, f, err, sizeof err)) { die_msg("%s: %s", path, err); goto done; }
+    if (green_full && lc_frame_add_green(f, rw->raw, &rw->info, err, sizeof err)) {
         die_msg("%s: %s", path, err);
         lc_frame_free(f);
         goto done;
     }
-    printf("%s: %s, lens '%s', %.1f mm, f/%.1f, black %u, %u clipped samples\n", path, m->model, m->lens_model,
-           m->focal_length.d ? (double)m->focal_length.n / m->focal_length.d : 0.0,
-           m->fnumber.d ? (double)m->fnumber.n / m->fnumber.d : 0.0, m->info.black[1], f->clipped);
+    printf("%s: %s %s (%s, %ux%u), lens '%s', %.1f mm, f/%.1f, black %u, %u clipped samples\n", path, rw->make,
+           rw->model, rw->decoder, f->w, f->h, rw->lens_model, rw->focal, rw->fnumber, rw->info.black[1], f->clipped);
+    if (!rw->z7ii)
+        printf("  note: not a Z 7II; used for calibration only (same optics and normalised frame on any full-frame body)\n");
     rc = 0;
 done:
-    free(raw);
+    lc_raw_free(rw);
     return rc;
 }
 
@@ -1902,19 +1900,34 @@ static int cmd_lenscal(int argc, char **argv)
     enum { MAXF = 64 };
     args a = {argc, argv, 0};
     const char *model = 0, *maker = "Viltrox", *xml = 0, *points = 0, *dist_nef = 0, *write_points = 0,
-               *export_green = 0;
+               *export_green = 0, *dist_pgm = 0, *mount = "Nikon Z", *comment = 0;
     const char *vig_files[MAXF], *tca_files[MAXF];
-    int nvig = 0, ntca = 0, feature = LC_FEATURE_EDGE, poly3 = 0;
-    double focal = 0, search = 8, step = 16;
+    int nvig = 0, ntca = 0, feature = LC_FEATURE_EDGE, poly3 = 0, vig_mode = LC_VIG_FLAT, illum = 0;
+    double focal = 0, search = 8, step = 16, smooth_tol = 0.005;
     double distances[8] = {10, 1000};
-    uint32_t ndist = 2;
+    uint32_t ndist = 2, frame_w = 8256, frame_h = 5504;
     for (a.i = 1; a.i < a.argc; ++a.i) {
         const char *o = a.argv[a.i];
         if (!strcmp(o, "--model")) model = next_value(&a, o);
         else if (!strcmp(o, "--maker")) maker = next_value(&a, o);
+        else if (!strcmp(o, "--mount")) mount = next_value(&a, o);
+        else if (!strcmp(o, "--comment")) comment = next_value(&a, o);
         else if (!strcmp(o, "--focal")) focal = next_double(&a, o);
         else if (!strcmp(o, "--xml")) xml = next_value(&a, o);
         else if (!strcmp(o, "--vignetting")) nvig = lenscal_files(&a, vig_files, MAXF, nvig);
+        else if (!strcmp(o, "--vignetting-mode")) {
+            const char *v = next_value(&a, o);
+            if (!strcmp(v, "flat")) vig_mode = LC_VIG_FLAT;
+            else if (!strcmp(v, "smooth")) vig_mode = LC_VIG_SMOOTH;
+            else { die_msg("--vignetting-mode: flat or smooth"); return 2; }
+        }
+        else if (!strcmp(o, "--smooth-tol")) smooth_tol = next_double(&a, o);
+        else if (!strcmp(o, "--illumination")) {
+            const char *v = next_value(&a, o);
+            if (!strcmp(v, "linear")) illum = 1;
+            else if (!strcmp(v, "quadratic")) illum = 2;
+            else { die_msg("--illumination: linear or quadratic"); return 2; }
+        }
         else if (!strcmp(o, "--tca")) ntca = lenscal_files(&a, tca_files, MAXF, ntca);
         else if (!strcmp(o, "--tca-model")) {
             const char *v = next_value(&a, o);
@@ -1924,6 +1937,13 @@ static int cmd_lenscal(int argc, char **argv)
         }
         else if (!strcmp(o, "--distortion-points")) points = next_value(&a, o);
         else if (!strcmp(o, "--distortion-nef")) dist_nef = next_value(&a, o);
+        else if (!strcmp(o, "--distortion-pgm")) dist_pgm = next_value(&a, o);
+        else if (!strcmp(o, "--frame")) {
+            const char *v = next_value(&a, o);
+            unsigned fw, fh;
+            if (sscanf(v, "%ux%u", &fw, &fh) != 2 || fw < 64 || fh < 64) { die_msg("--frame: WxH in pixels"); return 2; }
+            frame_w = fw; frame_h = fh;
+        }
         else if (!strcmp(o, "--write-points")) write_points = next_value(&a, o);
         else if (!strcmp(o, "--export-green")) export_green = next_value(&a, o);
         else if (!strcmp(o, "--feature")) {
@@ -1948,13 +1968,16 @@ static int cmd_lenscal(int argc, char **argv)
         }
         else { die_msg("lenscal: unknown option %s", o); usage(stderr); return 2; }
     }
+    if (dist_nef && dist_pgm) { die_msg("lenscal: --distortion-nef or --distortion-pgm, not both"); return 2; }
+    if (illum == 0) illum = vig_mode == LC_VIG_SMOOTH ? 2 : 1;
+    char body[160] = "";
     if (export_green) {
-        /* The uncorrected full-resolution green of the lines NEF as an 8-bit PGM (square-root
-         * tone curve), so guide points can be read off in active-area pixel coordinates. */
+        /* The uncorrected full-resolution green of the lines raw as an 8-bit PGM (square-root
+         * tone curve), so guide points can be read off in image-area pixel coordinates. */
         if (!dist_nef) { die_msg("lenscal: --export-green needs --distortion-nef"); return 2; }
-        nef_meta m;
+        lc_raw rw;
         lc_frame f;
-        if (lenscal_load(dist_nef, &m, &f, 1)) return 1;
+        if (lenscal_load(dist_nef, &rw, &f, 1)) return 1;
         FILE *pg = fopen(export_green, "wb");
         int ok = pg != 0;
         if (pg) {
@@ -1974,56 +1997,75 @@ static int cmd_lenscal(int argc, char **argv)
         }
         lc_frame_free(&f);
         if (!ok) { die_msg("%s: cannot write", export_green); return 1; }
-        printf("wrote %s (%ux%u, active-area pixels, no corrections)\n", export_green, f.w, f.h);
+        printf("wrote %s (%ux%u, image-area pixels, no corrections)\n", export_green, f.w, f.h);
         if (!points && !nvig && !ntca) return 0;
     }
     if (!model || focal <= 0) { die_msg("lenscal: --model and --focal are required"); return 2; }
     if (!nvig && !ntca && !points) { die_msg("lenscal: nothing to do (--vignetting, --tca or --distortion-points)"); return 2; }
-    if (dist_nef && !points) { die_msg("lenscal: --distortion-nef needs --distortion-points (guide lines)"); return 2; }
+    if ((dist_nef || dist_pgm) && !points) { die_msg("lenscal: --distortion-nef/--distortion-pgm need --distortion-points (guide lines)"); return 2; }
 
     lc_xml x;
     memset(&x, 0, sizeof x);
-    x.maker = maker; x.model = model; x.focal = focal; x.mount = "Nikon Z";
-    x.comment = "Taken with Nikon Z 7II";
+    x.maker = maker; x.model = model; x.focal = focal; x.mount = mount;
     x.distance = distances; x.distance_count = ndist;
     double apertures[MAXF];
     lc_vignetting vig[MAXF];
     char err[512];
     int status = 0;
 
-    for (int i = 0; i < nvig; ++i) {
-        nef_meta m;
-        lc_frame f;
-        if (lenscal_load(vig_files[i], &m, &f, 0)) return 1;
-        if (fabs((m.focal_length.d ? (double)m.focal_length.n / m.focal_length.d : focal) - focal) > 1.0)
-            printf("  note: Exif focal length differs from --focal %g\n", focal);
-        if (!m.fnumber.n || !m.fnumber.d) { die_msg("%s: no Exif FNumber", vig_files[i]); lc_frame_free(&f); return 1; }
-        double ap = (double)m.fnumber.n / m.fnumber.d;
-        ap = floor(ap * 10.0 + 0.5) / 10.0;
-        for (uint32_t k = 0; k < x.vignetting_count; ++k)
-            if (apertures[k] == ap) {
-                die_msg("%s: a second flat field at f/%g; give one per aperture", vig_files[i], ap);
-                lc_frame_free(&f);
+    /* Vignetting: frames grouped by aperture; several frames of one aperture are fitted
+     * jointly (shared k1..k3, own level and light field each). */
+    if (nvig) {
+        lc_vig_blocks groups[MAXF];
+        memset(groups, 0, sizeof groups);
+        uint32_t ng = 0;
+        for (int i = 0; i < nvig; ++i) {
+            lc_raw rw;
+            lc_frame f;
+            if (lenscal_load(vig_files[i], &rw, &f, 0)) return 1;
+            if (!body[0]) snprintf(body, sizeof body, "%s %s", rw.make, rw.model);
+            if (fabs((rw.focal > 0 ? rw.focal : focal) - focal) > 1.0)
+                printf("  note: Exif focal length differs from --focal %g\n", focal);
+            if (!(rw.fnumber > 0)) { die_msg("%s: no Exif FNumber", vig_files[i]); lc_frame_free(&f); return 1; }
+            double ap = floor(rw.fnumber * 10.0 + 0.5) / 10.0;
+            uint32_t gi = 0;
+            while (gi < ng && apertures[gi] != ap) ++gi;
+            if (gi == ng) { apertures[ng] = ap; ++ng; }
+            if (f.clipped > (uint64_t)f.w * f.h / 1000u)
+                printf("  warning: %u clipped samples (clipped blocks are left out)\n", f.clipped);
+            /* single-frame fit for the printout (frame-to-frame scatter) */
+            lc_vig_blocks one;
+            memset(&one, 0, sizeof one);
+            lc_vignetting v1;
+            int rc = lc_vig_add_frame(&one, &f, LC_G, 16, vig_mode, smooth_tol, err, sizeof err);
+            if (!rc) rc = lc_fit_vignetting_blocks(&one, illum, &v1, err, sizeof err);
+            lc_vig_blocks_free(&one);
+            if (!rc) rc = lc_vig_add_frame(&groups[gi], &f, LC_G, 16, vig_mode, smooth_tol, err, sizeof err);
+            lc_frame_free(&f);
+            if (rc) { die_msg("%s: %s", vig_files[i], err); return 1; }
+            printf("  vignetting f/%g (this frame): k1 %.5f k2 %.5f k3 %.5f, corner %+.2f EV (+-%.2f formal), "
+                   "light field %.4f %.4f, rms %.2f %%, %u/%u blocks\n", ap, v1.k[0], v1.k[1], v1.k[2],
+                   -v1.corner_ev, v1.corner_ev_sigma, v1.gx, v1.gy, 100.0 * v1.rms_rel, v1.used, v1.blocks);
+            if (vig_mode == LC_VIG_FLAT && v1.rms_rel > 0.05) {
+                die_msg("%s: not a flat field (rms %.1f %% around the fit); shoot an evenly lit, defocused, "
+                        "texture-free surface, or use --vignetting-mode smooth for real photos", vig_files[i],
+                        100.0 * v1.rms_rel);
                 return 1;
             }
-        if (f.clipped > (uint64_t)f.w * f.h / 1000u)
-            printf("  warning: %u clipped samples, expose the flat field lower\n", f.clipped);
-        lc_vignetting *v = &vig[x.vignetting_count];
-        int rc = lc_fit_vignetting(&f, LC_G, 16, v, err, sizeof err);
-        lc_frame_free(&f);
-        if (rc) { die_msg("%s: %s", vig_files[i], err); return 1; }
-        printf("  vignetting f/%g: k1 %.5f k2 %.5f k3 %.5f, corner %+.2f EV, gradient %.4f %.4f, "
-               "rms %.2f %%, %u/%u blocks\n", ap, v->k[0], v->k[1], v->k[2], -v->corner_ev, v->gx, v->gy,
-               100.0 * v->rms_rel, v->used, v->blocks);
-        if (v->rms_rel > 0.05) {
-            die_msg("%s: not a flat field (rms %.1f %% around the fit); shoot an evenly lit, defocused, "
-                    "texture-free surface", vig_files[i], 100.0 * v->rms_rel);
-            return 1;
+            if (v1.rms_rel > 0.02)
+                printf("  warning: rms %.1f %% around the fit: texture, dust or uneven light\n", 100.0 * v1.rms_rel);
         }
-        if (v->rms_rel > 0.02)
-            printf("  warning: the flat field is not smooth (rms %.1f %%): texture, dust or uneven light\n",
-                   100.0 * v->rms_rel);
-        apertures[x.vignetting_count++] = ap;
+        for (uint32_t gi = 0; gi < ng; ++gi) {
+            lc_vignetting *v = &vig[gi];
+            int rc = lc_fit_vignetting_blocks(&groups[gi], illum, v, err, sizeof err);
+            uint32_t frames = groups[gi].frames;
+            if (rc) { die_msg("f/%g: %s", apertures[gi], err); for (uint32_t k = 0; k < ng; ++k) lc_vig_blocks_free(&groups[k]); return 1; }
+            printf("  vignetting f/%g (%u frame%s): k1 %.5f k2 %.5f k3 %.5f, corner %+.2f EV (+-%.2f formal), "
+                   "rms %.2f %%, %zu blocks\n", apertures[gi], frames, frames == 1 ? "" : "s", v->k[0], v->k[1],
+                   v->k[2], -v->corner_ev, v->corner_ev_sigma, 100.0 * v->rms_rel, groups[gi].n);
+        }
+        for (uint32_t k = 0; k < ng; ++k) lc_vig_blocks_free(&groups[k]);
+        x.vignetting_count = ng;
     }
     /* sort by aperture */
     for (uint32_t i = 1; i < x.vignetting_count; ++i)
@@ -2039,9 +2081,10 @@ static int cmd_lenscal(int argc, char **argv)
         lc_tca acc;
         memset(&acc, 0, sizeof acc);
         for (int i = 0; i < ntca; ++i) {
-            nef_meta m;
+            lc_raw rw;
             lc_frame f;
-            if (lenscal_load(tca_files[i], &m, &f, 0)) return 1;
+            if (lenscal_load(tca_files[i], &rw, &f, 0)) return 1;
+            if (!body[0]) snprintf(body, sizeof body, "%s %s", rw.make, rw.model);
             lc_tca t;
             int rc = lc_fit_tca(&f, 24, &t, err, sizeof err);
             lc_frame_free(&f);
@@ -2067,13 +2110,21 @@ static int cmd_lenscal(int argc, char **argv)
         lc_lines guides, refined, *use = &guides;
         if (lc_read_points(points, &guides, err, sizeof err)) { die_msg("%s", err); return 1; }
         memset(&refined, 0, sizeof refined);
-        if (dist_nef) {
-            nef_meta m;
+        if (dist_nef || dist_pgm) {
+            const char *src = dist_nef ? dist_nef : dist_pgm;
             lc_frame f;
-            if (lenscal_load(dist_nef, &m, &f, 1)) { lc_lines_free(&guides); return 1; }
+            if (dist_nef) {
+                lc_raw rw;
+                if (lenscal_load(dist_nef, &rw, &f, 1)) { lc_lines_free(&guides); return 1; }
+                if (!body[0]) snprintf(body, sizeof body, "%s %s", rw.make, rw.model);
+            } else {
+                if (lc_frame_from_pgm(dist_pgm, &f, err, sizeof err)) { die_msg("%s", err); lc_lines_free(&guides); return 1; }
+                printf("%s: %ux%u image (refinement only; the pixel grid must be the raw image area)\n", dist_pgm, f.w, f.h);
+            }
+            frame_w = f.w; frame_h = f.h;
             int rc = lc_refine_lines(&f, &guides, feature, search, step, &refined, err, sizeof err);
             lc_frame_free(&f);
-            if (rc) { die_msg("%s: %s", dist_nef, err); lc_lines_free(&guides); return 1; }
+            if (rc) { die_msg("%s: %s", src, err); lc_lines_free(&guides); return 1; }
             use = &refined;
             uint32_t np = 0;
             for (uint32_t i = 0; i < refined.count; ++i) np += refined.line[i].n;
@@ -2083,7 +2134,7 @@ static int cmd_lenscal(int argc, char **argv)
                 FILE *pf = fopen(write_points, "w");
                 if (!pf) { die_msg("%s: cannot write", write_points); status = 1; }
                 else {
-                    fprintf(pf, "# feature points found by z7ii-pixelshift lenscal in %s (active-area pixels)\n", dist_nef);
+                    fprintf(pf, "# feature points found by z7ii-pixelshift lenscal in %s (image-area pixels)\n", src);
                     for (uint32_t l = 0; l < refined.count; ++l) {
                         for (uint32_t i = 0; i < refined.line[l].n; ++i)
                             fprintf(pf, "%.3f %.3f\n", refined.line[l].x[i], refined.line[l].y[i]);
@@ -2094,17 +2145,24 @@ static int cmd_lenscal(int argc, char **argv)
             }
         }
         lc_distortion d;
-        int rc = lc_fit_distortion(use, 8256, 5504, &d, err, sizeof err);
+        int rc = lc_fit_distortion(use, frame_w, frame_h, &d, err, sizeof err);
         lc_lines_free(&guides);
         lc_lines_free(&refined);
         if (rc) { die_msg("%s: %s", points, err); return 1; }
-        printf("  distortion ptlens: a %.6f b %.6f c %.6f; %u lines, %u points, %u rejected; straightness rms "
-               "%.3f px (max %.3f, %.2f px before); corner %+.2f px\n", d.a, d.b, d.c, d.lines, d.points,
-               d.rejected, d.rms_px, d.max_px, d.rms0_px, d.corner_px);
+        printf("  distortion ptlens (%ux%u frame): a %.6f b %.6f c %.6f; %u lines, %u points, %u rejected; "
+               "straightness rms %.3f px (max %.3f, %.2f px before); corner %+.2f px (%+.3f %%)\n", frame_w, frame_h,
+               d.a, d.b, d.c, d.lines, d.points, d.rejected, d.rms_px, d.max_px, d.rms0_px, d.corner_px,
+               100.0 * d.corner_px / (0.5 * hypot(frame_w, frame_h)));
         x.has_distortion = 1;
         x.distortion = d;
     }
 
+    char cbuf[256];
+    if (!comment) {
+        snprintf(cbuf, sizeof cbuf, "Taken with %s", body[0] ? body : "Nikon Z 7II");
+        comment = cbuf;
+    }
+    x.comment = comment;
     if (xml) {
         FILE *f = fopen(xml, "w");
         if (!f || lc_write_xml(f, &x)) { die_msg("%s: cannot write", xml); if (f) fclose(f); return 1; }
@@ -2128,8 +2186,10 @@ static const char LICENSE_TEXT[] =
 "Unported (CC BY-SA 3.0, https://creativecommons.org/licenses/by-sa/3.0/).\n"
 "Attribution: the Lensfun project and its contributors, https://github.com/lensfun/lensfun\n"
 "Used: the distortion calibration of the Viltrox AF 14mm f/4.0 Z/FE (data/db/misc.xml),\n"
-"converted to a DNG WarpRectilinear2 opcode. The table is distributed under the same\n"
-"licence; see NOTICE in the source tree.\n";
+"converted to a DNG WarpRectilinear2 opcode. The vignetting data of the Viltrox AF 35mm\n"
+"f/1.2 LAB Z and AF 14mm f/4.0 (tools/z7ii_pixelshift/data/lensfun) are contributed under\n"
+"the same licence. The table is distributed under CC BY-SA 3.0; see NOTICE in the source\n"
+"tree.\n";
 
 static void print_licenses(FILE *f, int detail)
 {

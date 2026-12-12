@@ -43,7 +43,7 @@ Lensfun data) is in [LENS_CALIBRATION.md](LENS_CALIBRATION.md).
 | LensSpecification | 35 35 1.2 1.2 | 14 14 4 4 |
 | LensSerialNumber | 20013077 on every copy seen (a constant, not a serial) | 0 |
 | Nikon LensData 0x30 LensID | 2820 (0x0B04), shared with the Viltrox AF 16mm F1.8 Z | unknown |
-| Free correction data | none | Lensfun ptlens distortion only (measured on a Z6III) |
+| Free correction data | none published; vignetting converted from the lens's own data in Z 8 NEFs (this project, CC BY-SA 3.0) | Lensfun ptlens distortion (measured on a Z6III); vignetting measured for this project on a Sony ILCE-7 raw (CC BY-SA 3.0) |
 
 ### Lens identification sources
 
@@ -60,7 +60,8 @@ review sites were searched). The strings above come from:
   ExifIFD FNumber is used.
 - 14 mm: Flickr EXIF pages of Z bodies (LensModel, LensSerialNumber 0, LensInfo 14mm f/4).
   Adobe profiles built from its NEFs show radial 0/0/0 and a flat vignette, so the lens
-  apparently sends no correction data.
+  apparently sends no correction data. The FE version on Sony bodies does report vignetting,
+  distortion and CA tables (ARW VignettingCorrParams etc.).
 - exiv2 `src/nikonmn_int.cpp` (main) maps 2820 to "Viltrox AF 16mm F1.8" and 2822 to
   "Viltrox AF 20mm F2.8"; ExifTool 13.66 has no Viltrox entry in its Nikon Z lens table.
 
@@ -289,17 +290,20 @@ camera.**
 Every tag is optional in `ps_dng_meta`, so a caller that does not set the new fields writes
 the same header as before (`test_core_common` unchanged). Vignetting (FixVignetteRadial) and
 lateral CA (three-plane WarpRectilinear2) are written when the table has Lensfun-format data
-for them; no lens has such data yet (calibration: [LENS_CALIBRATION.md](LENS_CALIBRATION.md)).
+for them. Both lenses now have vignetting data, neither has CA data (sources and
+uncertainties: [LENS_CALIBRATION.md](LENS_CALIBRATION.md), "Viltrox data"). OpcodeList3 for
+the 14 mm is FixVignetteRadial + WarpRectilinear2 (268 bytes); for the 35 mm,
+FixVignetteRadial alone (76 bytes), and nothing at an f-number outside f/1.2 to f/22.
 The advanced writer does not correct CA in the pixels, so a CA warp corrects nothing twice.
 The legacy writer (`dng.h`) applies the Nikon CA profile to the pixels and gets no opcodes,
 only the normalised LensMake/LensModel.
 
 ### The lens table
 
-| LensModel written | Camera strings matched | LensSpecification | Constant serial dropped | LensID | Distortion |
-|---|---|---|---|---|---|
-| Viltrox AF 35mm f/1.2 LAB Z | `Viltrox AF 35mm f/1.2 LAB Z`, `Viltrox AF 35mm f/1.2 Z` (older lens firmware) | 35 35 1.2 1.2 | 20013077 | 2820, shared with the AF 16mm F1.8 | none (no data) |
-| Viltrox AF 14mm f/4.0 Z/FE | `Viltrox AF 14mm f/4.0 Z` | 14 14 4 4 | 0 (zero serials are always dropped) | unknown | Lensfun ptlens |
+| LensModel written | Camera strings matched | LensSpecification | Constant serial dropped | LensID | Distortion | Vignetting |
+|---|---|---|---|---|---|---|
+| Viltrox AF 35mm f/1.2 LAB Z | `Viltrox AF 35mm f/1.2 LAB Z`, `Viltrox AF 35mm f/1.2 Z` (older lens firmware) | 35 35 1.2 1.2 | 20013077 | 2820, shared with the AF 16mm F1.8 | none (no data) | pa at 9 apertures, f/1.2 to f/8 (26 table stops to f/22) |
+| Viltrox AF 14mm f/4.0 Z/FE | `Viltrox AF 14mm f/4.0 Z` | 14 14 4 4 | 0 (zero serials are always dropped) | unknown | Lensfun ptlens | pa at f/10, used at all 16 table stops f/4 to f/22 |
 
 - LensMake is "Viltrox" for both. The 14 mm name is the Lensfun model string, the same choice
   as `lens_exif/lens_names.h`, so Lensfun-based readers find the profile by exact name.
@@ -323,13 +327,15 @@ only the normalised LensMake/LensModel.
 | `extensions/plugins/pixel_merge/core/ps_lens_db.h` | **CC BY-SA 3.0** (generated, Lensfun-derived) | The table. Only `ps_lens.c` includes it. Names are fixed-size arrays, doubles are IEEE-754 bit patterns, so the table is `.rodata` without relocations and the core stays float-free. |
 | `tools/z7ii_pixelshift/scripts/gen_lens_table.py` | MIT | The generator (pure Python 3, no numpy). `--check` compares instead of writing. |
 | `tools/z7ii_pixelshift/data/lenses.json` | MIT (facts) | Names, strings, LensID, LensSpecification, constant serials, which Lensfun model holds the calibration, with a source per field. |
-| `tools/z7ii_pixelshift/data/lensfun/viltrox_14mm_misc.xml` | **CC BY-SA 3.0** | Lensfun `misc.xml:2940-2951` verbatim, with a licence/attribution comment and a `<lensdatabase>` wrapper. |
+| `tools/z7ii_pixelshift/data/lensfun/viltrox_14mm_misc.xml` | **CC BY-SA 3.0** | Lensfun `misc.xml:2940-2951` verbatim, with a licence/attribution comment and a `<lensdatabase version="2">` wrapper. |
+| `tools/z7ii_pixelshift/data/lensfun/viltrox_14mm_vignetting.xml`, `viltrox_35mm_f1.2_lab_z.xml` | **CC BY-SA 3.0** | Vignetting of both lenses, with source, method and limits in the XML comment. |
+| `tools/z7ii_pixelshift/data/lensfun/upstream/viltrox_misc_additions.xml` | **CC BY-SA 3.0** | The same data in Lensfun `misc.xml` layout, for submission; not read by the generator. |
 | `core/ps_dng.h`, `ps_dng.c` | MIT | New optional fields and tags (table above). `PS_DNG_OPCODE_LIST3_MAX` = 576 bytes inside `ps_dng_meta` (FixVignetteRadial 72 + three-plane WarpRectilinear2 496 + count 4 = 572 at most). |
 | `tools/z7ii_pixelshift/src/nef_io.{h,c}` | MIT | Reads 0x10e, 0x13b, 0x8298, 0xA431, 0xA432, 0xA435 (and MakerNote 0x1d); `nef_fill_dng_meta` fills them and calls `ps_lens_apply`. |
 | `extensions/plugins/pixel_merge/metadata.h`, `advanced.h`, `output.c` | MIT | Camera side, see [CAMERA_INTEGRATION.md](CAMERA_INTEGRATION.md) "Lens metadata". |
 | `tools/z7ii_pixelshift/tests/test_lens.c` (+ additions in `test_nef_io.c`), ctest `lens_table_up_to_date` | MIT | Tests below. |
 | `tools/z7ii_pixelshift/tests/data/lens_fixture.json`, `lensfun_fixture.xml` | MIT (made-up values) | Two fictitious lenses (ptlens + poly3 TCA + pa at 4 apertures; linear TCA + pa at one aperture), turned into `build/generated/ps_lens_fixture_db.h` at build time so `test_lens` covers the three-plane warp and FixVignetteRadial. Never shipped. |
-| `tools/z7ii_pixelshift/src/lenscal.{h,c}`, `tests/test_lenscal.c`, `z7ii-pixelshift lenscal` | MIT | Calibration of new data on the Z 7II ([LENS_CALIBRATION.md](LENS_CALIBRATION.md)). |
+| `tools/z7ii_pixelshift/src/lenscal.{h,c}`, `lenscal_raw.c`, `tests/test_lenscal.c`, `z7ii-pixelshift lenscal` | MIT | Calibration of new data on the Z 7II, or on raws of other full-frame bodies through LibRaw (desktop only) ([LENS_CALIBRATION.md](LENS_CALIBRATION.md)). |
 | `NOTICE` (repository root) | - | CC BY-SA 3.0 notice for the Lensfun-derived data. Any binary built with the lens table must ship with it. `z7ii-pixelshift licenses` / `--version` print it. |
 
 Any binary that contains `ps_lens_db.h` (the camera module, the desktop tool) carries
@@ -453,14 +459,14 @@ under CC BY-SA 3.0 (its upload service or a GitHub issue) also makes them legal 
 
 | Check | Result |
 |---|---|
-| `test_lens` | table, 30 `ps_lens_find` cases (names, old firmware string, other spellings: case, spaces, `F1.2` for `f/1.2`, `Z FE` for `Z/FE`; shorter and longer names refused; focal and aperture limits, shared ID 2820 with and without focal, Nikkor), serial policy, opcodes parsed back field by field (big-endian, IDs 3/14 only, versions 1.3/1.6, flags 1, param sizes 56 and 24 + 152 per plane, 14 mm list 196 bytes, fixture list 572 bytes), the same bytes at 1x/2x/96x64, no opcode for non-3:2, small cap or no data, `ps_lens_apply`, 96 x 64 DNGs for the 14 mm and the fixture: all pass |
+| `test_lens` | table, 30 `ps_lens_find` cases (names, old firmware string, other spellings: case, spaces, `F1.2` for `f/1.2`, `Z FE` for `Z/FE`; shorter and longer names refused; focal and aperture limits, shared ID 2820 with and without focal, Nikkor), serial policy, opcodes parsed back field by field (big-endian, IDs 3/14 only, versions 1.3/1.6, flags 1, param sizes 56 and 24 + 152 per plane, 14 mm list 268 bytes, 35 mm list 76 bytes, fixture list 572 bytes); for both Viltrox lenses the FixVignetteRadial gain times the Lensfun pa falloff within 0.5 % (35 mm) and 1.4 % (14 mm) at the calibrated stops, the same bytes at 1x/2x/96x64, no opcode for non-3:2, small cap or no data, `ps_lens_apply`, 96 x 64 DNGs for the 14 mm, the 35 mm and the fixture: all pass |
 | Warp vs Lensfun, rebuilt in the test from the exact a/b/c (and TCA terms) and the pixel geometry with the SDK warp formula | 14 mm WarpRectilinear2 max 1.8e-12 px (1x), 3.6e-12 px (2x) over 200,001 radii, one-to-one, corrected frame inside the source; fixture three-plane warps (poly3 and linear TCA) at most 2.3e-12 px (1x) / 4.6e-12 px (2x), corner R-G +1.073 px, B-G -0.445 px at 1x for the poly3 fixture |
 | FixVignetteRadial vs Lensfun pa (fixture, the four calibrated stops f/1.8, 2.8, 5.6, 16, SDK gain formula, 20,001 radii) | max \|g·V - 1\| 5.16e-4 (the table's own bound), f/1.8 corner gain 5.528 = 2.467 EV; stop choice: f/2 → 20/10, 5600/1000 → f/5.6, f/6 → f/6.3, f/23 → f/22, f/1.4 and f/25 → none |
 | `exiftool -validate` | the 96 x 64 test DNGs (14 mm: `OpcodeList3: WarpRectilinear2`; fixture: `FixVignetteRadial, WarpRectilinear2`): OK; a full-size header from the camera glue (adaptive x1, Viltrox case) padded to full size as a sparse file: OK. exiftool reads LensMake, LensModel, LensInfo, DNGLensInfo, SerialNumber, CameraSerialNumber, Artist, Copyright, ImageDescription |
 | LibRaw 0.22.3 | opens and unpacks the test DNG (lens "Viltrox" / "Viltrox AF 14mm f/4.0 Z/FE"); rawpy opens the full-size camera header |
 | darktable, RawTherapee | not checked (not installed) |
-| `test_nef_io` | Z72_0031 (Nikkor): body serial 6000842, lens serial 20019155, LensSpecification 24 70 2.8 2.8, Artist/Copyright all spaces → empty, no opcodes; the same metadata with a Viltrox 14 mm LensModel gets the normalised names, serial 0 dropped, OpcodeList3 of 196 bytes |
-| Camera glue (`camera_glue_harness`, a temporary copy of Z72_0031 with Viltrox 14 mm Exif written by exiftool) | advanced DNG header: LensMake Viltrox, LensModel normalised, LensInfo/DNGLensInfo 14mm f/4, serial 0 dropped, all-space Artist dropped, padded Copyright trimmed, OpcodeList3 byte-identical to the desktop tool's; legacy DNG: LensMake/LensModel normalised, Nikkor file unchanged |
+| `test_nef_io` | Z72_0031 (Nikkor): body serial 6000842, lens serial 20019155, LensSpecification 24 70 2.8 2.8, Artist/Copyright all spaces → empty, no opcodes; the same metadata with a Viltrox 14 mm LensModel gets the normalised names, serial 0 dropped, OpcodeList3 of 268 bytes |
+| Camera glue (`camera_glue_harness`, temporary copies of Z72_0031 with Viltrox Exif written by exiftool: 14 mm at f/8, 35 mm at f/1.2) | advanced DNG header: LensMake Viltrox, LensModel normalised, LensInfo/DNGLensInfo, constant serial dropped, all-space Artist dropped, padded Copyright trimmed; OpcodeList3 byte-identical to the desktop tool's (14 mm: FixVignetteRadial + WarpRectilinear2, 268 bytes; 35 mm: FixVignetteRadial, 76 bytes); legacy DNG: LensMake/LensModel normalised, Nikkor file unchanged |
 | Pixels | camera and desktop pixel hashes unchanged and identical (packed fast `819e782fb91664b1`, adaptive `81e2a6a3301cc419`); emulator bit-identical on cortex-a7, cortex-a9 code on cortex-a7, and vexpress-a9 |
 | ctest | all pass (see the tool README) |
 
@@ -488,10 +494,11 @@ A lens profile does not carry colour; colour accuracy comes from the camera matr
 
 - The 14 mm LensID, and both lenses' real NEF strings on a Z 7II (the strings come from Z 8
   JPEGs and Flickr pages).
-- Whether Viltrox lenses fill NEFInfo 0xc7d5 sub-tags 05, 06 or 07 at all, and whether the
-  camera applies vignette correction to JPEGs with these lenses.
-- Any distortion, vignetting or CA data for the 35 mm; vignetting and CA for the 14 mm: to be
-  measured with `lenscal` ([LENS_CALIBRATION.md](LENS_CALIBRATION.md)).
+- The 35 mm fills NEFInfo 0xc7d5 sub-tag 06 (VignetteInfo) and writes zeros in 05 on a Z 8;
+  whether the 14 mm Z does, and what sub-tag 07 holds for either, is not known.
+- Distortion and CA for the 35 mm, CA for the 14 mm, and a Z 7II flat-field series for both
+  to replace the converted and Sony-based vignetting: to be measured with `lenscal`
+  ([LENS_CALIBRATION.md](LENS_CALIBRATION.md)).
 - Whether ACR/Lightroom apply WarpRectilinear2 and FixVignetteRadial from these files as
   expected (not tried).
 - `lens_exif/lens_names.h` and `data/lenses.json` hold the same names twice. The generator
@@ -572,7 +579,8 @@ requires crediting Lensfun and sharing derived data under the same licence.
   Distortion only (ptlens), no TCA, no vignetting. It comes from calibration upload
   [lensfun#2859](https://github.com/lensfun/lensfun/issues/2859), closed 2026-09-04, made with
   Hugin on a Z6III ("kind of OK-ish" per the uploader).
-- **35 mm F1.2 LAB: absent.** The only 35/1.2 in the database is the Sigma 35mm F1.2 DG DN
+- **35 mm F1.2 LAB: absent** (a ready entry for submission is in
+  `tools/z7ii_pixelshift/data/lensfun/upstream/viltrox_misc_additions.xml`). The only 35/1.2 in the database is the Sigma 35mm F1.2 DG DN
   (`mil-sigma.xml:437`). The other Viltrox Z entries are at misc.xml:1435 (85/1.8 Z), 1885
   (50/1.8 Z), 2116 (35/1.8 Z), 2212 (20/2.8 Z) and 2409 (24/1.8 Z). The AF 35mm F1.8 Z entry
   was "Taken with Nikon Z 7II" and has ptlens distortion, poly3 TCA and pa vignetting at
@@ -604,7 +612,7 @@ requires crediting Lensfun and sharing derived data under the same licence.
 
 | Piece | Use | Licence |
 |---|---|---|
-| Lensfun DB | 14 mm ptlens distortion; target format for new calibration | CC BY-SA 3.0: credit, and share derived data alike |
+| Lensfun DB | 14 mm ptlens distortion; target format for new calibration (own vignetting data contributed under the same licence) | CC BY-SA 3.0: credit, and share derived data alike |
 | Lensfun formulas and normalisation (`modifier.cpp`, `mod-coord.cpp`) | Reimplemented, not copied | LGPL-3 |
 | dnglab/rawler `dng/opcodes/{warp_rectilinear,warp_rectilinear2,fix_vignette_radial}.rs` | Reference only | LGPL-2.1 |
 | exiv2 / ExifTool | Reading and verifying, as separate processes | GPL-2+ / Artistic-GPL |
@@ -618,7 +626,9 @@ is known. Reverse-engineering threads on Nikon Z correction data:
 [pixls.us 36733](https://discuss.pixls.us/t/reverse-engineering-nikon-z-series-lens-correction/36733)
 and [41635](https://discuss.pixls.us/t/reverse-engineering-nikon-z-series-lens-correction-part-2/41635)
 (Nikon distortion coefficients fed in reverse order into the WarpRectilinear model come close
-to Lensfun PTLens; vignetting did not match). Nikon's normalisation is undocumented, so
+to Lensfun PTLens; vignetting did not match). Nikon's normalisation is undocumented. For the
+35 mm VignetteInfo it was settled with lab numbers and a JPEG ratio check (r = 1 at the frame
+corner, gain = 1 + k1 r² + k2 r⁴ + k3 r⁶; LENS_CALIBRATION.md, "Viltrox data"); the other
 NEFInfo coefficients are not converted.
 
 ### Review measurements (sanity checks, not calibration)

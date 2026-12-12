@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * lenscal.c: Lensfun calibration (vignetting pa, TCA linear/poly3, distortion ptlens) from
- * Nikon Z 7II NEFs. See lenscal.h for the coordinate conventions and models, and
+ * raw files (Nikon Z 7II NEFs; other full-frame bodies through lenscal_raw.c). See lenscal.h for the coordinate conventions and models, and
  * docs/advanced-pixel-shift/LENS_CALIBRATION.md for the shooting guide.
  */
 #if !defined(_POSIX_C_SOURCE)
@@ -218,111 +218,245 @@ static double corner_px(uint32_t w, uint32_t h) { return hypot((double)w, (doubl
 
 /* ------------------------------------------------------------------ vignetting */
 
-int lc_fit_vignetting(const lc_frame *f, int plane, uint32_t block, lc_vignetting *out,
-                      char *err, size_t err_len)
+void lc_vig_blocks_free(lc_vig_blocks *b)
 {
-    memset(out, 0, sizeof *out);
+    if (!b) return;
+    free(b->X); free(b->Y); free(b->S); free(b->I); free(b->frame);
+    memset(b, 0, sizeof *b);
+}
+
+static int vig_push(lc_vig_blocks *b, double X, double Y, double S, double I, uint32_t frame)
+{
+    if (b->n == b->cap) {
+        size_t cap = b->cap ? b->cap * 2 : 4096;
+        double *nx = realloc(b->X, cap * sizeof *nx);
+        if (!nx) return -1;
+        b->X = nx;
+        double *ny = realloc(b->Y, cap * sizeof *ny);
+        if (!ny) return -1;
+        b->Y = ny;
+        double *ns = realloc(b->S, cap * sizeof *ns);
+        if (!ns) return -1;
+        b->S = ns;
+        double *ni = realloc(b->I, cap * sizeof *ni);
+        if (!ni) return -1;
+        b->I = ni;
+        uint32_t *nf = realloc(b->frame, cap * sizeof *nf);
+        if (!nf) return -1;
+        b->frame = nf;
+        b->cap = cap;
+    }
+    b->X[b->n] = X; b->Y[b->n] = Y; b->S[b->n] = S; b->I[b->n] = I; b->frame[b->n] = frame;
+    b->n++;
+    return 0;
+}
+
+int lc_vig_add_frame(lc_vig_blocks *b, const lc_frame *f, int plane, uint32_t block, int mode,
+                     double smooth_tol, char *err, size_t err_len)
+{
     if (!block) block = 16;
+    if (smooth_tol <= 0) smooth_tol = 0.005;
     uint32_t nbx = f->pw / block, nby = f->ph / block;
     size_t nb = (size_t)nbx * nby;
     if (nb < 64) { lc_err(err, err_len, "frame too small for %u-pixel blocks", block); return -1; }
-    double *X = malloc(nb * sizeof *X), *Y = malloc(nb * sizeof *Y), *S = malloc(nb * sizeof *S),
-           *I = malloc(nb * sizeof *I), *E = malloc(nb * sizeof *E), *W = malloc(nb * sizeof *W);
-    if (!X || !Y || !S || !I || !E || !W) {
-        free(X); free(Y); free(S); free(I); free(E); free(W);
-        lc_err(err, err_len, "out of memory");
-        return -1;
-    }
+    double *M = malloc(nb * sizeof *M);
+    if (!M) { lc_err(err, err_len, "out of memory"); return -1; }
     double cx = (f->w - 1) * 0.5, cy = (f->h - 1) * 0.5, hd = corner_px(f->w, f->h);
     double off = plane_offset(plane);
-    size_t n = 0;
-    for (uint32_t by = 0; by < nby; ++by) {
+    for (uint32_t by = 0; by < nby; ++by)
         for (uint32_t bx = 0; bx < nbx; ++bx) {
             double sum = 0, mx = 0;
             for (uint32_t i = 0; i < block; ++i) {
                 const float *row = f->p[plane] + (size_t)(by * block + i) * f->pw + bx * block;
                 for (uint32_t j = 0; j < block; ++j) { sum += row[j]; if (row[j] > mx) mx = row[j]; }
             }
-            out->blocks++;
             double mean = sum / ((double)block * block);
-            if (mx >= 0.98 * f->white || mean <= 0.0) continue;
+            M[(size_t)by * nbx + bx] = (mx >= 0.98 * f->white || mean <= 0.0) ? -1.0 : mean;   /* -1: unusable */
+        }
+    size_t before = b->n;
+    int rc = 0;
+    for (uint32_t by = 0; by < nby && !rc; ++by)
+        for (uint32_t bx = 0; bx < nbx; ++bx) {
+            double m = M[(size_t)by * nbx + bx];
+            b->measured++;
+            if (m <= 0) continue;
+            if (mode == LC_VIG_SMOOTH) {
+                if (bx == 0 || by == 0 || bx + 1 >= nbx || by + 1 >= nby) continue;
+                double acc = 0;
+                int ok = 1;
+                for (int dy = -1; dy <= 1 && ok; ++dy)
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        if (!dx && !dy) continue;
+                        double v = M[(size_t)(by + dy) * nbx + bx + dx];
+                        if (v <= 0) { ok = 0; break; }
+                        acc += log(v);
+                    }
+                if (!ok || fabs(log(m) - acc / 8.0) > smooth_tol) continue;
+            }
             double x = 2.0 * (bx * block + (block - 1) * 0.5) + off - cx;
             double y = 2.0 * (by * block + (block - 1) * 0.5) + off - cy;
-            X[n] = x / hd; Y[n] = y / hd;
-            S[n] = (x * x + y * y) / (hd * hd);
-            I[n] = mean;
-            ++n;
+            if (vig_push(b, x / hd, y / hd, (x * x + y * y) / (hd * hd), m, b->frames)) {
+                lc_err(err, err_len, "out of memory");
+                rc = -1;
+                break;
+            }
         }
+    free(M);
+    if (rc) return rc;
+    if (b->n - before < 64) {
+        lc_err(err, err_len, "only %zu usable blocks (clipped, black or textured frame?)", b->n - before);
+        b->n = before;
+        return -1;
     }
-    int rc = -1;
-    if (n < 64) { lc_err(err, err_len, "only %zu usable blocks (clipped or black frame?)", n); goto done; }
+    b->frames++;
+    return 0;
+}
 
-    /* Start: linear least squares of I = c0 + c1 s + c2 s^2 + c3 s^3 + c4 X + c5 Y. */
-    double p[6];
+/* Model terms of the illumination field of a block, without the constant 1. */
+static int vig_illum_terms(int illum, double X, double Y, double *t)
+{
+    t[0] = X; t[1] = Y;
+    if (illum < 2) return 2;
+    t[2] = X * Y; t[3] = X * X - Y * Y;
+    return 4;
+}
+
+int lc_fit_vignetting_blocks(const lc_vig_blocks *b, int illum, lc_vignetting *out,
+                             char *err, size_t err_len)
+{
+    memset(out, 0, sizeof *out);
+    if (illum < 1) illum = 1;
+    if (illum > 2) illum = 2;
+    const int nt = illum < 2 ? 2 : 4, per = 1 + nt;   /* per frame: level + illumination terms */
+    const uint32_t F = b->frames;
+    const int np = 3 + (int)F * per;
+    size_t n = b->n;
+    out->blocks = b->measured;
+    if (!F || n < 64) { lc_err(err, err_len, "only %zu usable blocks", n); return -1; }
+    double *p = calloc((size_t)np, sizeof *p), *A = malloc((size_t)np * np * sizeof *A),
+           *g = malloc((size_t)np * sizeof *g), *d = malloc((size_t)np * sizeof *d),
+           *E = malloc(n * sizeof *E), *W = malloc(n * sizeof *W);
+    int rc = -1;
+    if (!p || !A || !g || !d || !E || !W) { lc_err(err, err_len, "out of memory"); goto done; }
+    for (size_t i = 0; i < n; ++i) W[i] = 1.0;
+
+    /* Start: per frame, linear least squares of I = c0 + c1 s + c2 s^2 + c3 s^3 + c4 X + c5 Y;
+     * k from the frame with the most blocks. */
     {
-        double A[36] = {0}, b[6] = {0};
-        for (size_t i = 0; i < n; ++i) {
-            double s = S[i], bas[6] = {1, s, s * s, s * s * s, X[i], Y[i]};
-            for (int r = 0; r < 6; ++r) {
-                b[r] += bas[r] * I[i];
-                for (int c = 0; c < 6; ++c) A[r * 6 + c] += bas[r] * bas[c];
+        size_t best_n = 0;
+        for (uint32_t fr = 0; fr < F; ++fr) {
+            double M6[36] = {0}, r6[6] = {0}, x[6];
+            size_t cnt = 0;
+            for (size_t i = 0; i < n; ++i) {
+                if (b->frame[i] != fr) continue;
+                double s = b->S[i], bas[6] = {1, s, s * s, s * s * s, b->X[i], b->Y[i]};
+                for (int r = 0; r < 6; ++r) {
+                    r6[r] += bas[r] * b->I[i];
+                    for (int c = 0; c < 6; ++c) M6[r * 6 + c] += bas[r] * bas[c];
+                }
+                ++cnt;
             }
+            if (cnt < 16 || lc_solve(6, M6, r6, x) || x[0] <= 0) { lc_err(err, err_len, "vignetting start fit failed"); goto done; }
+            double *q = p + 3 + fr * per;
+            q[0] = x[0]; q[1] = x[4] / x[0]; q[2] = x[5] / x[0];
+            if (cnt > best_n) { best_n = cnt; p[0] = x[1] / x[0]; p[1] = x[2] / x[0]; p[2] = x[3] / x[0]; }
         }
-        double x[6];
-        if (lc_solve(6, A, b, x) || x[0] <= 0) { lc_err(err, err_len, "vignetting start fit failed"); goto done; }
-        p[0] = x[0];
-        p[1] = x[1] / x[0]; p[2] = x[2] / x[0]; p[3] = x[3] / x[0];
-        p[4] = x[4] / x[0]; p[5] = x[5] / x[0];
     }
-    /* Gauss-Newton on relative residuals with Huber weights. p = level, k1..k3, gx, gy. */
-    for (int it = 0; it < 40; ++it) {
+    /* Gauss-Newton on relative residuals with Huber weights. */
+    double sigma = 1.0;
+    for (int it = 0; it < 60; ++it) {
         for (size_t i = 0; i < n; ++i) {
-            double s = S[i], V = 1 + s * (p[1] + s * (p[2] + s * p[3])), G = 1 + p[4] * X[i] + p[5] * Y[i];
-            double m = p[0] * V * G;
-            E[i] = m > 0 ? (I[i] - m) / m : 1.0;
+            const double *q = p + 3 + b->frame[i] * per;
+            double s = b->S[i], V = 1 + s * (p[0] + s * (p[1] + s * p[2])), t[4];
+            vig_illum_terms(illum, b->X[i], b->Y[i], t);
+            double G = 1;
+            for (int k = 0; k < nt; ++k) G += q[1 + k] * t[k];
+            double m = q[0] * V * G;
+            E[i] = m > 0 ? (b->I[i] - m) / m : 1.0;
         }
-        double sigma = 1.4826 * median_abs(E, n);
+        sigma = 1.4826 * median_abs(E, n);
         if (sigma < 1e-9) sigma = 1e-9;
-        double A[36] = {0}, b[6] = {0};
+        memset(A, 0, (size_t)np * np * sizeof *A);
+        memset(g, 0, (size_t)np * sizeof *g);
         for (size_t i = 0; i < n; ++i) {
-            double s = S[i], V = 1 + s * (p[1] + s * (p[2] + s * p[3])), G = 1 + p[4] * X[i] + p[5] * Y[i];
-            double m = p[0] * V * G;
-            if (m <= 0) continue;
+            uint32_t fr = b->frame[i];
+            const double *q = p + 3 + fr * per;
+            double s = b->S[i], V = 1 + s * (p[0] + s * (p[1] + s * p[2])), t[4];
+            vig_illum_terms(illum, b->X[i], b->Y[i], t);
+            double G = 1;
+            for (int k = 0; k < nt; ++k) G += q[1 + k] * t[k];
+            if (q[0] * V * G <= 0) continue;
             W[i] = huber(E[i] / sigma, 1.345);
-            /* d m / d p, divided by m (relative residual) */
-            double J[6] = {1.0 / p[0], s * G * p[0] / m, s * s * G * p[0] / m, s * s * s * G * p[0] / m,
-                           X[i] * V * p[0] / m, Y[i] * V * p[0] / m};
-            for (int r = 0; r < 6; ++r) {
-                b[r] += W[i] * J[r] * E[i];
-                for (int c = 0; c < 6; ++c) A[r * 6 + c] += W[i] * J[r] * J[c];
+            /* d ln m / d p (relative residual): k_j -> s^(j+1) / V, level -> 1 / L, terms -> t / G */
+            int idx[8];
+            double J[8];
+            int nj = 0;
+            idx[nj] = 0; J[nj++] = s / V;
+            idx[nj] = 1; J[nj++] = s * s / V;
+            idx[nj] = 2; J[nj++] = s * s * s / V;
+            idx[nj] = 3 + (int)fr * per; J[nj++] = 1.0 / q[0];
+            for (int k = 0; k < nt; ++k) { idx[nj] = 3 + (int)fr * per + 1 + k; J[nj++] = t[k] / G; }
+            for (int r = 0; r < nj; ++r) {
+                g[idx[r]] += W[i] * J[r] * E[i];
+                for (int c = 0; c < nj; ++c) A[idx[r] * np + idx[c]] += W[i] * J[r] * J[c];
             }
         }
-        double d[6];
-        if (lc_solve(6, A, b, d)) { lc_err(err, err_len, "vignetting fit singular"); goto done; }
+        double *Ac = malloc((size_t)np * np * sizeof *Ac), *gc = malloc((size_t)np * sizeof *gc);
+        if (!Ac || !gc) { free(Ac); free(gc); lc_err(err, err_len, "out of memory"); goto done; }
+        memcpy(Ac, A, (size_t)np * np * sizeof *A);
+        memcpy(gc, g, (size_t)np * sizeof *g);
+        int bad = lc_solve(np, Ac, gc, d);
+        free(Ac); free(gc);
+        if (bad) { lc_err(err, err_len, "vignetting fit singular"); goto done; }
         double step = 0;
-        for (int k = 0; k < 6; ++k) { p[k] += d[k]; step += fabs(d[k]); }
+        for (int k = 0; k < np; ++k) { p[k] += d[k]; step += fabs(d[k]); }
         if (step < 1e-12) break;
     }
     {
         double ss = 0, ws = 0;
         uint32_t used = 0;
-        double sigma = 1.4826 * median_abs(E, n);
         for (size_t i = 0; i < n; ++i) {
             ss += W[i] * E[i] * E[i];
             ws += W[i];
             if (fabs(E[i]) <= 3.0 * sigma + 1e-12) ++used;
         }
-        out->k[0] = p[1]; out->k[1] = p[2]; out->k[2] = p[3];
-        out->level = p[0]; out->gx = p[4]; out->gy = p[5];
+        out->k[0] = p[0]; out->k[1] = p[1]; out->k[2] = p[2];
+        out->level = p[3]; out->gx = p[4]; out->gy = p[5];
         out->rms_rel = ws > 0 ? sqrt(ss / ws) : 0;
         out->used = used;
-        double V1 = 1 + p[1] + p[2] + p[3];
-        out->corner_ev = V1 > 0 ? -log2(V1) : INFINITY;
+        double V1 = 1 + p[0] + p[1] + p[2];
         if (!(V1 > 0)) { lc_err(err, err_len, "vignetting fit gives a non-positive corner value"); goto done; }
+        out->corner_ev = -log2(V1);
+        /* formal error: var(corner_ev) = gr' (J'WJ)^-1 gr sigma_e^2, gr = d corner_ev / d k */
+        double gr = -1.0 / (V1 * log(2.0));
+        memset(d, 0, (size_t)np * sizeof *d);
+        double *rhs = calloc((size_t)np, sizeof *rhs), *Ac = malloc((size_t)np * np * sizeof *Ac);
+        if (rhs && Ac) {
+            rhs[0] = rhs[1] = rhs[2] = gr;
+            memcpy(Ac, A, (size_t)np * np * sizeof *A);
+            if (!lc_solve(np, Ac, rhs, d)) {
+                double v = gr * (d[0] + d[1] + d[2]);
+                double s2 = ws > 0 ? ss / ws : 0;
+                out->corner_ev_sigma = v > 0 ? sqrt(v * s2) : 0;
+            }
+        }
+        free(rhs); free(Ac);
     }
     rc = 0;
 done:
-    free(X); free(Y); free(S); free(I); free(E); free(W);
+    free(p); free(A); free(g); free(d); free(E); free(W);
+    return rc;
+}
+
+int lc_fit_vignetting(const lc_frame *f, int plane, uint32_t block, lc_vignetting *out,
+                      char *err, size_t err_len)
+{
+    lc_vig_blocks b;
+    memset(&b, 0, sizeof b);
+    memset(out, 0, sizeof *out);
+    int rc = lc_vig_add_frame(&b, f, plane, block, LC_VIG_FLAT, 0, err, err_len);
+    if (!rc) rc = lc_fit_vignetting_blocks(&b, 1, out, err, err_len);
+    lc_vig_blocks_free(&b);
     return rc;
 }
 
@@ -894,9 +1028,9 @@ int lc_write_xml(FILE *out, const lc_xml *x)
 {
     fprintf(out, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     fprintf(out, "<!DOCTYPE lensdatabase SYSTEM \"lensfun-database.dtd\">\n");
-    fprintf(out, "<!--\n  Lens calibration for Lensfun (data/db, CC BY-SA 3.0 once contributed), measured on a\n"
-                 "  Nikon Z 7II (8256 x 5504 active area, NEF 14-bit, in-camera corrections off) with\n"
-                 "  z7ii-pixelshift lenscal.\n-->\n");
+    fprintf(out, "<!--\n  Lens calibration for Lensfun (data/db, CC BY-SA 3.0 once contributed), measured with\n"
+                 "  z7ii-pixelshift lenscal on linear raw data with the in-camera corrections off; the body\n"
+                 "  is named in the comment of the calibration block.\n-->\n");
     fprintf(out, "<lensdatabase version=\"2\">\n");
     fprintf(out, "    <lens>\n");
     fprintf(out, "        <maker>"); xml_text(out, x->maker); fprintf(out, "</maker>\n");

@@ -443,11 +443,97 @@ static void test_xml(void)
     remove(xml); remove(json); remove(hdr);
 }
 
+/* Real photos: two frames of the same lens and aperture, each with its own non-radial light
+ * field (linear + X Y + X^2 - Y^2) and a band of fine texture that the smooth mask must drop;
+ * the joint fit shares k1..k3. */
+typedef struct vig2_truth { vig_truth v; double qxy, qd; int texture; } vig2_truth;
+
+static double vig2_scene(int c, double x, double y, const void *ctx)
+{
+    const vig2_truth *t = ctx;
+    double X = (x - CX) / hd(), Y = (y - CY) / hd();
+    double s = vig_scene(c, x, y, &t->v) * (1 + t->qxy * X * Y + t->qd * (X * X - Y * Y));
+    if (t->texture && X < -0.35) {
+        /* 40 % texture on a 24-pixel scale (a hash of the 24 x 24 cell) */
+        unsigned h = (unsigned)((int)(x / 24) * 73856093u ^ (int)(y / 24) * 19349663u);
+        h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15;
+        s *= 0.8 + 0.4 * (double)(h & 1023u) / 1023.0;
+    }
+    return s;
+}
+
+static void test_vignetting_joint(void)
+{
+    vig2_truth t[2] = {{{{-0.7180, 0.2649, -0.1015}, 9000.0, 0.03, -0.20}, 0.06, -0.04, 1},
+                       {{{-0.7180, 0.2649, -0.1015}, 6000.0, -0.10, 0.05}, -0.03, 0.05, 0}};
+    lc_vig_blocks b;
+    memset(&b, 0, sizeof b);
+    char err[256];
+    ps_frame_info fi = z7ii_info();
+    for (int i = 0; i < 2; ++i) {
+        uint16_t *raw = render(vig2_scene, &t[i]);
+        CHECK(raw != 0, "render");
+        if (!raw) return;
+        lc_frame f;
+        CHECK(lc_frame_from_raw(raw, &fi, &f, err, sizeof err) == 0, "frame: %s", err);
+        free(raw);
+        CHECK(lc_vig_add_frame(&b, &f, LC_G, 16, LC_VIG_SMOOTH, 0.005, err, sizeof err) == 0, "add: %s", err);
+        lc_frame_free(&f);
+    }
+    lc_vignetting v;
+    CHECK(lc_fit_vignetting_blocks(&b, 2, &v, err, sizeof err) == 0, "joint fit: %s", err);
+    printf("joint smooth fit: %zu of %u blocks kept (textured band dropped)\n", b.n, b.measured);
+    /* the band is 29 % of frame 0 (14.5 % of all blocks); frame edges are not used by the mask */
+    CHECK(b.n < (size_t)(0.87 * b.measured) && b.n > (size_t)(0.8 * b.measured),
+          "texture mask dropped the textured band (%zu of %u)", b.n, b.measured);
+    vig_truth tv = t[0].v;
+    tv.gx = v.gx; tv.gy = v.gy;   /* gradients checked below, per frame 0 */
+    check_vignetting("vignetting (2 frames, smooth mask, quadratic light field)", &v, &tv);
+    CHECK(fabs(v.gx - t[0].v.gx) < 3e-3 && fabs(v.gy - t[0].v.gy) < 3e-3, "frame 0 gradient %.4f %.4f", v.gx, v.gy);
+    CHECK(v.corner_ev_sigma > 0 && v.corner_ev_sigma < 0.01, "formal corner sigma %.4f", v.corner_ev_sigma);
+    lc_vig_blocks_free(&b);
+}
+
+/* Bodies accepted for calibration input, and the PGM reader. */
+static void test_input(void)
+{
+    CHECK(lc_body_full_frame("NIKON CORPORATION", "NIKON Z 7_2") && lc_body_full_frame("Nikon", "Z 8") &&
+          lc_body_full_frame("NIKON CORPORATION", "NIKON Z 6_3") && lc_body_full_frame("Nikon", "Z f") &&
+          lc_body_full_frame("Sony", "ILCE-7") && lc_body_full_frame("SONY", "ILCE-7RM5") &&
+          lc_body_full_frame("Sony", "ILCE-1"), "full-frame bodies accepted");
+    CHECK(!lc_body_full_frame("NIKON CORPORATION", "NIKON Z 50") && !lc_body_full_frame("Nikon", "Z fc") &&
+          !lc_body_full_frame("SONY", "ILCE-6400") && !lc_body_full_frame("Canon", "EOS R5") &&
+          !lc_body_full_frame("Nikon", "Z 30"), "APS-C and other bodies refused");
+    const char *tmp = getenv("TMPDIR");
+    char path[512];
+    snprintf(path, sizeof path, "%s/lenscal_test.pgm", tmp ? tmp : "/tmp");
+    FILE *f = fopen(path, "wb");
+    CHECK(f != 0, "pgm write");
+    if (!f) return;
+    fprintf(f, "P5\n# comment\n130 96\n65535\n");
+    for (int y = 0; y < 96; ++y)
+        for (int x = 0; x < 130; ++x) {
+            unsigned v = (unsigned)(x * 400 + y);
+            fputc((int)(v >> 8), f);
+            fputc((int)(v & 255), f);
+        }
+    fclose(f);
+    lc_frame fr;
+    char err[256];
+    CHECK(lc_frame_from_pgm(path, &fr, err, sizeof err) == 0, "pgm read: %s", err);
+    CHECK(fr.w == 130 && fr.h == 96 && fr.pw == 65 && fr.white == 65535 && fr.gfull[95 * 130 + 129] == 129 * 400 + 95 &&
+          fabs(fr.p[LC_G][0] - 0.25 * (0 + 400 + 1 + 401)) < 1e-3, "pgm content");
+    lc_frame_free(&fr);
+    remove(path);
+}
+
 int main(void)
 {
     test_distortion_points();
     test_xml();
     test_vignetting();
+    test_vignetting_joint();
+    test_input();
     test_tca(0);
     test_tca(1);
     test_distortion_image(0);

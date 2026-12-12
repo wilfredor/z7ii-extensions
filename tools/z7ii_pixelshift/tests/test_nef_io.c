@@ -529,7 +529,7 @@ static void test_dng_meta(const nef_meta *m)
     CHECK_STR(d.lens_model, "Viltrox AF 14mm f/4.0 Z/FE");
     CHECK(d.lens_serial == 0);
     CHECK_EQ(d.lens_spec[0].n, 14); CHECK_EQ(d.lens_spec[2].n, 4);
-    CHECK_EQ(d.opcode_list3_bytes, 4 + PS_LENS_WARP2_BYTES_1);   /* WarpRectilinear2 only */
+    CHECK_EQ(d.opcode_list3_bytes, 4 + PS_LENS_VIGNETTE_BYTES + PS_LENS_WARP2_BYTES_1);   /* FixVignetteRadial + WarpRectilinear2 */
 #ifdef T_LIBRAW
     libraw_data_t *lr = libraw_init(0);
     if (lr && !libraw_open_file(lr, p31)) {
