@@ -14,12 +14,48 @@ Dockerfile pins (`de8019ee…`); it is a 9.7 KB C# source file, not firmware.
 | Item | State |
 |---|---|
 | ps_core on an emulated Cortex-A (no firmware) | **Working.** `tools/z7ii_pixelshift/emu/run.sh`: the cortex-a9 and cortex-a7 module-flag builds of the core give output bit-identical to the desktop build on a small synthetic burst, under `-M virt -cpu cortex-a7` and `-M vexpress-a9 -cpu cortex-a9`. It reports instruction counts (`-icount shift=0`), not camera timing. See the "Emulated Cortex-A run" section of `tools/z7ii_pixelshift/README.md`. |
-| qemu-expeed unpacker for the Z 7II package | **Patch prepared, tested without Nikon files** (section [Unpacker patch](#unpacker-patch)). Not run on the real `Z7_2_0170.bin`; not sent upstream. |
-| A `z7ii` machine in qemu-expeed | **Not started.** Plan in [Plan for a `z7ii` machine](#plan-for-a-z7ii-machine). |
-| Running `Z72APP.BIN` or the pixel_merge plugin in an emulator | **Not possible yet**: needs the `z7ii` machine and the Z 7II firmware. |
+| qemu-expeed unpacker for the Z 7II package | **Done** (section [Unpacker patch](#unpacker-patch)): on the owner's `Z7_2_0170.bin` it gives `eg1840_mas_01700` and `eg1840_sla_01700` with the `STOCK_SHA` and `STOCK_SLAVE_SHA` hashes. Commit `4f93dd2` on the qemu-expeed fork, branch `z7ii`; not sent upstream. |
+| A `z7ii` machine in qemu-expeed | **Boots to the shooting screen, then shows an error dialog** (section [Current state of the `z7ii` machine](#current-state-of-the-z7ii-machine)). Uncommitted changes on the qemu-expeed branch `z7ii`. |
+| Running `Z72APP.BIN` or the pixel_merge plugin in an emulator | **Not possible yet**: the firmware stops at the error dialog before live view, and no card or module path has been tried. |
 
-qemu-expeed itself has not been built here, and no Nikon firmware is downloaded or used by
-anything in this repository.
+qemu-expeed now builds and runs natively on macOS (Apple Silicon); no Linux VM was needed.
+No Nikon firmware, nor anything taken from it beyond addresses, is in this repository.
+
+## Current state of the `z7ii` machine
+
+Last updated 2026-12-12. The qemu-expeed documentation page `docs/z7ii.md` (branch `z7ii`)
+has the commands; `docs/z7ii_addresses.md` has every Z 7II address with how it was found.
+
+- **Machine.** `-M z7ii` next to `-M z6ii`, from one table of bodies in `qemu/z6ii.c`. The
+  master's DRAM is 0x50000000..0xffffffff plus 64 KiB at 0x40000000 (Z 6II: from
+  0x80100000); the RTOS memory the DMA models avoid is 0xb1800000..0xb5f00000; the
+  DualEngine ring block without a slave is at 0xb7cf0000 (Z 6II: 0xc7ef0000); the sensor parameter block is not located, so the sensor model uses unit exposure
+  and gain. The Z 6II machine is unchanged: booted with `Z6_2_0170.bin` it reaches live view, with a
+  panel and run log identical to a build before the body table.
+- **Scripts.** `param_flash.py` recognises the Z 7II master by its holder table;
+  `settings_region.py` has the Z 7II settings store; `run_emulator.sh` and
+  `default_settings.sh` take `MODEL=z7ii`; `drive_poweron.py` takes `EXPEED_MACHINE=z7ii`,
+  assembles with LLVM when the GNU assembler is missing and runs its timeline without
+  `gdb-multiarch` through a small GDB remote-protocol client (`scripts/emu/rsp_gdb.py`).
+  `apply_and_build.sh` no longer needs GNU `sed`.
+- **Milestones reached** (virtual time, `-icount`): boot from reset to the T-Kernel idle loop;
+  the LLI window to the slave at 0x40000000, as on the Z 6II; the slave cluster up; 275 tasks
+  in the task table at 9 s; the power-on event at 10 s (device-state object 0xb1818bd0);
+  display and GUI up at 11 s with the shooting screen; the mode dial from the Ex MCU status
+  shown on screen; the settings store restored and dumped (0x84000 bytes at 0xb2551000).
+- **Where it stops.** From 11 s the panel shows "Error. Turn camera off and then on again."
+  The cause is not established. It does not depend on the slave, on the scene, or on the
+  contents of the synthetic parameter banks (empty banks give the same result; no banks stop
+  the display). Leads: SIO channel 9 is read at 10.29 s right after the sensor is programmed on
+  channel 8, and the machine models no device there; six Ex MCU requests have no reply file
+  (0x0201, 0x0204, 0x020a, 0x0211, 0x0109, 0x0301).
+- **Not ported.** The sensor parameter blob and readout tables (the Z 7II reads 8288x5520,
+  the synthetic tables are the Z 6II's), the firmware calls in qemu-expeed's `programs/`
+  (file I/O, audio), the DOOM demo addresses, the status block address.
+- **Payload area.** The Z 6II payload address 0xd0000000 is DRAM in use on the Z 7II, and so
+  are the gaps of its scatter-load table; the power-on payload goes to VA 0x1001fc00, the end
+  of the boot block, which the firmware's MMU maps executable and which holds only the boot
+  stub in the emulated flash.
 
 ## 1. qemu-expeed: facts relevant to a Z 7II port
 
