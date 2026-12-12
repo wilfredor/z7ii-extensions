@@ -15,8 +15,8 @@ Dockerfile pins (`de8019ee…`); it is a 9.7 KB C# source file, not firmware.
 |---|---|
 | ps_core on an emulated Cortex-A (no firmware) | **Working.** `tools/z7ii_pixelshift/emu/run.sh`: the cortex-a9 and cortex-a7 module-flag builds of the core give output bit-identical to the desktop build on a small synthetic burst, under `-M virt -cpu cortex-a7` and `-M vexpress-a9 -cpu cortex-a9`. It reports instruction counts (`-icount shift=0`), not camera timing. See the "Emulated Cortex-A run" section of `tools/z7ii_pixelshift/README.md`. |
 | qemu-expeed unpacker for the Z 7II package | **Done** (section [Unpacker patch](#unpacker-patch)): on the owner's `Z7_2_0170.bin` it gives `eg1840_mas_01700` and `eg1840_sla_01700` with the `STOCK_SHA` and `STOCK_SLAVE_SHA` hashes. Commit `4f93dd2` on the qemu-expeed fork, branch `z7ii`; not sent upstream. |
-| A `z7ii` machine in qemu-expeed | **Takes a picture.** Boots to live view of the scene; a half-press and a shutter press write `DCIM/100NZ7_2/DSC_0001.JPG` (8256 x 5504, Model `NIKON Z 7_2`, 1/125 s, ISO 2000). No NEF yet: the image quality setting has not been found (section [Current state of the `z7ii` machine](#current-state-of-the-z7ii-machine)). Uncommitted changes on the qemu-expeed branch `z7ii`. |
-| Running `Z72APP.BIN` or the pixel_merge plugin in an emulator | **Not tried yet**: stills capture works (JPEG); no module path has been tried, and pixel shift needs NEF output. |
+| A `z7ii` machine in qemu-expeed | **Writes NEF files.** Boots to live view of the scene; a half-press and a shutter press write `DCIM/100NZ7_2/DSC_0001.JPG` (8256 x 5504, Model `NIKON Z 7_2`, 1/125 s, ISO 2000) by default, `DSC_0001.NEF` with `QUALITY=raw` (8288 x 5520, 14-bit lossless, opens in LibRaw), or both with `QUALITY=raw+jpeg` (section [Current state of the `z7ii` machine](#current-state-of-the-z7ii-machine)). Machine and capture on the qemu-expeed branch `z7ii` (`9b7ee86`); the image quality option is not committed yet. |
+| Running `Z72APP.BIN` or the pixel_merge plugin in an emulator | **Not tried yet**: stills capture works (JPEG and NEF); no module path has been tried. |
 
 qemu-expeed now builds and runs natively on macOS (Apple Silicon); no Linux VM was needed.
 No Nikon firmware, nor anything taken from it beyond addresses, is in this repository.
@@ -46,7 +46,7 @@ has the commands; `docs/z7ii_addresses.md` has every Z 7II address with how it w
   display and GUI up at 11 s with the shooting screen; the mode dial from the Ex MCU status
   shown on screen; the settings store restored and dumped (0x84000 bytes at 0xb2551000);
   live view of the scene at 22 s, in its colours; the second card slot ready at 10.22 s; a
-  JPEG on the card after a shutter press.
+  JPEG on the card after a shutter press; a NEF with the image quality set to RAW.
 - **The error dialog, solved.** "Error. Turn camera off and then on again." came from the
   sensor driver's version check of the sensor parameter blob (Z 7II code 0x10305dac, blob
   +0xbe014; the Z 6II reads +0xce014): with the Z 6II blob the Z 7II read version 0. The
@@ -79,9 +79,23 @@ has the commands; `docs/z7ii_addresses.md` has every Z 7II address with how it w
   Result: the still sequence starts at 25.015 s (Z 6II 25.013 s), live view comes back and the
   card gets a 15 MB JPEG of the whole scene. The Z 6II machine gives the same flash image, panel
   and JPEG as before.
-- **Open.** NEF output: the InfoData key of the image quality is not known (the default is
-  JPEG Normal), so LibRaw could not be checked on a Z 7II NEF yet. The sensor's gain mode
-  registers are sent as zero, and live view's readout records are empty.
+- **NEF, solved (2026-12-12).** The image quality is InfoData key 0x0501 (3 JPEG, the default;
+  1 NEF; 0 NEF + JPEG) and the JPEG compression key 0x0502 (0 Fine, 1 Normal, 2 Basic), the same
+  keys on both bodies. The firmware copies them at 10.06 s into the shooting state keys 0x161a
+  and 0x1619, which the release and the PTP image quality property read; the earlier tries
+  (0x0c02, 0x4805) were other keys. `run_emulator.sh` sets 0x0501 with `QUALITY=raw` or
+  `QUALITY=raw+jpeg`; unset, nothing changes. With `QUALITY=raw` the card gets a 54.9 MB
+  `DSC_0001.NEF`: `exiftool` shows Model `NIKON Z 7_2`, Quality RAW, lossless compression,
+  8288 x 5520 at 14 bits, NikonNEFInfo (0xc7d5) in the raw IFD as in a real Z 7II NEF; LibRaw
+  reads raw 8288 x 5520, black 1008, white 16383. The raw data is the sensor model's scene, the
+  sample NEF scaled by the exposure (x 1.258 for 1/125 s ISO 2000 against the sample's 1/8 s
+  ISO 100), every pixel, with no seam between the master's and the slave's columns. The Z 6II
+  machine gives the same flash image, panel and JPEG as before with `QUALITY` unset.
+- **Open.** On the Z 6II machine `QUALITY=raw+jpeg` writes a NEF and a JPEG, but `QUALITY=raw`
+  leaves live view black and writes nothing (cause not known; the Z 7II is not affected). The
+  JPEG codec model overruns the destination the Z 7II firmware gives a Normal JPEG (14.8 MB for
+  a 19.1 MB stream; Fine and NEF alone are not cut). The sensor's gain mode registers are sent
+  as zero, and live view's readout records are empty.
   The firmware calls in qemu-expeed's `programs/` (file I/O, codec, audio) and the status words
   (0xb25eaeac) are matched, but the headers still hold the Z 6II values; the DOOM demo
   addresses are not ported.
