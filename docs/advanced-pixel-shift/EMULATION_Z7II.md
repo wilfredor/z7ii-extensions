@@ -15,7 +15,7 @@ Dockerfile pins (`de8019ee…`); it is a 9.7 KB C# source file, not firmware.
 |---|---|
 | ps_core on an emulated Cortex-A (no firmware) | **Working.** `tools/z7ii_pixelshift/emu/run.sh`: the cortex-a9 and cortex-a7 module-flag builds of the core give output bit-identical to the desktop build on a small synthetic burst, under `-M virt -cpu cortex-a7` and `-M vexpress-a9 -cpu cortex-a9`. It reports instruction counts (`-icount shift=0`), not camera timing. See the "Emulated Cortex-A run" section of `tools/z7ii_pixelshift/README.md`. |
 | qemu-expeed unpacker for the Z 7II package | **Done** (section [Unpacker patch](#unpacker-patch)): on the owner's `Z7_2_0170.bin` it gives `eg1840_mas_01700` and `eg1840_sla_01700` with the `STOCK_SHA` and `STOCK_SLAVE_SHA` hashes. Commit `4f93dd2` on the qemu-expeed fork, branch `z7ii`; not sent upstream. |
-| A `z7ii` machine in qemu-expeed | **Boots to live view of the scene** with the shooting screen; auto exposure is off and a shutter press writes no file (section [Current state of the `z7ii` machine](#current-state-of-the-z7ii-machine)). Uncommitted changes on the qemu-expeed branch `z7ii`. |
+| A `z7ii` machine in qemu-expeed | **Boots to live view of the scene** with the shooting screen; auto exposure is off and a shutter press writes no file: the release is refused because the second card slot never reports ready (section [Current state of the `z7ii` machine](#current-state-of-the-z7ii-machine)). Uncommitted changes on the qemu-expeed branch `z7ii`. |
 | Running `Z72APP.BIN` or the pixel_merge plugin in an emulator | **Not possible yet**: the card mounts, but stills capture does not complete, and no module path has been tried. |
 
 qemu-expeed now builds and runs natively on macOS (Apple Silicon); no Linux VM was needed.
@@ -55,15 +55,30 @@ has the commands; `docs/z7ii_addresses.md` has every Z 7II address with how it w
   which the models took for a DRAM buffer: green frame), and the black levels (magenta cast).
   The leads looked at before (SIO channel 9, six unanswered Ex MCU requests) behave the same
   on the Z 6II.
-- **Where it stops.** Auto exposure: ISO 100 (140 in some runs) at 1/30 s, then 1/8000 s and ISO 25600 after a
-  half-press, and an empty shot counter, because the Z 7II sensor driver writes neither the
-  IMX410 exposure registers nor the parameter block fields the sensor model reads. Capture:
-  with a card, a half-press and a shutter press, the Z 6II machine writes
-  `DCIM/100NZ6_2/DSC_0001.JPG`; the Z 7II machine creates `DCIM` and `NIKON/Z_7_2` but no
-  image.
-- **Not ported.** The rest of the sensor blob: timing, gain codes, channel trims and readout
-  modes were located in the Z 7II code (the addresses page has the offsets), but the 8288x5520
-  readout layout and the mode command sets are not filled in; the sensor model is the IMX410's.
+- **Where it stops.** Capture: with a card, a half-press and a shutter press, the Z 6II
+  machine writes `DCIM/100NZ6_2/DSC_0001.JPG`; the Z 7II machine creates `DCIM` and
+  `NIKON/Z_7_2` but the full press starts no still sequence. Traced on both bodies
+  (2026-12-12): the release controller (0x1022c40e) is refused by its "allowed" flag
+  (0xb1869878 = 0; Z 6II 0xc1869788 = 1) because two blocking conditions, 0x2e and 0x61, stay
+  set; they are cleared from the remaining-shot count (120 on the Z 6II's 1 GiB card, 0 on the
+  Z 7II), which is posted only when both card slot objects report ready. The second slot's
+  probe (0x104940a4, request {4, slot} to the card task through 0x10482e72) is answered within
+  0.3 ms on the Z 6II and never on the Z 7II; the code on that path is identical, so the
+  difference is in what the Z 7II card task waits for, not found yet. The sensor blob is not
+  involved (dropping its tables on the Z 6II keeps the count).
+  Auto exposure: 1/8000 s and ISO 25600 after a half-press, the scene unscaled. The Z 7II
+  sensor uses the same SPI frame format and the same parameter block offsets as the Z 6II's
+  IMX410 driver but other registers: shutter (block +0xac) in 0x0007/8, gain codes (+0xb4,
+  +0xb6, +0xb8, +0xba) in 0x001d..0x0020 and 0x0893..0x0896, the mode bytes +0xbc..+0xc2 in
+  0x059c, 0x041f, 0x05e5, 0x0880/1, 0x0885 and 0x0056. It writes them all with 0 (shutter 2),
+  because the block is filled from the Z 7II blob's timing and gain tables, which are still
+  empty; the Z 7II mode command sets (blob +0xcadd0, lengths +0xcd9a0) are empty too, so no
+  command selects a still readout. The sensor model is unchanged (IMX410 only): declaring
+  those blob tables comes first. The firmware's own size tables give the Z 7II readout
+  geometry (8344 x 5672 and 8288 x 5520 where the Z 6II has 6104 x 4222 and 6064 x 4040).
+- **Not ported.** The rest of the sensor blob: timing, gain codes, channel trims, readout
+  modes and mode command sets were located in the Z 7II code (the addresses page has the
+  offsets), but are not filled in; the sensor model is the IMX410's.
   The firmware calls in qemu-expeed's `programs/` (file I/O, codec, audio) and the status words
   (0xb25eaeac) are matched, but the headers still hold the Z 6II values; the DOOM demo
   addresses are not ported.
