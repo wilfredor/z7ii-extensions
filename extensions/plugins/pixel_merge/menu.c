@@ -21,7 +21,7 @@ enum merge_label {
     MERGE_ALIGN, MERGE_RENDER, MERGE_SAVE, MERGE_CANCELLING,
     MERGE_SAVED, MERGE_NO_CA, MERGE_FAILED, MERGE_CANCELLED_LABEL,
     MERGE_PREVIOUS, MERGE_NEXT, MERGE_BLANK, MERGE_JPEG_LABEL,
-    MERGE_DNG_LABEL, MERGE_STAY,
+    MERGE_DNG_LABEL, MERGE_STAY, MERGE_DNG_FAST_LABEL, MERGE_DNG_ADAPTIVE_LABEL,
     MERGE_LABEL_COUNT
 };
 
@@ -53,6 +53,7 @@ static const unsigned short *label(z72_u32 language,z72_u32 index)
             u"Saved to memory card",u"Saved without lens CA",u"Merge failed",u"Cancelled",
             u"Previous page",u"Next page",u"",u"JPEG",
             u"DNG",u"Please stay on this screen",
+            u"DNG advanced: fast",u"DNG advanced: adaptive",
         },
         {
             u"机内合成",u"正在读取照片组",u"没有完整的照片组",u"输出格式",
@@ -61,6 +62,7 @@ static const unsigned short *label(z72_u32 language,z72_u32 index)
             u"已保存到存储卡",u"已保存，未校正镜头色差",u"合成失败",u"已取消",
             u"上一页",u"下一页",u"",u"JPEG",
             u"DNG",u"请不要退出此页",
+            u"DNG advanced: fast",u"DNG advanced: adaptive",
         },
         {
             u"機內合成",u"正在讀取相片組",u"沒有完整的相片組",u"輸出格式",
@@ -69,6 +71,7 @@ static const unsigned short *label(z72_u32 language,z72_u32 index)
             u"已儲存到記憶卡",u"已儲存，未校正鏡頭色差",u"合成失敗",u"已取消",
             u"上一頁",u"下一頁",u"",u"JPEG",
             u"DNG",u"請不要離開此畫面",
+            u"DNG advanced: fast",u"DNG advanced: adaptive",
         }
     };
     return labels[language][index];
@@ -447,6 +450,8 @@ MERGE_ACTION(merge_menu_tif,return merge_menu_start(MERGE_TIFF))
 MERGE_ACTION(merge_menu_nefx,return merge_menu_start(MERGE_NEFX))
 MERGE_ACTION(merge_menu_jpeg,return merge_menu_start(MERGE_JPEG))
 MERGE_ACTION(merge_menu_dng,return merge_menu_start(MERGE_DNG))
+MERGE_ACTION(merge_menu_dng_fast,return merge_menu_start(MERGE_DNG_FAST))
+MERGE_ACTION(merge_menu_dng_adaptive,return merge_menu_start(MERGE_DNG_ADAPTIVE))
 MERGE_ACTION(merge_menu_back,return merge_menu_return())
 #undef MERGE_ACTION
 
@@ -481,8 +486,12 @@ int merge_menu_prepare(void)
         {0x24f,(z72_u32)merge_menu_back,0,0x430},
         {0x2cf,(z72_u32)merge_menu_back,0,0x430}, {0x31a,0,0,0x430}
     };
-    static const unsigned formats[]={MERGE_TIF_LABEL,MERGE_NEFX_LABEL,MERGE_JPEG_LABEL,MERGE_DNG_LABEL};
-    static const z72_menu_callback actions[]={merge_menu_tif,merge_menu_nefx,merge_menu_jpeg,merge_menu_dng};
+    static const unsigned formats[]={MERGE_TIF_LABEL,MERGE_NEFX_LABEL,MERGE_JPEG_LABEL,MERGE_DNG_LABEL,
+                                     MERGE_DNG_FAST_LABEL,MERGE_DNG_ADAPTIVE_LABEL};
+    static const z72_menu_callback actions[]={merge_menu_tif,merge_menu_nefx,merge_menu_jpeg,merge_menu_dng,
+                                              merge_menu_dng_fast,merge_menu_dng_adaptive};
+    _Static_assert(sizeof(formats)/sizeof(*formats)==MERGE_MENU_FORMAT_ROWS &&
+                   sizeof(actions)/sizeof(*actions)==MERGE_MENU_FORMAT_ROWS,"One menu row per format");
     for (unsigned view=0;view<MERGE_MENU_PAGES;++view) {
         int format=view==MERGE_MENU_FORMAT;
         const z72_u32 *source=format ? choice : modal;
@@ -517,7 +526,8 @@ int merge_menu_prepare(void)
             }
         }
         if (format) {
-            header[1]=0x1187c530u;
+            /* Six-row choice layout, as the six-row "Start delay" page in pixel_shift/menu.c. */
+            header[1]=0x1187c550u;
             header[5]=(MERGE_MENU_FORMAT_ROWS<<16)|MERGE_MENU_FORMAT_ROWS;
             __aeabi_memcpy4(title,(const void *)choice[2],24*sizeof(z72_u32));
             title[0][0]=text(MERGE_FORMAT_TITLE);

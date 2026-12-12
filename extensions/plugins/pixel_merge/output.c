@@ -11,7 +11,9 @@ static _Alignas(64) unsigned char nx_scan[NX_SCAN_BYTES];
 #include "lens_correction.h"
 
 enum { MERGE_READ_CHUNK=0x10000, MERGE_KEEP_OPEN=4 };
-static const char *const merge_extensions[]={"TIF","NEFX","JPG","DNG"};
+static const char *const merge_extensions[]={"TIF","NEFX","JPG","DNG","DNG","DNG"};
+_Static_assert(sizeof(merge_extensions)/sizeof(*merge_extensions)==MERGE_FORMAT_END-MERGE_TIFF,
+               "One extension per output format");
 _Static_assert((unsigned)MERGE_INPUT_BYTES>=MERGE_READ_CHUNK,"Merge input fits a compressed read");
 
 struct merge_lossless {
@@ -46,6 +48,7 @@ struct merge_source {
 };
 struct merge_color {
     unsigned black[3], gain[3], wb[3], orientation;
+    unsigned black4[4];  /* RGGB MakerNote black levels, for ps_core (advanced.h) */
 };
 static struct merge_source merge_sources[PIXEL_MAX_SHOTS+1];
 
@@ -115,6 +118,7 @@ static int merge_read_note(z72_u32 *file,z72_u32 note,z72_u32 size,struct merge_
     color->black[0]=nx_u16(nx_scan);
     color->black[1]=(nx_u16(nx_scan+2)+nx_u16(nx_scan+4))/2;
     color->black[2]=nx_u16(nx_scan+6);
+    for (unsigned i=0;i<4;++i) color->black4[i]=nx_u16(nx_scan+2*i);
     if (!nx_read(file,note+10+wb_at,nx_scan,32)) return 0;
     unsigned gains[4];
     for (unsigned i=0;i<4;++i) {
@@ -186,6 +190,7 @@ static unsigned merge_prepare(const z72_u32 *ids,unsigned count,struct merge_col
                 color->black[c]=current.black[c];
                 color->wb[c]=current.wb[c];
             }
+            for (unsigned c=0;c<4;++c) color->black4[c]=current.black4[c];
             color->orientation=current.orientation;
         } else {
             if (current.orientation!=color->orientation || source->path[0]!=merge_sources[0].path[0])
@@ -540,6 +545,8 @@ static int merge_output_paths(char final[MERGE_OUTPUT_PATH_SIZE],char temp[MERGE
     return 0;
 }
 
+#include "advanced.h"
+
 unsigned merge_write_image(const z72_u32 *ids,unsigned count,int (*stop_requested)(void),
                                   unsigned *ca_status,unsigned format,void (*progress)(unsigned))
 {
@@ -562,6 +569,11 @@ unsigned merge_write_image(const z72_u32 *ids,unsigned count,int (*stop_requeste
     const char *extension=merge_extensions[format-MERGE_TIFF];
     for (unsigned i=0;extension[i];++i) final[MERGE_OUTPUT_NAME_OFFSET+9+i]=extension[i];
     if (!merge_output_paths(final,temp)) return MERGE_OUTPUT_ERROR;
+    if (format==MERGE_DNG_FAST || format==MERGE_DNG_ADAPTIVE) {
+        /* ps_core does not apply the lateral CA profile. */
+        *ca_status=MERGE_CA_NO_PROFILE;
+        return merge_write_advanced(count,format,&color,&metadata,temp,final,stop_requested,progress);
+    }
     const unsigned scale=count>=16 ? 2u : 1u,repeated=(count==8 || count==32);
     const unsigned pixels=MERGE_WIDTH*MERGE_ROWS*scale*scale;
     const unsigned band_bytes=pixels*6,raw_bytes=(MERGE_ROWS+MERGE_HALO)*MERGE_RAW_WIDTH*2;
@@ -626,6 +638,7 @@ unsigned merge_write_image(const z72_u32 *ids,unsigned count,int (*stop_requeste
             status=nefx_write_header(file,&merge_sources[0],dirs,&nefx,input,count,scale,
                                      *ca_status==MERGE_CA_APPLIED,stop_requested);
         } else if (format==MERGE_DNG) {
+            adv_lens_names(&metadata);
             merge_dng_header(input,scale,&color,&metadata);
             status=merge_write(file,input,MERGE_DNG_HEADER) ? 0 : MERGE_OUTPUT_ERROR;
         } else if (jpeg) {
