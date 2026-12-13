@@ -142,8 +142,11 @@ static int merge_read_note(z72_u32 *file,z72_u32 note,z72_u32 size,struct merge_
     return 1;
 }
 
+/* metadata/profile: first frame only (all fields, lens shot, CA profile). series: the other
+ * frames, only the fields that must match the first frame (metadata.h merge_read_series). */
 static int merge_read_layout(z72_u32 file[10],struct merge_source *source,struct merge_color *color,
-                             struct merge_metadata *metadata,struct merge_ca_profile *profile)
+                             struct merge_metadata *metadata,struct merge_ca_profile *profile,
+                             struct merge_metadata *series)
 {
     z72_u32 note,size,root;
     int packed=0;
@@ -177,6 +180,7 @@ static int merge_read_layout(z72_u32 file[10],struct merge_source *source,struct
     if (metadata) merge_read_lens_shot(file,nefinfo_offset,nefinfo_bytes);
     if (!merge_read_note(file,note,size,source,color)) return 0;
     if (metadata) merge_read_metadata(file,root,metadata);
+    if (series) merge_read_series(file,root,series);
     return 1;
 }
 
@@ -190,7 +194,8 @@ static unsigned merge_prepare(const z72_u32 *ids,unsigned count,struct merge_col
         z72_u32 file[10];
         if (!pixel_nef_path(ids[i],source->path) || !card_open(file,source->path)) return MERGE_FILE_ERROR;
         struct merge_color current;
-        int layout=merge_read_layout(file,source,&current,i ? 0 : metadata,i ? 0 : profile);
+        int layout=merge_read_layout(file,source,&current,i ? 0 : metadata,i ? 0 : profile,
+                                     i ? &merge_series_scratch : 0);
         if (!nx_close(file)) return MERGE_FILE_ERROR;
         if (!layout) return MERGE_LAYOUT_ERROR;
         if (!i) {
@@ -206,6 +211,9 @@ static unsigned merge_prepare(const z72_u32 *ids,unsigned count,struct merge_col
                 return MERGE_LAYOUT_ERROR;
             for (unsigned c=0;c<3;++c)
                 if (current.black[c]!=color->black[c]) return MERGE_LAYOUT_ERROR;
+            /* One series = one exposure through one lens: the merge would otherwise mix
+             * frames of different brightness, noise or geometry under frame 0's tags. */
+            if (!merge_same_series(metadata,&merge_series_scratch)) return MERGE_SERIES_ERROR;
         }
         progress(merge_ratio(5*(i+1),count));
     }
@@ -557,11 +565,17 @@ static int merge_output_paths(char final[MERGE_OUTPUT_PATH_SIZE],char temp[MERGE
 #include "advanced.h"
 
 unsigned merge_write_image(const z72_u32 *ids,unsigned count,int (*stop_requested)(void),
-                                  unsigned *ca_status,unsigned format,void (*progress)(unsigned))
+                                  unsigned *ca_status,unsigned *used,unsigned format,
+                                  void (*progress)(unsigned))
 {
+    *used=0;
     if (count<4 || count>PIXEL_MAX_SHOTS || (count&(count-1u)) ||
         format<MERGE_TIFF || format>=MERGE_FORMAT_END) return MERGE_LAYOUT_ERROR;
     if (stop_requested()) return MERGE_CANCELLED;
+    const int advanced=format==MERGE_DNG_FAST || format==MERGE_DNG_ADAPTIVE;
+    /* Before any card access: refuse at once when pool 0 cannot hold even the smallest
+     * advanced arena (advanced.h adv_preflight). */
+    if (advanced && adv_preflight(count,format)) return MERGE_MEMORY_ERROR;
 
     struct merge_color color;
     struct merge_metadata metadata;
@@ -578,11 +592,13 @@ unsigned merge_write_image(const z72_u32 *ids,unsigned count,int (*stop_requeste
     const char *extension=merge_extensions[format-MERGE_TIFF];
     for (unsigned i=0;extension[i];++i) final[MERGE_OUTPUT_NAME_OFFSET+9+i]=extension[i];
     if (!merge_output_paths(final,temp)) return MERGE_OUTPUT_ERROR;
-    if (format==MERGE_DNG_FAST || format==MERGE_DNG_ADAPTIVE) {
-        /* ps_core does not apply the lateral CA profile. */
-        *ca_status=MERGE_CA_NO_PROFILE;
-        return merge_write_advanced(count,format,&color,&metadata,temp,final,stop_requested,progress);
+    if (advanced) {
+        /* ps_core does not use the lateral CA profile: not reported as a missing correction. */
+        *ca_status=MERGE_CA_NOT_USED;
+        return merge_write_advanced(count,format,&color,&metadata,temp,final,stop_requested,progress,
+                                    used);
     }
+    *used=count;
     const unsigned scale=count>=16 ? 2u : 1u,repeated=(count==8 || count==32);
     const unsigned pixels=MERGE_WIDTH*MERGE_ROWS*scale*scale;
     const unsigned band_bytes=pixels*6,raw_bytes=(MERGE_ROWS+MERGE_HALO)*MERGE_RAW_WIDTH*2;

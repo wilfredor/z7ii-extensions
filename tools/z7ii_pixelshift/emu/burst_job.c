@@ -10,6 +10,12 @@
  * find) or 16 (1 px x half-pixel pattern), Gaussian-like noise sigma^2 = x/2 + 16 from a
  * fixed-seed xorshift generator.
  * Output: FNV-1a 64 of the RGB rows (u16 little endian), of the mask rows and of the fields.
+ * Scheduling: the longest interval between two hal.yield calls and between two
+ * hal.cancelled calls (from ps_job_prepare to the end of ps_merge), in ticks.
+ * Build-time options for emu/yield_gap.sh (the default build is the burst above):
+ * EMU_ACT_W / EMU_ACT_H (active area), EMU_TILE (scene repeats every 512 raw px, so its
+ * features stay inside a large frame), EMU_GRID_DEFAULT (ps_params_default grid step, not
+ * 128) and EMU_CASES (case list initialiser).
  * Lens: a NikonNEFInfo block with the Z72_0027.NEF coefficients goes through
  * ps_lens_shot_parse and ps_lens_opcode_list3_shot; the double bit patterns made with integer
  * arithmetic and the OpcodeList3 hash must match the host.
@@ -21,7 +27,14 @@
 #include "ps_internal.h"   /* ps_field_eval */
 #include "ps_lens.h"
 
-enum { RAW_W = 288, RAW_H = 208, ACT_L = 16, ACT_T = 8, ACT_W = 256, ACT_H = 192, BLACK = 1008 };
+#ifndef EMU_ACT_W
+#define EMU_ACT_W 256
+#endif
+#ifndef EMU_ACT_H
+#define EMU_ACT_H 192
+#endif
+enum { ACT_L = 16, ACT_T = 8, ACT_W = EMU_ACT_W, ACT_H = EMU_ACT_H, RAW_W = ACT_W + 32,
+       RAW_H = ACT_H + 16, BLACK = 1008 };
 
 typedef struct emu_ctx {
     const emu_plat *plat;
@@ -116,6 +129,10 @@ static int32_t vnoise(int32_t u, int32_t v)
 static int32_t scene(int32_t u, int32_t v, unsigned ch)
 {
     static const int32_t gain[3] = {5, 8, 4};
+#ifdef EMU_TILE
+    u &= 1023;
+    v &= 1023;
+#endif
     int32_t val = 1800 + 3 * u + 2 * v + (int32_t)ch * 300;
     val += vnoise(u, v) * gain[ch] / 4;
     int32_t du = u - 300, dv = v - 200;
@@ -189,7 +206,32 @@ static uint32_t ticks_us(void *ctx)
     return (uint32_t)(sec * 1000000u + ps_udiv64(rem * 1000000u, g_ticks_per_s));
 }
 
-static int no_cancel(void *ctx) { (void)ctx; return 0; }
+/* Scheduling probes: longest interval (ticks) between two yields and between two cancel
+ * checks; the job never cancels. */
+static uint64_t g_yield_last, g_yield_gap, g_poll_last, g_poll_gap;
+static uint32_t g_yields;
+
+static void gap_note(uint64_t *last, uint64_t *gap)
+{
+    if (!g_ticks) return;
+    uint64_t t = g_ticks();
+    if (t - *last > *gap) *gap = t - *last;
+    *last = t;
+}
+
+static int no_cancel(void *ctx)
+{
+    (void)ctx;
+    gap_note(&g_poll_last, &g_poll_gap);
+    return 0;
+}
+
+static void note_yield(void *ctx)
+{
+    (void)ctx;
+    gap_note(&g_yield_last, &g_yield_gap);
+    ++g_yields;
+}
 static void no_progress(void *ctx, unsigned pm) { (void)ctx; (void)pm; }
 
 static uint32_t g_out_width;
@@ -223,10 +265,14 @@ typedef struct emu_case {
 } emu_case;
 
 static const emu_case CASES[] = {
+#ifdef EMU_CASES
+    EMU_CASES
+#else
     {"fast_f4_s1", PS_ALG_FAST, 4, 1},
     {"adaptive_f4_s1", PS_ALG_ADAPTIVE, 4, 1},
     {"fast_f16_s2", PS_ALG_FAST, 16, 2},
     {"adaptive_f16_s2", PS_ALG_ADAPTIVE, 16, 2},
+#endif
 };
 
 static const char *STAGE_NAMES[PS_STAGE_COUNT] = {
@@ -259,7 +305,9 @@ static int run_case(emu_ctx *c, const emu_case *k, uint8_t *mem, size_t mem_size
     ps_zero(&job, sizeof job);
     ps_zero(&prof, sizeof prof);
     ps_params_default(&prm, k->alg, k->scale);
+#ifndef EMU_GRID_DEFAULT
     prm.grid_step = 128;                         /* same as the desktop small bursts */
+#endif
 
     for (unsigned n = 0; n < k->frames; ++n) {
         ps_frame_info *f = &info[n];
@@ -283,7 +331,7 @@ static int run_case(emu_ctx *c, const emu_case *k, uint8_t *mem, size_t mem_size
     job.source.ctx = c; job.source.read_rows = read_rows;
     job.sink.ctx = c; job.sink.emit_rows = emit_rows; job.sink.emit_mask = emit_mask;
     job.hal.ctx = c; job.hal.ticks_us = ticks_us; job.hal.cancelled = no_cancel;
-    job.hal.progress = no_progress; job.hal.yield = 0;
+    job.hal.progress = no_progress; job.hal.yield = note_yield;
     job.profile = &prof;
 
     size_t need = ps_job_memory(&prm, k->frames, info);
@@ -297,12 +345,17 @@ static int run_case(emu_ctx *c, const emu_case *k, uint8_t *mem, size_t mem_size
     c->order_ok = 1;
 
     uint64_t t0 = p->ticks ? p->ticks() : 0;
+    g_yield_last = g_poll_last = t0;
+    g_yield_gap = g_poll_gap = 0;
+    g_yields = 0;
     int rc = ps_job_prepare(&job);
     g_out_width = job.out_width;
     if (rc == PS_OK) rc = ps_align(&job);
     uint64_t t1 = p->ticks ? p->ticks() : 0;
     if (rc == PS_OK) rc = ps_merge(&job);
     uint64_t t2 = p->ticks ? p->ticks() : 0;
+    if (t2 - g_yield_last > g_yield_gap) g_yield_gap = t2 - g_yield_last;
+    if (t2 - g_poll_last > g_poll_gap) g_poll_gap = t2 - g_poll_last;
 
     uint64_t fh = 1469598103934665603ull;
     unsigned valid = 0;
@@ -348,6 +401,9 @@ static int run_case(emu_ctx *c, const emu_case *k, uint8_t *mem, size_t mem_size
         out(c, " freq="); put_u64(c, p->ticks_per_s);
         out(c, " align_ticks="); put_u64(c, t1 - t0);
         out(c, " merge_ticks="); put_u64(c, t2 - t1);
+        out(c, " yield_gap_ticks="); put_u64(c, g_yield_gap);
+        out(c, " yields="); put_u64(c, g_yields);
+        out(c, " cancel_gap_ticks="); put_u64(c, g_poll_gap);
         for (unsigned s = 0; s < PS_STAGE_COUNT; ++s) {
             out(c, " "); out(c, STAGE_NAMES[s]); out(c, "_us="); put_u64(c, prof.stage_us[s]);
         }

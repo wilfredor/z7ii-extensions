@@ -27,8 +27,13 @@ typedef struct ps_noise {
 /* Private per-job state carried from ps_align to ps_merge; ps_align allocates it from the
  * arena and stores it in job->state. Implementations may append fields. */
 typedef struct ps_state {
-    ps_noise noise;       /* merge: consensus fit (see psa_noise_estimate)            */
+    ps_noise noise;       /* merge: consensus fit, alpha capped at 4 x phys alpha    */
+    ps_noise noise_fit;   /* consensus fit before the cap (diagnostics)               */
     ps_noise align_noise; /* alignment weights: least squares through all bins        */
+    ps_noise phys;        /* Z 7II profile at the reference ISO, cap of align_noise and of noise.alpha
+                           * (zero when the model is given in params)                */
+    uint32_t align_capped;/* 1 if the node weights used the capped align_noise        */
+    uint32_t noise_capped;/* 1 if the cap lowered alpha of the merge model             */
     uint32_t snr_q8;      /* reference SNR estimate (mean / noise std), Q8 */
 } ps_state;
 

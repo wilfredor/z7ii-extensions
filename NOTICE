@@ -70,3 +70,19 @@ References used for the Viltrox data (no data copied from them)
 - Lab measurements used as cross-checks: OpticalLimits (Viltrox AF 14mm f/4 FE Air,
   Viltrox AF 35mm f/1.2 LAB on Nikon Z and Sony FE), LensTip (Viltrox AF 35 mm f/1.2 LAB,
   vignetting and distortion chapters).
+
+
+Z 7II noise profile (cited measurements, no licence)
+----------------------------------------------------
+
+File: extensions/plugins/pixel_merge/core/ps_align.c (psa_rn_iso, psa_rn_var_q8 and the
+unity-gain constant of psa_noise_iso).
+Source: PhotonsToPhotos, William J. Claff, charts "Read Noise in DNs versus ISO Setting"
+(https://www.photonstophotos.net/Charts/RN_ADU.htm) and "Input-referred Read Noise versus
+ISO Setting" (https://www.photonstophotos.net/Charts/RN_e.htm), entry "Nikon Z 7II_14",
+read 2026-12-13. The site states "(C)opyright 2012-2026 William J. Claff All Rights
+Reserved" and grants no licence for its data. The core holds 34 measured read-noise values
+(rounded, squared into DN^2) and the unity-gain ISO (228) as facts with this citation; no
+chart, page or data set is copied or distributed. If that use is not acceptable, replace
+the table with values from another source (for example dark frames and flat-frame pairs of
+a Z 7II). Details: docs/advanced-pixel-shift/DESIGN.md, "Noise profile".

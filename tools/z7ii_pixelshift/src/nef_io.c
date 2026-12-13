@@ -262,6 +262,10 @@ int nef_read_meta(const char *path, nef_meta *m, char *err, size_t err_len)
     }
     tf_text(&t, tf_find(ifd, 0x10e), m->image_description, sizeof(m->image_description));
     tf_text(&t, tf_find(ifd, 0x13b), m->artist, sizeof(m->artist));
+    {
+        const tiff_entry *a = tf_find(ifd, 0x13b);
+        if (a && a->type == 2 && a->count > 1) { m->artist_offset = a->data; m->artist_bytes = a->count; }
+    }
     tf_text(&t, tf_find(ifd, 0x8298), m->copyright, sizeof(m->copyright));
     uint32_t v;
     if (!tf_tag_uint(&t, ifd, 0x112, &v) && v >= 1 && v <= 8) m->info.orientation = (uint8_t)v;
@@ -347,6 +351,8 @@ int nef_read_meta(const char *path, nef_meta *m, char *err, size_t err_len)
             m->exposure_bias = (ps_srational){(int32_t)n, (int32_t)d};
         if (!tf_tag_uint(&t, sub, 0x8822, &v)) m->exposure_program = (uint16_t)v;
         if (!tf_tag_uint(&t, sub, 0x8827, &v)) m->info.iso = v;
+        if ((e = tf_find(sub, 0x8827)) && e->type == 3 && e->count == 1) m->iso_offset = e->data;
+        if ((e = tf_find(sub, 0x8832)) && e->type == 4 && e->count == 1) m->rei_offset = e->data;
         tf_string(&t, tf_find(sub, 0x9003), m->datetime, sizeof(m->datetime));
         tf_string(&t, tf_find(sub, 0x9291), m->subsec, sizeof(m->subsec));
         tf_string(&t, tf_find(sub, 0x9011), m->offset_time, sizeof(m->offset_time));
@@ -398,6 +404,7 @@ int nef_read_meta(const char *path, nef_meta *m, char *err, size_t err_len)
         !tf_read(&t, e->data, buf, 8)) {
         for (int c = 0; c < 4; ++c) m->info.black[c] = le16(buf + 2 * c);
         have_black = 1;
+        m->black_offset = e->data;
     }
     if ((e = tf_find(sub, 0x0c)) && e->type == 5 && e->count >= 4 && e->data + 32 <= note_end &&
         !tf_read(&t, e->data, buf, 32)) {
@@ -409,6 +416,7 @@ int nef_read_meta(const char *path, nef_meta *m, char *err, size_t err_len)
             if (!n || !d) { ok = 0; break; }
             g[i] = (double)n / (double)d;
         }
+        if (ok) m->wb_offset = e->data;
         if (ok) {
             double green = 0.5 * (g[2] + g[3]);
             const double rggb[4] = {g[0], g[2], g[3], g[1]};
@@ -872,9 +880,14 @@ static int copy_range(FILE *in, FILE *out, uint64_t from, uint64_t bytes, uint8_
     return 0;
 }
 
-int nef_write_synthetic(const char *template_path, const char *out_path, const uint16_t *raw,
-                        int position_valid, int32_t pos_dx_q4, int32_t pos_dy_q4,
-                        char *err, size_t err_len)
+static int write_at(FILE *f, uint64_t off, const void *p, size_t n)
+{
+    return fseeko(f, (off_t)off, SEEK_SET) || fwrite(p, 1, n, f) != n ? -1 : 0;
+}
+
+static int nef_write_frame(const char *template_path, const char *out_path, const uint16_t *raw,
+                           int position_valid, int32_t pos_dx_q4, int32_t pos_dy_q4,
+                           const nef_wrap_meta *wm, char *err, size_t err_len)
 {
     nef_meta m;
     if (nef_read_meta(template_path, &m, err, err_len)) return -1;
@@ -933,6 +946,33 @@ int nef_write_synthetic(const char *template_path, const char *out_path, const u
         }
         if (fseeko(out, (off_t)m.position_tag_offset, SEEK_SET) || fwrite(p, 1, 20, out) != 20) goto io;
     }
+    /* 5. wrapped-frame metadata, in place */
+    if (wm) {
+        if (!m.iso_offset || !m.black_offset || !m.wb_offset) {
+            nef_err(err, err_len, "%s: template lacks the ISO, black level or WB field", template_path);
+            goto fail;
+        }
+        uint8_t b[32];
+        uint32_t iso = wm->iso > 65535u ? 65535u : wm->iso;
+        b[0] = (uint8_t)iso; b[1] = (uint8_t)(iso >> 8);
+        if (write_at(out, m.iso_offset, b, 2)) goto io;
+        if (m.rei_offset) {
+            put32(b, wm->iso);
+            if (write_at(out, m.rei_offset, b, 4)) goto io;
+        }
+        for (int c = 0; c < 4; ++c) { b[2 * c] = (uint8_t)wm->black[c]; b[2 * c + 1] = (uint8_t)(wm->black[c] >> 8); }
+        if (write_at(out, m.black_offset, b, 8)) goto io;
+        const uint32_t lv[4] = {wm->wb_r_512, wm->wb_b_512, 512u, 512u};   /* R, B, G1, G2 */
+        for (int i = 0; i < 4; ++i) { put32(b + 8 * i, lv[i]); put32(b + 8 * i + 4, 512u); }
+        if (write_at(out, m.wb_offset, b, 32)) goto io;
+        if (m.artist_offset && m.artist_bytes) {
+            char a[256];
+            size_t n = m.artist_bytes < sizeof a ? m.artist_bytes : sizeof a;
+            memset(a, 0, n);
+            snprintf(a, n, "%s", wm->artist);
+            if (write_at(out, m.artist_offset, a, n)) goto io;
+        }
+    }
     if (fflush(out)) goto io;
     rc = 0;
     goto done;
@@ -946,6 +986,22 @@ done:
     if (rc && out) remove(out_path);
     free(buf);
     return rc;
+}
+
+int nef_write_synthetic(const char *template_path, const char *out_path, const uint16_t *raw,
+                        int position_valid, int32_t pos_dx_q4, int32_t pos_dy_q4,
+                        char *err, size_t err_len)
+{
+    return nef_write_frame(template_path, out_path, raw, position_valid, pos_dx_q4, pos_dy_q4, 0, err,
+                           err_len);
+}
+
+int nef_write_wrapped(const char *template_path, const char *out_path, const uint16_t *raw,
+                      int32_t pos_dx_q4, int32_t pos_dy_q4, const nef_wrap_meta *wm,
+                      char *err, size_t err_len)
+{
+    if (!wm) { nef_err(err, err_len, "no metadata"); return -1; }
+    return nef_write_frame(template_path, out_path, raw, 1, pos_dx_q4, pos_dy_q4, wm, err, err_len);
 }
 
 /* ------------------------------------------------------------ DNG metadata */

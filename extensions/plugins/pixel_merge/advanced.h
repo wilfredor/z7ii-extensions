@@ -188,14 +188,56 @@ static void adv_progress(void *ctx,unsigned permille)
 
 /* Pool 0 room, using the same query as movie_slow_shutter_frames.h and movie_raw/record.c:
  * WORD(0xb1f7cbac) is the pool id, 0x10104788(id,info) returns 0 on success with info[1]
- * nonzero when unusable, info[2] free bytes and info[3] the largest block. Returns 1 when
- * the query is unavailable, so nx_alloc decides. */
-static int adv_pool_fits(z72_u32 request)
+ * nonzero when unusable, info[2] free bytes and info[3] the largest block. `block` must fit
+ * the largest block and `total` (block plus other buffers) the free bytes, with
+ * ADV_POOL_RESERVE left over. Returns 1 when the query is unavailable, so nx_alloc decides. */
+static int adv_pool_fits(z72_u32 block,z72_u32 total)
 {
     const z72_u32 id=WORD(0xb1f7cbacu);
     z72_u32 info[4];
     if ((int)id<=0 || CALL(0x10104788u,int,z72_u32,z72_u32 *)(id,info)) return 1;
-    return !info[1] && info[3]>=request && info[2]>=request+ADV_POOL_RESERVE;
+    return !info[1] && info[3]>=block && info[2]>=total && info[2]-total>=ADV_POOL_RESERVE;
+}
+
+/* Frame geometry only: all that ps_job_memory reads (the reference frame's raw size and
+ * active area), so the arena size is known before any NEF is opened. */
+static void adv_geometry_info(unsigned count)
+{
+    for (unsigned i=0;i<count;++i) {
+        ps_frame_info *info=&adv_info[i];
+        CALL(0x10361035u,void,void *,z72_u32)(info,sizeof(*info));
+        info->raw_width=MERGE_RAW_WIDTH;
+        info->raw_height=MERGE_RAW_HEIGHT;
+        info->left=MERGE_LEFT;
+        info->top=MERGE_TOP;
+        info->width=MERGE_WIDTH;
+        info->height=MERGE_HEIGHT;
+        info->white=ADV_WHITE;
+    }
+}
+
+/* Memory pre-flight, run before any card access (merge_write_image): the smallest arena
+ * merge_write_advanced can try (every ladder band, without motion pairs) must fit the
+ * largest pool 0 block, and that arena plus the glue buffers for an all-lossless series
+ * (input buffer and decoder checkpoints; the DNG header, a few KiB, is left to the later
+ * checks) must fit the free bytes with ADV_POOL_RESERVE to spare. Returns nonzero when
+ * the merge cannot run; merge_write_advanced still checks every allocation. */
+static int adv_preflight(unsigned count,unsigned format)
+{
+    const unsigned scale=count>=16 ? 2u : 1u;
+    ps_params_default(&adv_params,format==MERGE_DNG_FAST ? PS_ALG_FAST : PS_ALG_ADAPTIVE,scale);
+    adv_params.motion_pairs=0;
+    adv_geometry_info(count);
+    size_t least=0;
+    for (unsigned i=0;i<sizeof(adv_band_ladder)/sizeof(*adv_band_ladder);++i) {
+        adv_params.band_rows=adv_band_ladder[i];
+        size_t need=ps_job_memory(&adv_params,count,adv_info);
+        if (need && (!least || need<least)) least=need;
+    }
+    if (!least || least>0x7fffffffu) return 1;
+    const z72_u32 glue=MERGE_INPUT_BYTES+count*ADV_CHECKPOINTS*(z72_u32)sizeof(struct merge_lossless);
+    const z72_u32 block=(z72_u32)least+63u;
+    return !adv_pool_fits(block,block+glue);
 }
 
 static const char *adv_value_text(const struct merge_metadata_value *value)
@@ -318,7 +360,7 @@ static void adv_frame_info(unsigned count,const struct merge_color *color,
         info->width=MERGE_WIDTH;
         info->height=MERGE_HEIGHT;
         /* merge_prepare checked that every frame has the first frame's R, mean G and B black
-         * levels; the first frame's four RGGB values are used for all frames. */
+         * levels, ISO and exposure time; the first frame's values are used for all frames. */
         for (unsigned c=0;c<4;++c) info->black[c]=(uint16_t)color->black4[c];
         info->white=ADV_WHITE;
         /* Multipliers relative to green, Q10 (merge_read_note checked wb <= 4 * green). */
@@ -363,6 +405,7 @@ static unsigned adv_status(int rc,const struct adv_context *adv)
     case PS_ERR_CANCELLED: return MERGE_CANCELLED;
     case PS_ERR_READ: return adv->status ? adv->status : MERGE_FILE_ERROR;
     case PS_ERR_WRITE: return MERGE_OUTPUT_ERROR;
+    case PS_ERR_ALIGN: return MERGE_ALIGN_ERROR;
     default: return MERGE_LAYOUT_ERROR;
     }
 }
@@ -370,7 +413,7 @@ static unsigned adv_status(int rc,const struct adv_context *adv)
 static unsigned merge_write_advanced(unsigned count,unsigned format,const struct merge_color *color,
                                      const struct merge_metadata *metadata,const char *temp,
                                      const char *final,int (*stop_requested)(void),
-                                     void (*progress)(unsigned))
+                                     void (*progress)(unsigned),unsigned *used)
 {
     const unsigned scale=count>=16 ? 2u : 1u;
     const enum ps_algorithm algorithm=format==MERGE_DNG_FAST ? PS_ALG_FAST : PS_ALG_ADAPTIVE;
@@ -418,7 +461,8 @@ static unsigned merge_write_advanced(unsigned count,unsigned format,const struct
         for (unsigned i=0;i<sizeof(adv_band_ladder)/sizeof(*adv_band_ladder) && !arena_base;++i) {
             adv_params.band_rows=adv_band_ladder[i];
             size_t need=ps_job_memory(&adv_params,count,adv_info);
-            if (!need || need>0x7fffffffu || !adv_pool_fits((z72_u32)need+63u)) continue;
+            if (!need || need>0x7fffffffu || !adv_pool_fits((z72_u32)need+63u,(z72_u32)need+63u))
+                continue;
             arena_base=nx_alloc((z72_u32)need,&arena_owner);
             arena_bytes=need;
         }
@@ -457,8 +501,13 @@ static unsigned merge_write_advanced(unsigned count,unsigned format,const struct
         }
     }
     /* Pass 1 before the output file exists: a failed alignment leaves nothing on the card.
-     * PS_ERR_ALIGN (no frame aligned) fails the merge instead of saving the reference only. */
-    if (!status) status=adv_status(ps_align(&adv_job),&adv);
+     * PS_ERR_ALIGN (no frame aligned) fails with MERGE_ALIGN_ERROR instead of saving the
+     * reference frame alone as a merge. With some frames aligned the merge is saved and
+     * *used < count makes the menu show a distinct warning. */
+    if (!status) {
+        status=adv_status(ps_align(&adv_job),&adv);
+        *used=adv_job.frames_aligned;
+    }
 
     if (!status) {
         adv.file=CALL(0x105beb2bu,int,const char *,z72_u32)(temp,0);

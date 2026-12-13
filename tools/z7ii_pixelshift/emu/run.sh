@@ -105,7 +105,10 @@ for f in "$W"/a*-on-*.txt; do
              v["align_ticks"] * 1e9 / v["freq"] / 1e6, v["merge_ticks"] * 1e9 / v["freq"] / 1e6
       n = split("read normalize estimate align kernel robust accumulate normalize_out write", s, " ")
       for (i = 1; i <= n; ++i) printf " %s %d", s[i], v[s[i] "_us"]
-      printf ")\n" }'
+      printf ")\n"
+      printf "  %-26s %-16s longest gap between yields %.1f M insn (%d yields), between cancel checks %.1f M insn\n",
+             "", "", v["yield_gap_ticks"] * 1e9 / v["freq"] / 1e6, v["yields"],
+             v["cancel_gap_ticks"] * 1e9 / v["freq"] / 1e6 }'
 done
 [ "$fail" = 0 ] && echo "emu: OK" || echo "emu: FAILED"
 exit "$fail"

@@ -45,6 +45,17 @@ enum {
     PSA_TILT_T2 = 59,            /* (0.03 raw px)^2 in Q16: precision floor for weights */
     PSA_E2_MAX = 655,            /* (0.10 raw px)^2 in Q16: max predicted node error */
     PSA_IRLS_ITERS = 8,
+    PSA_PHYS_K = 4,              /* cap of the alignment noise: 4 x the profile (psa_node_conf) */
+    PSA_MERGE_K = 4,             /* cap of the merge noise slope: 4 x the profile (psa_noise_cap) */
+    /* Cooperative scheduling (psa_poll): work as an estimate of cortex-a7 instructions
+     * (emulator profile, rounded up); hal.yield and hal.cancelled run once per PSA_POLL_WORK
+     * of it, besides once per node row. */
+    PSA_POLL_WORK = 1 << 24,
+    PSA_W_CONVERT = 64,          /* per quad converted into the ring                       */
+    PSA_W_BIN = 16,              /* per noise block and brightness bin, psa_noise_estimate */
+    PSA_W_COARSE = 1 << 20,      /* per node, psa_coarse (handheld)                        */
+    PSA_W_MATCH = 1 << 19,       /* per node, psa_match_node                               */
+    PSA_W_MATCH_HH = 1 << 21,    /* per node, psa_match_node with the handheld search      */
 };
 
 /* ------------------------------------------------------------------ helpers */
@@ -341,6 +352,7 @@ void ps_field_bounds(const ps_field *f, int32_t *min_dx, int32_t *max_dx,
 typedef struct psa_ctx {
     ps_job *job;
     psa_geom g;
+    uint32_t work;               /* work since the last yield, see psa_poll */
     unsigned frame;
     int32_t bsum;                /* black[G1] + black[G2] */
     int32_t white;
@@ -490,6 +502,8 @@ static void psa_convert_row(psa_ctx *c, int32_t q)
     }
 }
 
+static int psa_poll(psa_ctx *c, uint32_t work);
+
 /* Make sure quad rows up to `upto` (clamped) are in the ring. */
 static int psa_advance(psa_ctx *c, int32_t upto)
 {
@@ -507,8 +521,10 @@ static int psa_advance(psa_ctx *c, int32_t upto)
         }
         uint32_t t0 = ps_prof_begin(job);
         int32_t last = ps_min32(upto, c->raw_q0 + c->raw_qn - 1);
+        uint32_t rows = (uint32_t)(last - c->next_q + 1);
         for (; c->next_q <= last; ++c->next_q) psa_convert_row(c, c->next_q);
         ps_prof_end(job, PS_STAGE_NORMALIZE, t0);
+        if (psa_poll(c, rows * (uint32_t)g->qw * PSA_W_CONVERT)) return PS_ERR_CANCELLED;
     }
     return PS_OK;
 }
@@ -516,9 +532,18 @@ static int psa_advance(psa_ctx *c, int32_t upto)
 static int psa_check_cancel(psa_ctx *c)
 {
     ps_job *job = c->job;
+    c->work = 0;
     if (job->hal.yield) job->hal.yield(job->hal.ctx);
     if (job->hal.cancelled && job->hal.cancelled(job->hal.ctx)) return 1;
     return 0;
+}
+
+/* Adds `work` (PSA_W_* units); once PSA_POLL_WORK has built up, yields and checks for
+ * cancellation (nonzero = cancelled). */
+static int psa_poll(psa_ctx *c, uint32_t work)
+{
+    c->work += work;
+    return c->work >= (uint32_t)PSA_POLL_WORK ? psa_check_cancel(c) : 0;
 }
 
 static void psa_progress(psa_ctx *c, uint32_t unit, uint32_t units)
@@ -603,15 +628,43 @@ static void psa_ref_node(psa_ctx *c, int32_t k, int32_t px0, int32_t py0)
 
 /* --------------------------------------------------------- noise model */
 
+/* Physical noise profile of the Z 7II, 14-bit raw DN (black 1008, white 16383), from the
+ * published sensor measurements of PhotonsToPhotos (W. J. Claff, "Read Noise in DNs versus
+ * ISO Setting" and "Input-referred Read Noise versus ISO Setting", entry "Nikon Z 7II_14";
+ * DESIGN.md "Noise profile" gives the source and its terms):
+ *   alpha = 1 / gain = max(ISO, 64) / 228 DN per DN (unity gain at ISO 228, i.e. 6.19 EV
+ *           above ISO 3.125; below ISO 64 the analog gain stays at ISO 64),
+ *   beta  = (read noise in DN)^2 per 1/3-stop ISO setting (the dual-gain step at ISO 400 is in
+ *           the data: 4.69 DN at ISO 320, 2.41 DN at ISO 400).
+ * It is not a calibration of a given body. It is used as the fallback model and as the upper
+ * cap of the alignment model (psa_node_conf). */
+static const uint32_t psa_rn_iso[] = {
+    32u, 40u, 50u, 64u, 80u, 100u, 125u, 160u, 200u, 250u, 320u, 400u, 500u, 640u, 800u,
+    1000u, 1250u, 1600u, 2000u, 2500u, 3200u, 4000u, 5000u, 6400u, 8000u, 10000u, 12800u,
+    16000u, 20000u, 25600u, 32000u, 40000u, 51200u, 102400u
+};
+/* read noise variance, DN^2 Q8 (read noise in DN: 1.15 1.16 1.16 1.15 1.41 1.77 2.04 2.93
+ * 3.36 3.97 4.69 2.41 3.34 3.63 4.56 5.50 6.77 8.22 10.63 12.82 15.67 19.43 24.76 25.99
+ * 32.00 41.07 51.27 65.80 81.57 102.54 126.24 158.68 202.25 401.71) */
+static const uint32_t psa_rn_var_q8[] = {
+    338u, 343u, 343u, 338u, 512u, 798u, 1067u, 2195u, 2896u, 4040u, 5634u, 1489u, 2856u, 3373u,
+    5330u, 7750u, 11747u, 17318u, 28924u, 42055u, 62866u, 96618u, 156956u, 172951u, 262144u,
+    431799u, 672885u, 1108364u, 1703417u, 2691539u, 4079611u, 6446122u, 10471756u, 41310351u
+};
+
 static void psa_noise_iso(uint32_t iso, uint32_t *alpha_q16, uint32_t *beta_q8)
 {
+    enum { NRN = (int)(sizeof psa_rn_iso / sizeof psa_rn_iso[0]) };
     if (!iso) iso = 100;
-    if (iso > 409600u) iso = 409600u;
-    *alpha_q16 = iso * 328u;                                    /* 0.5 DN/DN at ISO 100 */
-    uint64_t b = ps_udiv64((uint64_t)iso * iso * 2304u, 10000u); /* 9 DN^2 at ISO 100   */
-    if (b < 1024u) b = 1024u;
-    if (b > 0x3fffffffu) b = 0x3fffffffu;
-    *beta_q8 = (uint32_t)b;
+    if (iso > 102400u) iso = 102400u;
+    /* 65536 / 228.25 = 287.1 = 18372 / 64 */
+    *alpha_q16 = (uint32_t)(((uint64_t)(iso < 64u ? 64u : iso) * 18372u) >> 6);
+    /* between two settings take the larger variance (the profile is an upper bound) */
+    int32_t i = 0;
+    while (i < NRN - 1 && psa_rn_iso[i] < iso) ++i;
+    uint32_t b = psa_rn_var_q8[i];
+    if (i > 0 && psa_rn_iso[i] != iso && psa_rn_var_q8[i - 1] > b) b = psa_rn_var_q8[i - 1];
+    *beta_q8 = b;
 }
 
 /* Least-squares line var = alpha x + beta through the bins selected by `inl`, with the
@@ -702,8 +755,8 @@ static void psa_noise_dark_beta(psa_ctx *c, uint32_t nb, uint32_t nvalid, ps_noi
     nz->beta_q8 = (uint32_t)b;
 }
 
-static void psa_noise_estimate(psa_ctx *c, const ps_frame_info *info, ps_state *st,
-                               uint32_t *mean_dn)
+static int psa_noise_estimate(psa_ctx *c, const ps_frame_info *info, ps_state *st,
+                              uint32_t *mean_dn)
 {
     const psa_geom *g = &c->g;
     uint32_t nb = (uint32_t)(g->bw * g->bh);
@@ -721,6 +774,7 @@ static void psa_noise_estimate(psa_ctx *c, const ps_frame_info *info, ps_state *
     int64_t bx_[PSA_NBINS], bv_[PSA_NBINS];
     int32_t nbin = 0;
     for (int32_t b = 0; b < PSA_NBINS; ++b) {
+        if (psa_poll(c, nb * PSA_W_BIN)) return PS_ERR_CANCELLED;
         uint32_t cnt = 0;
         uint64_t xs = 0;
         for (uint32_t k = 0; k < nb; ++k) {
@@ -770,6 +824,8 @@ static void psa_noise_estimate(psa_ctx *c, const ps_frame_info *info, ps_state *
      * RMS (RESULTS.md, gap G2) */
     psa_noise_fit(bx_, bv_, nbin, nbin >= 64 ? ~(uint64_t)0 : (((uint64_t)1 << nbin) - 1u), info->iso,
                   &st->align_noise);
+    psa_noise_iso(info->iso, &st->phys.alpha_q16, &st->phys.beta_q8);
+    return PS_OK;
 }
 
 static uint32_t psa_noise_var_q8(const ps_noise *nz, int32_t x_dn)
@@ -779,22 +835,74 @@ static uint32_t psa_noise_var_q8(const ps_noise *nz, int32_t x_dn)
     return v > 0x3fffffffu ? 0x3fffffffu : (uint32_t)v;
 }
 
-/* Texture confidence of every node, once the noise model is known. */
-static void psa_node_conf(psa_ctx *c, const ps_state *st)
+/* Cap of the slope of the merge's consensus model at PSA_MERGE_K times the physical profile:
+ * alpha <= K alpha_p. The consensus fit is within 1.4 times the truth on the synthetic scenes
+ * and 0.95 times the profile on the CC0 Z 7II NEFs, but on textured real scenes its low-quantile
+ * bins are texture too (K-3 III frames at ISO 800: alpha 14.5-18.3 against 1.7-2.6 from
+ * same-site frame pairs), which loosens the robustness and motion tests. beta is not capped:
+ * capping it at 4 x the profile lowered the static PSNR on the synthetic image scenes by up to
+ * 0.19 dB (RESULTS.md, "Merge noise cap"). Off (phys zero) when the model is given in params.
+ * Returns 1 if alpha was lowered. */
+static int psa_noise_cap(ps_noise *nz, const ps_noise *phys)
+{
+    if (!phys->alpha_q16) return 0;
+    uint64_t am = (uint64_t)phys->alpha_q16 * PSA_MERGE_K;
+    if (nz->alpha_q16 <= am) return 0;
+    nz->alpha_q16 = (uint32_t)am;
+    return 1;
+}
+
+/* Expected residual variance of a node patch (S^2, Q8) at mean signal xm: the alignment line,
+ * capped at PSA_PHYS_K times the physical profile when `cap` is set. */
+static uint32_t psa_node_sig2(const ps_state *st, int32_t xm, int cap)
+{
+    uint32_t v = psa_noise_var_q8(&st->align_noise, xm);
+    if (cap) {
+        uint64_t m = (uint64_t)psa_noise_var_q8(&st->phys, xm) * PSA_PHYS_K;
+        if (v > m) v = (uint32_t)m;
+    }
+    return 4u * v;
+}
+
+/* Predicted node displacement error (raw px^2, Q16) from sig2 and the node's smallest
+ * Hessian eigenvalue; -1 if the node has no usable texture. */
+static int32_t psa_node_e2(const psa_node *nd, uint32_t s2)
+{
+    if (!nd->conf_tex || nd->lam <= 0) return -1;
+    return psa_div_shift((int64_t)s2, nd->lam, 12 - nd->lam_sh);
+}
+
+/* Texture confidence of every node, once the noise model is known.
+ * The line through all bins (align_noise) follows texture and is kept because the alignment
+ * weights were tuned with it (DESIGN.md). On textured real scenes it can also run 10 to 400
+ * times above the physical noise (K-3 III frames at ISO 800, RESULTS.md "Real-data alignment
+ * regression"), and then the texture test rejects nearly every node. So when fewer than a
+ * quarter of the nodes pass with it, it is capped at PSA_PHYS_K times the Z 7II profile at the
+ * reference ISO (st->phys) for every node. Returns 1 if the cap was used. */
+static int psa_node_conf(psa_ctx *c, const ps_state *st)
 {
     const psa_geom *g = &c->g;
     int32_t np2 = 2 * g->P * g->P;
+    int cap = 0;
+    if (st->phys.alpha_q16 || st->phys.beta_q8) {
+        int32_t pass = 0;
+        for (int32_t k = 0; k < g->n; ++k) {
+            const psa_node *nd = &c->nodes[k];
+            int32_t e2 = psa_node_e2(nd, psa_node_sig2(st, ps_sdiv32(nd->sum_s, np2), 0));
+            if (e2 >= 0 && e2 <= PSA_E2_MAX) ++pass;
+        }
+        cap = pass < (g->n >> 2);
+    }
     for (int32_t k = 0; k < g->n; ++k) {
         psa_node *nd = &c->nodes[k];
-        int32_t xm = ps_sdiv32(nd->sum_s, np2);
-        uint32_t s2 = 4u * psa_noise_var_q8(&st->align_noise, xm);
+        uint32_t s2 = psa_node_sig2(st, ps_sdiv32(nd->sum_s, np2), cap);
         nd->sig2_q8 = s2;
-        if (!nd->conf_tex || nd->lam <= 0) { nd->conf_tex = 0; continue; }
-        int32_t e2 = psa_div_shift((int64_t)s2, nd->lam, 12 - nd->lam_sh);
+        int32_t e2 = psa_node_e2(nd, s2);
         if (e2 < 0 || e2 > PSA_E2_MAX) { nd->conf_tex = 0; continue; }
         uint32_t cf = ps_udiv32(4096u * PSA_TILT_T2, (uint32_t)(PSA_TILT_T2 + e2));
         nd->conf_tex = (uint16_t)(cf ? cf : 1u);
     }
+    return cap;
 }
 
 /* ------------------------------------------------------------- matching */
@@ -1398,6 +1506,7 @@ static int psa_frame_pass(psa_ctx *c, unsigned frame, int32_t pq_x, int32_t pq_y
                 int32_t k = j * g->nx + i, ox, oy;
                 c->cval[k] = 0;
                 if (!c->nodes[k].conf_tex) continue;
+                if (psa_poll(c, PSA_W_COARSE)) return PS_ERR_CANCELLED;
                 psa_coarse(c, psa_patch_x0(g, i), py0, itx, ity, &ox, &oy);
                 c->cdx[k] = (int8_t)ox;
                 c->cdy[k] = (int8_t)oy;
@@ -1445,6 +1554,8 @@ static int psa_frame_pass(psa_ctx *c, unsigned frame, int32_t pq_x, int32_t pq_y
             } else if (!lo_ok) {
                 continue;
             }
+            if (psa_poll(c, g->handheld ? (uint32_t)PSA_W_MATCH_HH : (uint32_t)PSA_W_MATCH))
+                return PS_ERR_CANCELLED;
             psa_match_node(c, k, psa_patch_x0(g, i), py0, cx, cy);
         }
         psa_progress(c, unit * (uint32_t)g->ny + (uint32_t)(j + 1), units * (uint32_t)g->ny);
@@ -1461,6 +1572,7 @@ int ps_align(ps_job *job)
     const unsigned ref = p->reference_frame;
     if (ref >= frames) return PS_ERR_ARGS;
     const ps_frame_info *info = &job->info[ref];
+    job->frames_aligned = 0;
 
     psa_ctx cx;
     psa_ctx *c = &cx;
@@ -1532,20 +1644,24 @@ int ps_align(ps_job *job)
 
     uint32_t t0 = ps_prof_begin(job);
     uint32_t mean_dn = 0;
-    psa_noise_estimate(c, info, st, &mean_dn);
+    rc = psa_noise_estimate(c, info, st, &mean_dn);
+    if (rc) { ps_arena_release(ar, mark); return rc; }
     /* a given field replaces its estimate (zero = estimate), with the same floors */
     if (p->noise_alpha_q16)
         st->noise.alpha_q16 = st->align_noise.alpha_q16 =
             (uint32_t)ps_clamp64(p->noise_alpha_q16, 655, 255 * 65536);
     if (p->noise_beta_q8)
         st->noise.beta_q8 = st->align_noise.beta_q8 = (uint32_t)ps_clamp64(p->noise_beta_q8, 64, 0x3fffffff);
+    if (p->noise_alpha_q16 || p->noise_beta_q8) st->phys.alpha_q16 = st->phys.beta_q8 = 0u;
+    st->noise_fit = st->noise;
+    st->noise_capped = (uint32_t)psa_noise_cap(&st->noise, &st->phys);
     {
         uint32_t var = psa_noise_var_q8(&st->noise, (int32_t)mean_dn);       /* Q8 */
         uint32_t sd_q4 = ps_isqrt32(var);                           /* Q4 */
         uint64_t snr = sd_q4 ? ps_udiv64((uint64_t)mean_dn << 12, sd_q4) : 0u;
         st->snr_q8 = snr > 0xffffffffu ? 0xffffffffu : (uint32_t)snr;
     }
-    psa_node_conf(c, st);
+    st->align_capped = (uint32_t)psa_node_conf(c, st);
     ps_prof_end(job, PS_STAGE_ALIGN, t0);
 
     /* reference: zero field */
@@ -1572,5 +1688,6 @@ int ps_align(ps_job *job)
     if (job->profile && ar->peak > job->profile->arena_peak) job->profile->arena_peak = ar->peak;
     ps_arena_release(ar, mark);
     if (job->hal.progress) job->hal.progress(job->hal.ctx, 400u);
+    job->frames_aligned = valid_frames + 1u;
     return valid_frames ? PS_OK : PS_ERR_ALIGN;
 }

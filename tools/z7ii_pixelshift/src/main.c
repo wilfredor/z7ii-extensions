@@ -49,6 +49,7 @@
 #include "synth.h"
 #include "lenscal.h"
 #include "ps_lens.h"
+#include "wrap.h"
 
 /* Default CC0 Z 7II template NEF (raw.pixls.us Z72_0031.NEF, packed 14-bit): $Z7PS_TEMPLATE,
  * else ~/z7ii-refs/samples-rpu/Z72_0031.NEF. */
@@ -399,6 +400,8 @@ typedef struct run_cfg {
     int verbose;
     unsigned grid_step;  /* core field node spacing override (raw px), 0 = default */
     int local_motion;    /* --local-motion: ps_params.local_motion = 1 (default off) */
+    int fail_unaligned;  /* 1 = PS_ERR_ALIGN (no frame aligned) fails the run, as on the camera;
+                          * 0 = merge the reference alone with a warning (eval, bench) */
 } run_cfg;
 
 typedef struct run_result {
@@ -407,13 +410,23 @@ typedef struct run_result {
     ps_profile prof;
     size_t arena_bytes;        /* reserved arena (core) */
     uint32_t out_w, out_h;
-    unsigned valid_frames;
+    unsigned valid_frames;     /* frames merged (core: ps_job.frames_aligned)              */
     int32_t meas_dx[PS_MAX_FRAMES], meas_dy[PS_MAX_FRAMES];
     uint8_t meas_ok[PS_MAX_FRAMES];
     /* alignment error against the synthetic truth (px); -1 = n/a */
     double align_rms_px, align_max_px, grid_rms_px, grid_max_px;
     double noise_alpha, noise_beta;   /* core noise model, -1 = n/a */
+    double align_alpha, align_beta;   /* noise model of the alignment weights, -1 = n/a */
+    int align_capped;                 /* alignment model capped at the profile, -1 = n/a */
+    double fit_alpha, fit_beta;       /* merge model before the profile cap, -1 = n/a */
+    int noise_capped;                 /* merge model capped at the profile, -1 = n/a */
     uint32_t nodes_total, nodes_accepted;
+    /* per frame, core modes only: alignment outcome before the merge */
+    uint8_t field_valid[PS_MAX_FRAMES];
+    uint32_t frame_nodes_total[PS_MAX_FRAMES], frame_nodes_accepted[PS_MAX_FRAMES];
+    int32_t fit_tx_q8[PS_MAX_FRAMES], fit_ty_q8[PS_MAX_FRAMES];   /* global fit translation */
+    uint32_t fit_rms_q8[PS_MAX_FRAMES];
+    int have_frame_stats;
 } run_result;
 
 static unsigned default_scale(int alg, unsigned frames)
@@ -501,21 +514,34 @@ static int run_core(burst *b, const run_cfg *cfg, ps_sink sink, ps_hal hal, run_
     int rc = ps_job_prepare(&job);
     if (rc == PS_OK) {
         rc = ps_align(&job);
-        if (rc == PS_ERR_ALIGN) {
+        if (rc == PS_ERR_ALIGN && !cfg->fail_unaligned) {
             die_msg("warning: no frame could be aligned, output is the reference frame only");
             rc = PS_OK;
         }
     }
-    if (rc == PS_OK) {
+    if (rc == PS_OK || rc == PS_ERR_ALIGN) {
         ps_state *st = ps_job_state(&job);
         if (st) {
             r->noise_alpha = st->noise.alpha_q16 / 65536.0;
             r->noise_beta = st->noise.beta_q8 / 256.0;
+            r->align_alpha = st->align_noise.alpha_q16 / 65536.0;
+            r->align_beta = st->align_noise.beta_q8 / 256.0;
+            r->align_capped = (int)st->align_capped;
+            r->fit_alpha = st->noise_fit.alpha_q16 / 65536.0;
+            r->fit_beta = st->noise_fit.beta_q8 / 256.0;
+            r->noise_capped = (int)st->noise_capped;
         }
         for (unsigned f = 0; f < b->frames; ++f) {
             r->nodes_total += job.align_stats[f].nodes_total;
             r->nodes_accepted += job.align_stats[f].nodes_accepted;
+            r->frame_nodes_total[f] = job.align_stats[f].nodes_total;
+            r->frame_nodes_accepted[f] = job.align_stats[f].nodes_accepted;
+            r->fit_rms_q8[f] = job.align_stats[f].residual_rms_q8;
+            r->field_valid[f] = job.field[f].valid;
+            r->fit_tx_q8[f] = job.field[f].affine_q16[4];
+            r->fit_ty_q8[f] = job.field[f].affine_q16[5];
         }
+        r->have_frame_stats = 1;
         if (getenv("Z7PS_DUMP_FIELD"))
             for (unsigned f = 1; f < b->frames; ++f) {
                 const ps_field *fd = &job.field[f];
@@ -532,19 +558,19 @@ static int run_core(burst *b, const run_cfg *cfg, ps_sink sink, ps_hal hal, run_
                     fprintf(stderr, "\n");
                 }
             }
-        rc = ps_merge(&job);
+        if (rc == PS_OK) rc = ps_merge(&job);
     }
-    if (rc == PS_OK || rc == PS_ERR_WRITE) {
+    if (rc == PS_OK || rc == PS_ERR_WRITE || rc == PS_ERR_ALIGN) {
         const ps_frame_info *in = &b->info[0];
         int32_t cx = (int32_t)(in->left + in->width / 2), cy = (int32_t)(in->top + in->height / 2);
-        r->valid_frames = 0;
+        unsigned counted = 0;
         double g2 = 0, gmax = 0;
         unsigned gn = 0;
         for (unsigned f = 0; f < b->frames; ++f) {
             const ps_field *fd = &job.field[f];
             r->meas_ok[f] = fd->valid && fd->dx_q8;
             if (!r->meas_ok[f]) continue;
-            ++r->valid_frames;
+            ++counted;
             ps_field_eval(fd, cx, cy, &r->meas_dx[f], &r->meas_dy[f]);
             if (!b->truth_valid || f == cfg->ref) continue;
             /* grid: the synthetic truth is a uniform translation (no rotation in eval) */
@@ -566,6 +592,9 @@ static int run_core(burst *b, const run_cfg *cfg, ps_sink sink, ps_hal hal, run_
             r->grid_rms_px = sqrt(g2 / gn);
             r->grid_max_px = gmax;
         }
+        r->valid_frames = job.frames_aligned;
+        if (counted != job.frames_aligned)
+            die_msg("internal: %u valid fields but frames_aligned %u", counted, job.frames_aligned);
     }
     free(mem);
     return rc;
@@ -576,6 +605,10 @@ static int run_algorithm(burst *b, const run_cfg *cfg, ps_sink sink, run_result 
     memset(r, 0, sizeof *r);
     r->grid_rms_px = r->grid_max_px = -1;
     r->noise_alpha = r->noise_beta = -1;
+    r->align_alpha = r->align_beta = -1;
+    r->align_capped = -1;
+    r->fit_alpha = r->fit_beta = -1;
+    r->noise_capped = -1;
     r->out_w = b->info[0].width * cfg->scale;
     r->out_h = b->info[0].height * cfg->scale;
     hal_ctx hc;
@@ -647,6 +680,7 @@ typedef struct bench_rec {
     double storage_wait_s;
     const char *input_mode;
     double noise_alpha, noise_beta;   /* core noise model of the reference, -1 = n/a */
+    unsigned frames_aligned;          /* frames merged, reference included (all for legacy) */
 } bench_rec;
 
 static void bench_na(bench_rec *br, int stage, const char *why)
@@ -711,12 +745,13 @@ static void bench_fill(bench_rec *br, const char *label, const run_cfg *cfg, con
     br->input_mode = input_mode;
     br->noise_alpha = r->noise_alpha;
     br->noise_beta = r->noise_beta;
+    br->frames_aligned = r->valid_frames;
 }
 
 static void bench_print(const bench_rec *br)
 {
-    printf("\nbenchmark %s: %s, %u frames, scale %u, output %ux%u (%s)\n", br->label, br->alg,
-           br->frames, br->scale, br->out_w, br->out_h, br->input_mode);
+    printf("\nbenchmark %s: %s, %u frames (%u aligned), scale %u, output %ux%u (%s)\n", br->label, br->alg,
+           br->frames, br->frames_aligned, br->scale, br->out_w, br->out_h, br->input_mode);
     for (int i = 0; i < BS_COUNT; ++i) {
         if (br->stage_na[i])
             printf("  %2d %-24s     n/a  (%s)\n", i + 1, bs_names[i], br->na_why[i] ? br->na_why[i] : "");
@@ -743,9 +778,9 @@ static int bench_write_json(const char *path, const bench_rec *r, unsigned n)
     fprintf(f, "{\n  \"tool\": \"z7ii-pixelshift\",\n  \"runs\": [\n");
     for (unsigned i = 0; i < n; ++i) {
         const bench_rec *b = &r[i];
-        fprintf(f, "    {\"label\": \"%s\", \"algorithm\": \"%s\", \"frames\": %u, \"scale\": %u, "
-                   "\"out_width\": %u, \"out_height\": %u, \"input_mode\": \"%s\",\n     \"stages_s\": {",
-                b->label, b->alg, b->frames, b->scale, b->out_w, b->out_h, b->input_mode);
+        fprintf(f, "    {\"label\": \"%s\", \"algorithm\": \"%s\", \"frames\": %u, \"frames_aligned\": %u, "
+                   "\"scale\": %u, \"out_width\": %u, \"out_height\": %u, \"input_mode\": \"%s\",\n     \"stages_s\": {",
+                b->label, b->alg, b->frames, b->frames_aligned, b->scale, b->out_w, b->out_h, b->input_mode);
         for (int s = 0; s < BS_COUNT; ++s) {
             fprintf(f, "%s\"%s\": ", s ? ", " : "", bs_names[s]);
             if (b->stage_na[s]) fprintf(f, "null");
@@ -777,7 +812,7 @@ static int bench_write_csv(const char *path, const bench_rec *r, unsigned n)
     for (int s = 0; s < BS_COUNT; ++s) fprintf(f, ",%s_s", bs_names[s]);
     fprintf(f, ",total_s,mp_per_s,process_peak_rss_bytes,peak_rss_rise_bytes,arena_reserved_bytes,"
                "arena_peak_bytes,allocations,"
-               "bytes_read,bytes_written,storage_wait_s\n");
+               "bytes_read,bytes_written,storage_wait_s,frames_aligned\n");
     for (unsigned i = 0; i < n; ++i) {
         const bench_rec *b = &r[i];
         fprintf(f, "%s,%s,%u,%u,%u,%u,\"%s\"", b->label, b->alg, b->frames, b->scale, b->out_w, b->out_h,
@@ -786,11 +821,11 @@ static int bench_write_csv(const char *path, const bench_rec *r, unsigned n)
             if (b->stage_na[s]) fprintf(f, ",");
             else fprintf(f, ",%.6f", b->stage_s[s]);
         }
-        fprintf(f, ",%.6f,%.4f,%llu,%llu,%zu,%zu,%llu,%llu,%llu,%.6f\n", b->total_s, b->mps,
+        fprintf(f, ",%.6f,%.4f,%llu,%llu,%zu,%zu,%llu,%llu,%llu,%.6f,%u\n", b->total_s, b->mps,
                 (unsigned long long)b->peak_rss, (unsigned long long)b->peak_rss_rise, b->arena_reserved,
                 b->arena_peak,
                 (unsigned long long)b->allocations, (unsigned long long)b->bytes_read,
-                (unsigned long long)b->bytes_written, b->storage_wait_s);
+                (unsigned long long)b->bytes_written, b->storage_wait_s, b->frames_aligned);
     }
     return fclose(f);
 }
@@ -1028,7 +1063,8 @@ static void usage(FILE *f)
 "         [--scale 1|2] (default 2 for >= 16 frames, else 1; legacy uses its own rule)\n"
 "         [--motion-compensation auto|on|off] [--local-motion] [--reference N]\n"
 "         [--benchmark] [--bench-json F] [--bench-csv F] [--mask F.pgm] [--tiff F.tif]\n"
-"         [--preview F.ppm] [--null-output] [--quiet]\n"
+"         [--preview F.ppm] [--null-output] [--align-report F.tsv] [--quiet]\n"
+"         core modes exit 3 and write no output if no frame aligns to the reference\n"
 "  synth  --output DIR --frames N [--scene chart|image] [--image NEF] [--template NEF]\n"
 "         [--pattern pixelshift|handheld] [--iso N] [--motion] [--jitter PX] [--seed S]\n"
 "         full-size burst written as NEFs (about 85 MB each) + truth.json\n"
@@ -1038,6 +1074,11 @@ static void usage(FILE *f)
 "         [--motion-compensation auto|on|off] [--local-motion]\n"
 "         [--require ALG:DB[:RMS[:MTF]] ...] (exit 3 if ALG's PSNR (static part with --motion)\n"
 "         < DB, it used fewer than all frames, alignment RMS > RMS px or MTF50 < MTF c/px)\n"
+"  wrap   --output DIR [--template NEF] [--name P] [--flip auto|none|h|v|hv] [--order auto|LIST]\n"
+"         [--pad mirror|black] [--search PX] [--iso N] [--level-scale S]\n"
+"         RAW[@SHOT] ...  (needs LibRaw; desktop tests only)\n"
+"         other cameras' pixel-shift raws (e.g. Sony ARW, Pentax multi-shot PEF) as Z 7II NEFs\n"
+"         with their real ISO, black and WB; frames reordered/flipped to the Z 7II pattern\n"
 "  bench  [--input DIR | --files ...] [--frames N] [--algorithms list] [--small | --full]\n"
 "         [--nef-dir DIR] [--stream] [--output-dir DIR] [--json F] [--csv F] [--motion]\n"
 "         [--local-motion]\n"
@@ -1066,11 +1107,41 @@ static void usage(FILE *f)
 
 /* ------------------------------------------------------------------- merge */
 
+/* Per-frame alignment outcome as TSV (merge --align-report). For core modes: field valid,
+ * accepted/total nodes, fit RMS and the global fit translation for every frame, plus the
+ * displacement at the image centre for the frames that were used. */
+static int write_align_report(const char *path, const burst *b, const run_cfg *cfg, const run_result *r)
+{
+    FILE *f = fopen(path, "w");
+    if (!f) return -1;
+    fprintf(f, "algorithm\tframe\tused\tfield_valid\tnodes_accepted\tnodes_total\tfit_rms_px\tfit_dx_px\tfit_dy_px"
+               "\tcentre_dx_px\tcentre_dy_px\tnominal_dx_px\tnominal_dy_px\tiso\tnoise_alpha\tnoise_beta"
+               "\talign_alpha\talign_beta\talign_capped\tfit_alpha\tfit_beta\tnoise_capped\n");
+    for (unsigned k = 0; k < b->frames; ++k) {
+        fprintf(f, "%s\t%u\t%u\t", alg_names[cfg->alg], k, r->meas_ok[k] ? 1u : 0u);
+        if (r->have_frame_stats)
+            fprintf(f, "%u\t%u\t%u\t%.3f\t%.3f\t%.3f\t", r->field_valid[k], r->frame_nodes_accepted[k],
+                    r->frame_nodes_total[k], r->fit_rms_q8[k] / 256.0, r->fit_tx_q8[k] / 256.0, r->fit_ty_q8[k] / 256.0);
+        else
+            fprintf(f, "NA\tNA\tNA\tNA\tNA\tNA\t");
+        if (r->meas_ok[k]) fprintf(f, "%.3f\t%.3f\t", r->meas_dx[k] / 256.0, r->meas_dy[k] / 256.0);
+        else fprintf(f, "NA\tNA\t");
+        fprintf(f, "%.2f\t%.2f\t%u\t", b->nominal_dx_q8[k] / 256.0, b->nominal_dy_q8[k] / 256.0, b->info[k].iso);
+        if (r->noise_alpha >= 0) fprintf(f, "%.4f\t%.2f\t", r->noise_alpha, r->noise_beta);
+        else fprintf(f, "NA\tNA\t");
+        if (r->align_alpha >= 0) fprintf(f, "%.4f\t%.2f\t%d\t", r->align_alpha, r->align_beta, r->align_capped);
+        else fprintf(f, "NA\tNA\tNA\t");
+        if (r->fit_alpha >= 0) fprintf(f, "%.4f\t%.2f\t%d\n", r->fit_alpha, r->fit_beta, r->noise_capped);
+        else fprintf(f, "NA\tNA\tNA\n");
+    }
+    return fclose(f) ? -1 : 0;
+}
+
 static int cmd_merge(int argc, char **argv)
 {
     args a = {argc, argv, 1};
     const char *input = 0, *output = 0, *bench_json = 0, *bench_csv = 0, *mask = 0, *tiff = 0,
-               *preview = 0;
+               *preview = 0, *align_report = 0;
     char *files[PS_MAX_FRAMES + 1];
     unsigned nfiles = 0, scale = 0, ref = 0;
     int alg = ALG_ADAPTIVE, motion = PS_MOTION_AUTO, motion_given = 0, benchmark = 0,
@@ -1104,6 +1175,7 @@ static int cmd_merge(int argc, char **argv)
         else if (!strcmp(o, "--tiff")) tiff = next_value(&a, o);
         else if (!strcmp(o, "--preview")) preview = next_value(&a, o);
         else if (!strcmp(o, "--null-output")) null_output = 1;
+        else if (!strcmp(o, "--align-report")) align_report = next_value(&a, o);
         else if (!strcmp(o, "--grid-step")) {
             grid_step = next_uint(&a, o);
             if (grid_step < 32 || grid_step > 4096) { die_msg("--grid-step 32..4096"); return 2; }
@@ -1132,7 +1204,7 @@ static int cmd_merge(int argc, char **argv)
     if (alg == ALG_FAST && motion_given && motion != PS_MOTION_OFF)
         fprintf(stderr, "note: fast has no robustness; --motion-compensation is passed to the core\n");
 
-    run_cfg cfg = {alg, effective_scale(alg, b.frames, scale), motion, ref, !g_quiet, grid_step, local_motion};
+    run_cfg cfg = {alg, effective_scale(alg, b.frames, scale), motion, ref, !g_quiet, grid_step, local_motion, 1};
     if (!motion_given) {
         ps_params dp;
         if (alg <= ALG_HANDHELD) {
@@ -1162,22 +1234,47 @@ static int cmd_merge(int argc, char **argv)
     merge_report rep;
     signal(SIGINT, on_sigint);
     int rc = merge_to_outputs(&b, &cfg, &mo, &rep);
-    if (rc != PS_OK) {
+    /* No frame aligned: fail (exit 3, no output) instead of writing the reference frame
+     * alone as a merge, as the camera does (MERGE_ALIGN_ERROR). The per-frame lines and the
+     * --align-report are still written. */
+    const int unaligned = rc == PS_ERR_ALIGN;
+    if (rc != PS_OK && !unaligned) {
         die_msg("merge failed: %s", status_name(rc));
         burst_free(&b);
         return rc == PS_ERR_CANCELLED ? 130 : 1;
     }
+    if (unaligned)
+        die_msg("merge failed: no frame aligned to the reference (1/%u frames), nothing written", b.frames);
+    else if (rep.run.valid_frames < b.frames)
+        die_msg("warning: only %u/%u frames aligned; the output merges those frames only",
+                rep.run.valid_frames, b.frames);
     if (!g_quiet) {
-        fprintf(stderr, "merge: done in %.2f s, %u/%u frames used", rep.total_s, rep.run.valid_frames, b.frames);
-        if (output && !null_output) fprintf(stderr, ", wrote %s (%.1f MB)", output, rep.bytes_written / 1e6);
+        if (unaligned) fprintf(stderr, "merge: alignment failed after %.2f s", rep.total_s);
+        else fprintf(stderr, "merge: done in %.2f s", rep.total_s);
+        fprintf(stderr, ", %u/%u frames aligned", rep.run.valid_frames, b.frames);
+        if (output && !null_output && !unaligned)
+            fprintf(stderr, ", wrote %s (%.1f MB)", output, rep.bytes_written / 1e6);
         fprintf(stderr, "\n");
         for (unsigned f = 0; f < b.frames; ++f)
             if (rep.run.meas_ok[f])
                 fprintf(stderr, "  frame %2u: displacement (%+.3f, %+.3f) px, nominal (%+.2f, %+.2f)\n", f,
                         rep.run.meas_dx[f] / 256.0, rep.run.meas_dy[f] / 256.0, b.nominal_dx_q8[f] / 256.0,
                         b.nominal_dy_q8[f] / 256.0);
+            else if (rep.run.have_frame_stats && f)
+                fprintf(stderr, "  frame %2u: not aligned (excluded); nodes %u/%u accepted, global fit (%+.3f, %+.3f) px\n",
+                        f, rep.run.frame_nodes_accepted[f], rep.run.frame_nodes_total[f], rep.run.fit_tx_q8[f] / 256.0,
+                        rep.run.fit_ty_q8[f] / 256.0);
             else
                 fprintf(stderr, "  frame %2u: not aligned (excluded)\n", f);
+    }
+    if (align_report && write_align_report(align_report, &b, &cfg, &rep.run)) {
+        die_msg("cannot write %s", align_report);
+        burst_free(&b);
+        return 1;
+    }
+    if (unaligned) {
+        burst_free(&b);
+        return 3;
     }
     if (benchmark) {
         bench_rec br;
@@ -1191,6 +1288,198 @@ static int cmd_merge(int argc, char **argv)
     }
     burst_free(&b);
     return 0;
+}
+
+/* -------------------------------------------------------------------- wrap */
+
+static const char *const flip_names[4] = {"none", "h", "v", "hv"};
+
+/* Other cameras' pixel-shift raws (LibRaw) as Z 7II NEFs for desktop regression tests. */
+static int cmd_wrap(int argc, char **argv)
+{
+    args a = {argc, argv, 1};
+    const char *outdir = 0, *tmpl = DEFAULT_TEMPLATE, *name = "wrap";
+    const char *inputs[PS_MAX_FRAMES];
+    unsigned ninputs = 0, search = 3, iso_override = 0;
+    double level_scale = 1.0;
+    int flip = -1, pad = WRAP_PAD_MIRROR, order_given = 0;
+    unsigned order[PS_MAX_FRAMES];
+    for (; a.i < argc; ++a.i) {
+        const char *o = argv[a.i];
+        if (!strcmp(o, "--output")) outdir = next_value(&a, o);
+        else if (!strcmp(o, "--template")) tmpl = next_value(&a, o);
+        else if (!strcmp(o, "--name")) name = next_value(&a, o);
+        else if (!strcmp(o, "--iso")) {
+            iso_override = next_uint(&a, o);
+            if (!iso_override || iso_override > 409600) { die_msg("--iso 1..409600"); return 2; }
+        } else if (!strcmp(o, "--level-scale")) {
+            level_scale = next_double(&a, o);
+            if (!(level_scale >= 0.05 && level_scale <= 1.0)) { die_msg("--level-scale 0.05..1"); return 2; }
+        } else if (!strcmp(o, "--search")) {
+            search = next_uint(&a, o);
+            if (search < 1 || search > 16) { die_msg("--search 1..16"); return 2; }
+        } else if (!strcmp(o, "--pad")) {
+            const char *v = next_value(&a, o);
+            if (!strcmp(v, "mirror")) pad = WRAP_PAD_MIRROR;
+            else if (!strcmp(v, "black")) pad = WRAP_PAD_BLACK;
+            else { die_msg("--pad mirror|black"); return 2; }
+        } else if (!strcmp(o, "--flip")) {
+            const char *v = next_value(&a, o);
+            flip = -2;
+            for (int k = 0; k < 4; ++k) if (!strcmp(v, flip_names[k])) flip = k;
+            if (!strcmp(v, "auto")) flip = -1;
+            if (flip == -2) { die_msg("--flip auto|none|h|v|hv"); return 2; }
+        } else if (!strcmp(o, "--order")) {
+            const char *v = next_value(&a, o);
+            if (strcmp(v, "auto")) {
+                unsigned n = 0;
+                for (const char *c = v; *c && n < PS_MAX_FRAMES;) {
+                    char *end;
+                    unsigned long x = strtoul(c, &end, 10);
+                    if (end == c || x >= PS_MAX_FRAMES) { die_msg("--order: bad list '%s'", v); return 2; }
+                    order[n++] = (unsigned)x;
+                    c = *end == ',' ? end + 1 : end;
+                    if (*end && *end != ',') { die_msg("--order: bad list '%s'", v); return 2; }
+                }
+                order_given = (int)n;
+            }
+        } else if (!strcmp(o, "--quiet")) g_quiet = 1;
+        else if (o[0] == '-' && o[1] == '-') { die_msg("wrap: unknown option %s", o); usage(stderr); return 2; }
+        else {
+            if (ninputs == PS_MAX_FRAMES) { die_msg("too many inputs"); return 2; }
+            inputs[ninputs++] = o;
+        }
+    }
+    if (!wrap_available()) { die_msg("wrap needs a build with LibRaw (pkg-config libraw)"); return 2; }
+    if (!outdir || !ninputs) { die_msg("wrap: --output DIR and raw files are required"); usage(stderr); return 2; }
+
+    /* Expand inputs: FILE@N = shot N; a multi-shot file without @ = all of its shots. */
+    char err[512];
+    char *paths[PS_MAX_FRAMES];
+    unsigned shots[PS_MAX_FRAMES], n = 0;
+    for (unsigned i = 0; i < ninputs; ++i) {
+        char *p = strdup(inputs[i]);
+        if (!p) { die_msg("out of memory"); return 1; }
+        char *at = strrchr(p, '@');
+        long shot = -1;
+        if (at && at[1]) {
+            char *end;
+            long v = strtol(at + 1, &end, 10);
+            if (!*end && v >= 0) { shot = v; *at = 0; }
+        }
+        unsigned count = shot >= 0 ? 1u : wrap_shot_count(p, err, sizeof err);
+        if (!count) { die_msg("%s", err); free(p); return 1; }
+        for (unsigned k = 0; k < count; ++k) {
+            if (n == PS_MAX_FRAMES) { die_msg("more than %d frames", PS_MAX_FRAMES); free(p); return 2; }
+            paths[n] = k ? strdup(p) : p;
+            shots[n++] = shot >= 0 ? (unsigned)shot : k;
+        }
+    }
+    if (n < 2) { die_msg("wrap: a burst needs 2 frames or more"); return 2; }
+    if (order_given && (unsigned)order_given != n) { die_msg("--order needs %u entries", n); return 2; }
+    for (unsigned i = 0; order_given && i < n; ++i)
+        for (unsigned j = 0; j < i; ++j)
+            if (order[i] >= n || order[i] == order[j]) { die_msg("--order is not a permutation of 0..%u", n - 1); return 2; }
+    if ((flip < 0 || !order_given) && n != 4) {
+        die_msg("wrap: the automatic flip/order needs 4 frames; give --flip and --order");
+        return 2;
+    }
+    nef_meta tm;
+    if (nef_read_meta(tmpl, &tm, err, sizeof err)) { die_msg("template: %s", err); return 1; }
+    if (tm.compression != NEF_PACKED14) { die_msg("template must be a packed 14-bit NEF"); return 1; }
+    if (!tm.iso_offset || !tm.black_offset || !tm.wb_offset) {
+        die_msg("template lacks the ISO, black level or WB field");
+        return 1;
+    }
+
+    static wrap_src src[PS_MAX_FRAMES];
+    int rc = 1;
+    uint16_t *canvas = 0;
+    FILE *tsv = 0;
+    double dx[PS_MAX_FRAMES] = {0}, dy[PS_MAX_FRAMES] = {0}, score[PS_MAX_FRAMES] = {0};
+    for (unsigned i = 0; i < n; ++i) {
+        if (wrap_load(paths[i], shots[i], &src[i], err, sizeof err)) { die_msg("%s", err); goto out; }
+        if (i && (src[i].width != src[0].width || src[i].height != src[0].height)) {
+            die_msg("%s: frame size differs from the first frame", paths[i]);
+            goto out;
+        }
+        if (!g_quiet)
+            fprintf(stderr, "wrap: %s shot %u/%u: %s %s, %ux%u, ISO %u, black %u %u %u %u, white %u\n", paths[i],
+                    shots[i], src[i].shots, src[i].make, src[i].model, src[i].width, src[i].height, src[i].iso,
+                    src[i].black[0], src[i].black[1], src[i].black[2], src[i].black[3], src[i].white);
+    }
+    /* Shifts of every frame against frame 0, source orientation. */
+    for (unsigned i = 1; i < n; ++i)
+        if (wrap_measure(&src[0], &src[i], (int)search, &dx[i], &dy[i], &score[i])) {
+            die_msg("shift measurement failed");
+            goto out;
+        }
+    unsigned auto_order[4];
+    int auto_flip = 0;
+    double fit = n == 4 ? wrap_pick_order(dx, dy, 4, &auto_flip, auto_order) : -1;
+    if (flip < 0) flip = auto_flip;
+    if (!order_given)
+        for (unsigned k = 0; k < n; ++k) order[k] = n == 4 ? auto_order[k] : k;
+    if (!g_quiet) {
+        for (unsigned i = 0; i < n; ++i)
+            fprintf(stderr, "wrap: source frame %u: shift (%+.3f, %+.3f) px vs frame 0, SSD ratio %.3f\n", i, dx[i],
+                    dy[i], score[i]);
+        if (n == 4)
+            fprintf(stderr, "wrap: best match to the Z 7II pattern: flip %s, order %u,%u,%u,%u, rms %.3f px\n",
+                    flip_names[auto_flip], auto_order[0], auto_order[1], auto_order[2], auto_order[3], fit);
+        fprintf(stderr, "wrap: writing with flip %s, order", flip_names[flip]);
+        for (unsigned k = 0; k < n; ++k) fprintf(stderr, "%c%u", k ? ',' : ' ', order[k]);
+        fprintf(stderr, ", pad %s\n", pad == WRAP_PAD_BLACK ? "black" : "mirror");
+    }
+
+    if (ensure_dir(outdir)) { die_msg("cannot create %s", outdir); goto out; }
+    canvas = xmalloc((size_t)NEF_Z7II_RAW_WIDTH * NEF_Z7II_RAW_HEIGHT * sizeof(uint16_t));
+    char tpath[1200];
+    snprintf(tpath, sizeof tpath, "%s/wrap.tsv", outdir);
+    tsv = fopen(tpath, "w");
+    if (!canvas || !tsv) { die_msg("cannot write %s", tpath); goto out; }
+    fprintf(tsv, "frame\tfile\tsource\tshot\tmake\tmodel\tiso\tblack_r\tblack_g1\tblack_g2\tblack_b\tsource_white"
+                 "\tgain\twb_r\twb_b\tflip\tpad\tshift_dx_px\tshift_dy_px\tssd_ratio\tpattern_rms_px\n");
+    for (unsigned k = 0; k < n; ++k) {
+        const wrap_src *s = &src[order[k]];
+        uint16_t black[4];
+        uint32_t gain_q16;
+        wrap_canvas(s, flip, pad, level_scale, canvas, black, &gain_q16);
+        nef_wrap_meta wm;
+        memset(&wm, 0, sizeof wm);
+        wm.iso = iso_override ? iso_override : s->iso;
+        memcpy(wm.black, black, sizeof black);
+        wm.wb_r_512 = (uint32_t)(s->wb[0] * 512.0 + 0.5);
+        wm.wb_b_512 = (uint32_t)(s->wb[3] * 512.0 + 0.5);
+        const char *base = strrchr(paths[order[k]], '/');
+        base = base ? base + 1 : paths[order[k]];
+        snprintf(wm.artist, sizeof wm.artist, "wrap %s s%u g%.4f", base, shots[order[k]], gain_q16 / 65536.0);
+        /* Recorded position = the Z 7II nominal of this slot (1/16 px, camera convention). */
+        int32_t ndx, ndy;
+        nominal_shift(k, n, &ndx, &ndy);
+        char out[1200], fname[256];
+        snprintf(fname, sizeof fname, "%s_%02u.NEF", name, k);
+        snprintf(out, sizeof out, "%s/%s", outdir, fname);
+        if (nef_write_wrapped(tmpl, out, canvas, ndx / 16, ndy / 16, &wm, err, sizeof err)) {
+            die_msg("%s", err);
+            goto out;
+        }
+        /* Shift of this output frame against output frame 0, in output orientation. */
+        double ex = dx[order[k]] - dx[order[0]], ey = dy[order[k]] - dy[order[0]];
+        if (flip & WRAP_FLIP_H) ex = -ex;
+        if (flip & WRAP_FLIP_V) ey = -ey;
+        fprintf(tsv, "%u\t%s\t%s\t%u\t%s\t%s\t%u\t%u\t%u\t%u\t%u\t%u\t%.5f\t%.4f\t%.4f\t%s\t%s\t%.3f\t%.3f\t%.3f\t%.3f\n", k,
+                fname, base, shots[order[k]], s->make, s->model, wm.iso, black[0], black[1], black[2], black[3],
+                s->white, gain_q16 / 65536.0, s->wb[0], s->wb[3], flip_names[flip],
+                pad == WRAP_PAD_BLACK ? "black" : "mirror", ex, ey, order[k] == order[0] ? 0.0 : score[order[k]], fit);
+        if (!g_quiet) fprintf(stderr, "wrap: wrote %s (shift %+.3f, %+.3f px)\n", out, ex, ey);
+    }
+    rc = 0;
+out:
+    if (tsv && fclose(tsv)) rc = 1;
+    free(canvas);
+    for (unsigned i = 0; i < n; ++i) { wrap_free(&src[i]); free(paths[i]); }
+    return rc;
 }
 
 /* ------------------------------------------------------------------- synth */
@@ -1524,7 +1813,7 @@ static int cmd_eval(int argc, char **argv)
                      effective_scale(alg, b.frames, scale), scale);
             continue;
         }
-        run_cfg cfg = {alg, scale, PS_MOTION_AUTO, 0, 0, 0, 0};
+        run_cfg cfg = {alg, scale, PS_MOTION_AUTO, 0, 0, 0, 0, 0};
         if (alg <= ALG_HANDHELD) {
             ps_params dp;
             ps_params_default(&dp, (enum ps_algorithm)alg, scale);
@@ -1806,7 +2095,7 @@ static int cmd_bench(int argc, char **argv)
             continue;
         }
         unsigned scale = effective_scale(alg, b->frames, so.scale);
-        run_cfg cfg = {alg, scale, PS_MOTION_AUTO, 0, 0, 0, 0};
+        run_cfg cfg = {alg, scale, PS_MOTION_AUTO, 0, 0, 0, 0, 0};
         if (alg <= ALG_HANDHELD) {
             ps_params dp;
             ps_params_default(&dp, (enum ps_algorithm)alg, scale);
@@ -2189,7 +2478,11 @@ static const char LICENSE_TEXT[] =
 "converted to a DNG WarpRectilinear2 opcode. The vignetting data of the Viltrox AF 35mm\n"
 "f/1.2 LAB Z and AF 14mm f/4.0 (tools/z7ii_pixelshift/data/lensfun) are contributed under\n"
 "the same licence. The table is distributed under CC BY-SA 3.0; see NOTICE in the source\n"
-"tree.\n";
+"tree.\n"
+"\n"
+"The noise profile in the core (ps_align.c) holds read-noise measurements of the Nikon\n"
+"Z 7II published by PhotonsToPhotos (William J. Claff, https://www.photonstophotos.net),\n"
+"cited as measured facts; see NOTICE.\n";
 
 static void print_licenses(FILE *f, int detail)
 {
@@ -2220,6 +2513,7 @@ int main(int argc, char **argv)
     if (!strcmp(cmd, "lenscal")) return cmd_lenscal(argc - 1, argv + 1);
     if (!strcmp(cmd, "merge")) return cmd_merge(argc - 1, argv + 1);
     if (!strcmp(cmd, "synth")) return cmd_synth(argc - 1, argv + 1);
+    if (!strcmp(cmd, "wrap")) return cmd_wrap(argc - 1, argv + 1);
     if (!strcmp(cmd, "eval")) return cmd_eval(argc - 1, argv + 1);
     if (!strcmp(cmd, "bench")) return cmd_bench(argc - 1, argv + 1);
     die_msg("unknown command '%s'", cmd);

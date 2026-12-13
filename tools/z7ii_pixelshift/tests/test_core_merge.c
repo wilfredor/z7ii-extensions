@@ -131,9 +131,14 @@ static uint32_t ticks_us(void *ctx)
 }
 
 static int g_cancel_after = -1;
+static unsigned g_yields;             /* hal.yield calls in the last run_merge */
+static unsigned g_cancel_at_yield;    /* > 0: hal.cancelled fires once that many yields ran */
+static uint32_t g_rows_out;           /* rows the sink received in the last run_merge */
+static void yield_cb(void *ctx) { (void)ctx; g_yields++; }
 static int cancelled_cb(void *ctx)
 {
     (void)ctx;
+    if (g_cancel_at_yield && g_yields >= g_cancel_at_yield) return 1;
     if (g_cancel_after < 0) return 0;
     if (g_cancel_after == 0) return 1;
     g_cancel_after--;
@@ -409,6 +414,8 @@ static int run_merge(const run_cfg *cfg, uint16_t *out, uint8_t *mask, ps_profil
     job.sink.emit_mask = mask ? sink_mask : 0;
     job.hal.ticks_us = ticks_us;
     job.hal.cancelled = cancelled_cb;
+    job.hal.yield = yield_cb;
+    g_yields = 0;
     job.profile = prof;
     if (prof) memset(prof, 0, sizeof(*prof));
     size_t need = ps_merge_memory(cfg->p, cfg->frames, info) + 4096;
@@ -420,6 +427,7 @@ static int run_merge(const run_cfg *cfg, uint16_t *out, uint8_t *mask, ps_profil
     int rc = ps_merge(&job);
     double t1 = now_s();
     if (secs) *secs = t1 - t0;
+    g_rows_out = sk.next;
     if (!rc && (!sk.order_ok || sk.next != sk.h || (mask && sk.next_mask != sk.h))) rc = 99;
     if (!rc && arena.peak > need) rc = 98;
     free(mem);
@@ -700,6 +708,21 @@ int main(void)
             g_cancel_after = -1;
             printf("  cancel after 20 polls: rc=%d (expect %d)\n", rc, PS_ERR_CANCELLED);
             if (rc != PS_ERR_CANCELLED) fails++;
+            /* bounded yield interval: the merge yields inside a band (per MG_POLL_WORK of
+             * kernel work), not only between bands, and a cancel seen at such a yield stops
+             * the merge there: nothing of the band is emitted and no further yield runs. */
+            params_for(&p, PS_ALG_ADAPTIVE, scale, 1);
+            p.band_rows = AH * scale;                /* one band */
+            rc = run_merge(&cfg, img, 0, 0, 0);
+            unsigned full = g_yields;
+            printf("  one band: rc=%d, %u yields (expect > 2)\n", rc, full);
+            if (rc || full <= 2u) fails++;
+            g_cancel_at_yield = 2;
+            rc = run_merge(&cfg, img, 0, 0, 0);
+            g_cancel_at_yield = 0;
+            printf("  cancel at yield 2 of %u: rc=%d (expect %d), yields %u (expect 2), rows out %u (expect 0)\n",
+                   full, rc, PS_ERR_CANCELLED, g_yields, g_rows_out);
+            if (rc != PS_ERR_CANCELLED || g_yields != 2u || g_rows_out) fails++;
         }
         for (unsigned n = 0; n < nf; ++n) free(frames[n]);
         free(truth);

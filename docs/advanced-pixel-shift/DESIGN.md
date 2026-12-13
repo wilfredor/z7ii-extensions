@@ -81,7 +81,39 @@ NEF frames ──read_rows──► ps_align (pass 1) ──fields──► ps_m
        confidence and residual allowance in pass 1) keep the old line through all bins:
        with the consensus model the alignment error rose by up to 0.013 px RMS, and the old
        weights were tuned with the old values.
-     - Physical clamps; fall back to an ISO table when fewer than two bins are usable.
+     - **Cap of the alignment line.** On textured real scenes the line through all bins can
+       run 10–400 times above the sensor noise (K-3 III frames at ISO 800: α 14.3 with
+       β 278,000 DN² against about 2.2 and under 20 from a same-site frame pair), and then
+       the texture test rejects nearly every node and no frame aligns. If fewer than a
+       quarter of the nodes pass the texture test with the line, it is capped at
+       4 × the physical profile below, per node: var(x) = min(α·x + β, 4·(α_p·x + β_p)).
+       Otherwise the line is used as is, so the synthetic scenes, where it was tuned, keep
+       their weights (RESULTS.md, "Alignment noise cap").
+     - **Cap of the merge slope.** The consensus line also follows texture on such scenes
+       (K-3 III at ISO 800: α 14.5–18.3 against 1.7–2.6 from same-site frame pairs), which
+       loosens the robustness and motion tests. After the estimate its slope is capped at
+       4 × the profile: α ≤ 4·α_p (`psa_noise_cap`; off when the model is given in params).
+       β is not capped: a cap at 4·β_p cost up to 0.19 dB of static PSNR on the synthetic
+       image scenes, because a tighter noise term rejects more static samples (RESULTS.md,
+       "Merge noise cap"). The synthetic scenes and the CC0 Z 7II NEFs stay under the cap.
+     - **Noise profile** (`psa_noise_iso`), the Z 7II at the reference ISO in 14-bit DN
+       (black 1008, white 16383): α_p = max(ISO, 64) / 228 DN/DN (unity gain at ISO 228)
+       and β_p = (read noise in DN)² per 1/3-stop setting, ISO 32–102400 (for example
+       1.77 DN at ISO 100, 4.69 at 320, 2.41 at 400 after the dual-gain step, 8.22 at 1600).
+       Between two settings the larger β is taken. It is the fallback model when fewer than
+       two bins are usable and the base of the cap. Source: PhotonsToPhotos (William J.
+       Claff), charts "Read Noise in DNs versus ISO Setting" and "Input-referred Read Noise
+       versus ISO Setting", entry "Nikon Z 7II_14" (full well 55,801 e⁻, unity gain 6.19 EV
+       above ISO 3.125), read 2026-12-13 from https://www.photonstophotos.net/Charts/RN_ADU.htm
+       and https://www.photonstophotos.net/Charts/RN_e.htm. The two charts agree: read noise
+       in e⁻ times ISO/228 gives the DN values. The site states "Copyright 2012-2026 William
+       J. Claff, All Rights Reserved" and gives no licence for its data; the core uses 34
+       rounded measured values with this citation and does not copy the charts or the data
+       set. Replace the table if that use is not acceptable. These are measurements of one
+       body, not a calibration of the camera at hand. The previous fallback (α = 0.5 and
+       β = 9 DN² at ISO 100, β growing with ISO²) had no source and was about 60 times too
+       high in β at ISO 1600 (PRIOR_ART.md F7).
+     - Physical clamps of the fitted values (α 0.01–255, β ≥ 0.25 DN²).
 4. **Coarse search.** Handheld mode only. Build 1/4-resolution green thumbnails of the
    reference and of each frame, then run block matching per coarse tile around the node. The
    median gives a robust global initial offset.

@@ -97,7 +97,7 @@ tools/                            firmware/module build scripts, Parsek NEFX (Ru
   - DNG: LinearRaw 16-bit RGB with the Adobe Z 7II ColorMatrix1, AsShotNeutral, and BlackLevel/WhiteLevel ×4.
 - **Memory.** Bands of 8 rows; about 11 MB peak at 32 frames.
 - **I/O.** Synchronous, single worker. For more than 4 frames each frame's file is reopened for every band.
-- **Tasks.** `merge_worker` runs on affinity 2 and `menu_watcher` on affinity 1. Cancellation is checked per band and per frame: `merge_stop_requested` = cancel flag, or powering off, or the menu is no longer current.
+- **Tasks.** `merge_worker` runs on affinity 2 and `menu_watcher` on affinity 1. Cancellation is checked with every core yield (about every 17 M instructions of estimated work, longest measured interval 29 M, see docs/advanced-pixel-shift/RESULTS.md) and before every frame read: `merge_stop_requested` = cancel flag, or powering off, or the menu is no longer current.
 
 ### Timing published by the project
 These are the project's own figures, not measurements made on this branch:

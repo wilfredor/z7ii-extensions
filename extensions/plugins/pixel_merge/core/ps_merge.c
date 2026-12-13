@@ -74,6 +74,24 @@ enum {
     MG_FRAME_HALO = 20,            /* extra raw rows per frame read (window+bilinear+stats) */
     MG_LOCAL_R = 24,               /* local motion search radius, raw px (vertically limited
                                     * to the rows the frame buffer already holds)            */
+    /* Cooperative scheduling (mg_poll): each kernel reports its work per row as an estimate
+     * of cortex-a7 instructions (emulator profile, scale 1 and 2, 8256 px wide), rounded up;
+     * hal.yield and hal.cancelled run once per MG_POLL_WORK of it. */
+    MG_POLL_WORK = 1 << 24,
+    MG_W_GUIDE = 128,              /* per guide quad of mg_ref_guide                        */
+    MG_W_STATS = 512,              /* per stats quad of mg_ref_stats                        */
+    MG_W_CLASS = 1024,             /* per quad of mg_classes                                */
+    MG_W_WARP = 256,               /* per guide quad of mg_warp                             */
+    MG_W_VETO = 512,               /* per guide quad of mg_veto                             */
+    MG_W_VMEAN = 128,              /* per stats quad of the mg_veto 3x3 mean                */
+    MG_W_ROBUST = 768,             /* per stats quad of mg_robust                           */
+    MG_W_RMIN = 64,                /* per quad of mg_rmin                                   */
+    MG_W_ACC3 = 192,               /* per output pixel of mg_accum, 3x3 window              */
+    MG_W_ACC2 = 144,               /* per output pixel of mg_accum, 2x2 window              */
+    MG_W_EMIT = 192,               /* per output pixel of mg_emit                           */
+    MG_W_ZERO = 32,                /* per output pixel when the num/den rows are cleared    */
+    MG_W_TILE = 1 << 21,           /* per tile searched by mg_local                         */
+    MG_W_LUT = 1 << 22,            /* per kernel class built by mg_build_lut                */
 };
 
 /* cos(k*pi/16), k = 0..31, Q15 (32767 for 1.0). sin(k*pi/16) = cos((k - 8)*pi/16). */
@@ -256,7 +274,25 @@ typedef struct mg_ctx {
     int32_t ry0, ry1, qy0, nqrb, refy0, m0, ngr_b;
     /* current frame buffer */
     int32_t fy0, lo, hi;
+    /* cooperative scheduling, see mg_poll */
+    uint32_t work;
+    int stop;
 } mg_ctx;
+
+/* Adds `work` (MG_W_* units) and, once MG_POLL_WORK has built up, yields and checks for
+ * cancellation. Returns nonzero once the job is cancelled: the kernel returns early and
+ * mg_band returns PS_ERR_CANCELLED (the partial band is never emitted). The output does not
+ * depend on where the merge yields. */
+PS_INLINE int mg_poll(mg_ctx *c, uint32_t work)
+{
+    c->work += work;
+    if (c->work < (uint32_t)MG_POLL_WORK) return c->stop;
+    c->work = 0;
+    ps_job *job = c->job;
+    if (job->hal.yield) job->hal.yield(job->hal.ctx);
+    if (job->hal.cancelled && job->hal.cancelled(job->hal.ctx)) c->stop = 1;
+    return c->stop;
+}
 
 /* ------------------------------------------------------------ reciprocal */
 
@@ -343,9 +379,11 @@ static void mg_build_lut(mg_ctx *c)
         mg_build_class(c->lut + (size_t)dl * MG_LUT_SIZE, k, k, 0);
         uint32_t k1 = mg_sigma(kd, kn, f1a, d);
         uint32_t k2 = mg_sigma(kd, kn, st, d);
-        for (unsigned o = 0; o < MG_ORIENT; ++o)
+        for (unsigned o = 0; o < MG_ORIENT; ++o) {
+            if (mg_poll(c, MG_W_LUT)) return;
             mg_build_class(c->lut + (size_t)(MG_CLS_ANISO + o * MG_DLEV + dl) * MG_LUT_SIZE,
                            k1, k2, o);
+        }
     }
     /* fallback (reference alone, where the other frames were rejected): a fixed 0.5 px
      * (gap G1; was k_detail * k_denoise = 0.9 px, which blurred moving areas) */
@@ -418,6 +456,7 @@ static void mg_ref_guide(mg_ctx *c)
     int32_t qmax = (int32_t)(pl->W >> 1) - 1;
     const uint16_t *sl = c->slut;
     for (int32_t gy = 0; gy < c->nqrb + 4; ++gy) {
+        if (mg_poll(c, pl->gw * MG_W_GUIDE)) return;
         const uint16_t *r0 = c->refbuf + (size_t)(2 * gy) * pl->W;
         const uint16_t *r1 = r0 + pl->W;
         int16_t *g = c->guide + (size_t)gy * pl->gw * MG_GS;
@@ -453,6 +492,7 @@ static void mg_ref_stats(mg_ctx *c)
     const mg_plan *pl = &c->pl;
     const int32_t gw = (int32_t)pl->gw;
     for (int32_t sy = 0; sy < c->nqrb + 2; ++sy) {
+        if (mg_poll(c, pl->sw * MG_W_STATS)) return;
         for (uint32_t sx = 0; sx < pl->sw; ++sx) {
             const int16_t *g0 = c->guide + ((size_t)sy * pl->gw + sx) * MG_GS;
             size_t si = ((size_t)sy * pl->sw + sx) * 3u;
@@ -552,6 +592,7 @@ static void mg_classes(mg_ctx *c)
     }
     const int32_t gws = (int32_t)pl->gw * MG_GS;
     for (int32_t by = 0; by < c->nqrb; ++by) {
+        if (mg_poll(c, pl->nqc * MG_W_CLASS)) return;
         uint8_t *crow = c->cls + (size_t)by * pl->nqc;
         for (uint32_t bx = 0; bx < pl->nqc; ++bx) {
             const int16_t *g = c->guide + ((size_t)(by + 1) * pl->gw + bx + 1u) * MG_GS;
@@ -665,6 +706,7 @@ static void mg_warp(mg_ctx *c, unsigned n)
     const uint32_t vspan = (uint32_t)(c->hi - c->lo) >= 4u ? (uint32_t)(c->hi - c->lo) - 4u : 0u;
     const int okrows = c->hi - c->lo >= 4;
     for (int32_t gy = 0; gy < c->nqrb + 4; ++gy) {
+        if (mg_poll(c, pl->gw * MG_W_WARP)) return;
         int32_t qy = c->qy0 - 2 + gy;
         int32_t y_q8 = qy * (1 << 9) + 128;          /* qy < 0 at the top border */
         mg_field_row(c, y_q8);
@@ -762,6 +804,7 @@ static void mg_veto(mg_ctx *c, const mg_view *va, const mg_view *vb)
     ps_zero(c->vn, (size_t)gw * (size_t)gh);
     ps_zero(c->veto, (size_t)pl->sw * pl->shh);
     for (int32_t gy = 1; gy < gh - 1; ++gy) {
+        if (mg_poll(c, (uint32_t)gw * MG_W_VETO)) return;
         int32_t qy = c->qy0 - 2 + gy;
         const uint16_t *r0 = c->refbuf + (size_t)(2 * gy) * pl->W;   /* raw row 2 qy */
         int32_t dax = 0, day = 0, dbx = 0, dby = 0, ix = 0, iy = 0, ok = 0;
@@ -827,7 +870,8 @@ static void mg_veto(mg_ctx *c, const mg_view *va, const mg_view *vb)
     }
     /* 3x3 mean -> veto per stats quad (stats (sy, sx) is centred on guide (sy + 1, sx + 1)) */
     const int32_t sh_ = c->nqrb + 2, sw = (int32_t)pl->sw;
-    for (int32_t sy = 0; sy < sh_; ++sy)
+    for (int32_t sy = 0; sy < sh_; ++sy) {
+        if (mg_poll(c, (uint32_t)sw * MG_W_VMEAN)) return;
         for (int32_t sx = 0; sx < sw; ++sx) {
             uint32_t zs = 0, zn = 0;
             for (int32_t yy = 0; yy < 3; ++yy)
@@ -838,6 +882,7 @@ static void mg_veto(mg_ctx *c, const mg_view *va, const mg_view *vb)
                 }
             if (zn >= 9u && zs > zn * (5u << 8)) c->veto[(size_t)sy * (size_t)sw + (size_t)sx] = 1;
         }
+    }
 }
 
 static void mg_robust(mg_ctx *c, unsigned n, const ps_field *f)
@@ -849,6 +894,7 @@ static void mg_robust(mg_ctx *c, unsigned n, const ps_field *f)
     int32_t nx = (int32_t)f->nodes_x, ny = (int32_t)f->nodes_y;
 
     for (int32_t sy = 0; sy < c->nqrb + 2; ++sy) {
+        if (mg_poll(c, pl->sw * MG_W_ROBUST)) return;
         uint8_t *rp = c->rpre + (size_t)sy * pl->sw;
         const int16_t *wrow = c->warp + ((size_t)(sy + 1) * pl->gw + 1u) * 3u;
         if (!pl->robust) {
@@ -945,6 +991,7 @@ static void mg_rmin(mg_ctx *c)
 {
     const mg_plan *pl = &c->pl;
     for (int32_t by = 0; by < c->nqrb; ++by) {
+        if (mg_poll(c, pl->nqc * MG_W_RMIN)) return;
         const uint8_t *a = c->rpre + (size_t)by * pl->sw;
         const uint8_t *b = a + pl->sw, *d = b + pl->sw;
         uint8_t *rf = c->rfin + (size_t)by * pl->nqc;
@@ -1057,6 +1104,7 @@ static int mg_local(mg_ctx *c, unsigned n, const ps_field *f)
                 }
             }
             if (rs >= rn * 250u || (gate && !vh)) continue;
+            if (mg_poll(c, MG_W_TILE)) return 0;
             int32_t fdx, fdy;
             ps_field_eval(f, 2 * qxa + 8, 2 * qya + 8, &fdx, &fdy);
             uint64_t c0 = mg_tcost(c, blk, qxa, qya, qyb, fdx, fdy, 1);
@@ -1167,6 +1215,7 @@ PS_INLINE void mg_accum(mg_ctx *c, unsigned n, const int is_ref, const int win3)
     const uint32_t thr = c->thr;
 
     for (uint32_t i = 0; i < c->bh; ++i) {
+        if (mg_poll(c, out_w * (win3 ? (uint32_t)MG_W_ACC3 : (uint32_t)MG_W_ACC2))) return;
         uint32_t oi = c->oy0 + i;
         int32_t y_q8 = (int32_t)(pl->T << 8) + (int32_t)(oi << (8u - sh));
         if (!is_ref) mg_field_row(c, y_q8);
@@ -1296,6 +1345,7 @@ static int mg_emit(mg_ctx *c)
         uint32_t rows = c->bh - r0 < (uint32_t)MG_CHUNK ? c->bh - r0 : (uint32_t)MG_CHUNK;
         uint32_t t0 = ps_prof_begin(job);
         for (uint32_t i = 0; i < rows; ++i) {
+            if (mg_poll(c, out_w * MG_W_EMIT)) return PS_ERR_CANCELLED;
             const uint32_t *a = c->acc + (size_t)(r0 + i) * out_w * 6u;
             uint16_t *o = c->out + (size_t)i * out_w * 3u;
             for (uint32_t j = 0; j < out_w; ++j, a += 6, o += 3) {
@@ -1502,6 +1552,7 @@ int ps_merge(ps_job *job)
         for (uint32_t x = 0; x < 16384u; ++x) c->slut[x] = (uint16_t)ps_isqrt32(x << 8);
     mg_build_lut(c);
     ps_prof_end(job, PS_STAGE_KERNEL, t0);
+    if (c->stop) { rc = PS_ERR_CANCELLED; goto done; }
 
     {
         uint32_t nbands = 0;
@@ -1516,6 +1567,7 @@ int ps_merge(ps_job *job)
             if (job->hal.progress)
                 job->hal.progress(job->hal.ctx, 400u + ps_udiv32(600u * (b + 1u), nbands));
             if (job->hal.yield) job->hal.yield(job->hal.ctx);
+            c->work = 0;
         }
     }
     rc = PS_OK;
@@ -1553,12 +1605,17 @@ static int mg_band(mg_ctx *c)
     t0 = ps_prof_begin(job);
     mg_classes(c);
     ps_prof_end(job, PS_STAGE_KERNEL, t0);
+    if (c->stop) return PS_ERR_CANCELLED;
 
     t0 = ps_prof_begin(job);
-    ps_zero(c->acc, (size_t)c->bh * pl->out_w * 6u * 4u);
+    for (uint32_t i = 0; i < c->bh; ++i) {
+        if (mg_poll(c, pl->out_w * MG_W_ZERO)) break;
+        ps_zero(c->acc + (size_t)i * pl->out_w * 6u, (size_t)pl->out_w * 6u * 4u);
+    }
     ps_zero(c->accr, (size_t)c->nqrb * pl->nqc * 2u);
     if (c->vcnt) ps_zero(c->vcnt, (size_t)pl->sw * pl->shh);
     ps_prof_end(job, PS_STAGE_ACCUMULATE, t0);
+    if (c->stop) return PS_ERR_CANCELLED;
 
     for (unsigned oi = 0; oi + 1u < c->valid; ++oi) {
         unsigned n = c->order[oi];
@@ -1601,6 +1658,7 @@ static int mg_band(mg_ctx *c)
             ps_zero(c->veto, (size_t)pl->sw * pl->shh);
         }
         ps_prof_end(job, PS_STAGE_ROBUST, t0);
+        if (c->stop) return PS_ERR_CANCELLED;
 
         for (int k = 0; k < 1 + pair; ++k) {
             unsigned fn = k ? m : n;
@@ -1629,6 +1687,7 @@ static int mg_band(mg_ctx *c)
             if (pl->win == 3u) mg_accum_frame3(c, fn);
             else mg_accum_frame2(c, fn);
             ps_prof_end(job, PS_STAGE_ACCUMULATE, t0);
+            if (c->stop) return PS_ERR_CANCELLED;
         }
         c->frmbuf = bufs[0];
         if (pair) ++oi;
@@ -1639,6 +1698,7 @@ static int mg_band(mg_ctx *c)
     if (pl->win == 3u) mg_accum_ref3(c, c->ref);
     else mg_accum_ref2(c, c->ref);
     ps_prof_end(job, PS_STAGE_ACCUMULATE, t0);
+    if (c->stop) return PS_ERR_CANCELLED;
 
     return mg_emit(c);
 }

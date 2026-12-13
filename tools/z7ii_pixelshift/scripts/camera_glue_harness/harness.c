@@ -9,7 +9,8 @@
 
 typedef unsigned u32;
 struct request { u32 kind; void *buffer; u32 capacity; };
-static const char *host_path; static double handles_size;          /* every frame maps to this NEF */
+static const char *host_path; static double handles_size;          /* frame 0 (and by default every frame) */
+static const char *frame_paths[64]; static unsigned frame_path_count;  /* optional NEF per frame 1.. */
 static FILE *handles[64];
 static uint64_t fnv=1469598103934665603ull, written, header_bytes_seen;
 static unsigned writes, last_percent=~0u;
@@ -23,15 +24,25 @@ static void st_sleep(u32 n){ (void)n; }
 static u32 st_tick(void){ return (u32)(clock()/(CLOCKS_PER_SEC/1000)); }
 static int st_pool(u32 id,u32 *info){ (void)id; const char *e=getenv("HARNESS_POOL_FREE");
     if (!e) return 1; info[0]=0; info[1]=0; info[2]=info[3]=(u32)strtoul(e,0,0); return 0; }
+/* Host file of frame f: argv NEF for frame 0, the extra NEFs for frames 1.. (the last one
+ * repeats), or the frame 0 NEF for every frame when none are given. */
+static const char *frame_path(u32 frame){
+    if (!frame || !frame_path_count) return host_path;
+    return frame_paths[(frame<=frame_path_count ? frame : frame_path_count)-1u];
+}
 static void st_init(u32 *file,const char *path){
-    /* Known source paths: "?:\DCIM\..." ending in .NEF */
+    /* Known source paths: "?:\DCIM\..." ending in .NEF. Frame i has id i+1, st_image makes
+     * that image i+2 and st_path names it DSC_<i+2>.NEF. */
     file[8]=strncmp(path+2,"\\DCIM\\",6)==0;
+    const char *name=strrchr(path,'_');
+    u32 n=name ? (u32)strtoul(name+1,0,10) : 0;
+    file[9]=n>=2u ? n-2u : 0;
 }
 static u32 st_open(u32 *file,u32 mode,u32 flags){
     (void)mode;(void)flags;
     if (!file[8]) return 1;
     for (u32 i=1;i<64;++i) if (!handles[i]) {
-        handles[i]=fopen(host_path,"rb");
+        handles[i]=fopen(frame_path(file[9]),"rb");
         if (!handles[i]) return 1;
         fseek(handles[i],0,SEEK_END);
         file[6]=(u32)ftell(handles[i]); handles_size=file[6];
@@ -145,17 +156,19 @@ static int read_test(unsigned frames)
 
 int main(int argc,char **argv)
 {
-    if (argc<4) { fprintf(stderr,"usage: harness read|fast|adaptive|dng FRAMES NEF\n"); return 2; }
+    if (argc<4) { fprintf(stderr,"usage: harness read|fast|adaptive|dng FRAMES NEF [NEF_1 ...]\n"
+                                  "  NEF_1 ...: NEFs for frames 1.. (the last one repeats); default NEF\n"); return 2; }
     host_path=argv[3];
+    for (int i=4;i<argc && frame_path_count<64;++i) frame_paths[frame_path_count++]=argv[i];
     unsigned frames=(unsigned)atoi(argv[2]);
     if (!strcmp(argv[1],"read")) return read_test(frames);
     unsigned format=!strcmp(argv[1],"fast") ? MERGE_DNG_FAST :
                     !strcmp(argv[1],"dng") ? MERGE_DNG : MERGE_DNG_ADAPTIVE;   /* dng = legacy writer */
     z72_u32 ids[PIXEL_MAX_SHOTS]; for (unsigned i=0;i<frames;++i) ids[i]=i+1;
-    unsigned ca=99; time_t t0=time(0);
-    unsigned st=merge_write_image(ids,frames,stop,&ca,format,progress);
-    printf("\nstatus=%#x ca=%u header=%llu written=%llu pixel_fnv=%016llx band_rows=%u arena=%zu seconds=%ld deletes=%u\n",
-           st,ca,(unsigned long long)header_bytes_seen,(unsigned long long)written,(unsigned long long)fnv,
+    unsigned ca=99,used=99; time_t t0=time(0);
+    unsigned st=merge_write_image(ids,frames,stop,&ca,&used,format,progress);
+    printf("\nstatus=%#x ca=%u used=%u/%u header=%llu written=%llu pixel_fnv=%016llx band_rows=%u arena=%zu seconds=%ld deletes=%u\n",
+           st,ca,used,frames,(unsigned long long)header_bytes_seen,(unsigned long long)written,(unsigned long long)fnv,
            adv_params.band_rows,ps_job_memory(&adv_params,frames,adv_info),(long)(time(0)-t0),deletes);
     printf("io: opens=%llu reads=%llu bytes_read=%llu (%.2f x frames*file)\n",(unsigned long long)opens,(unsigned long long)reads,(unsigned long long)bytes_read,(double)bytes_read/((double)frames*handles_size));
     return st!=0;

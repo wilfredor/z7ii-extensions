@@ -46,7 +46,9 @@ enum ps_status {
     PS_ERR_READ = 3,
     PS_ERR_WRITE = 4,
     PS_ERR_CANCELLED = 5,
-    PS_ERR_ALIGN = 6,        /* alignment failed for a frame (frame is dropped, not fatal) */
+    PS_ERR_ALIGN = 6,        /* ps_align: no frame other than the reference aligned
+                              * (frames_aligned == 1). A single frame that fails is only
+                              * dropped from the merge, without an error.               */
 };
 
 enum ps_algorithm {
@@ -219,6 +221,10 @@ typedef struct ps_job {
     ps_field field[PS_MAX_FRAMES];           /* filled by ps_align                    */
     ps_align_stats align_stats[PS_MAX_FRAMES];
     uint32_t out_width, out_height;          /* filled by ps_job_prepare              */
+    uint32_t frames_aligned;                 /* filled by ps_align: frames with a valid field,
+                                              * the reference included (1 = reference only,
+                                              * then ps_align returns PS_ERR_ALIGN); 0 until
+                                              * ps_align has run. ps_merge uses exactly these. */
     void *state;                             /* core-private (ps_state), set by ps_align */
 } ps_job;
 

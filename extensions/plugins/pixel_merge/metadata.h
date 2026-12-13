@@ -132,6 +132,39 @@ static void merge_read_metadata(z72_u32 *file,z72_u32 root,struct merge_metadata
     merge_trim_extra();
 }
 
+/* Exif fields that must be identical in every frame of a series (merge_prepare): ISO,
+ * exposure time, aperture, focal length and lens. The merge and the core's per-frame noise
+ * model use the first frame's values for all frames. */
+static const unsigned char merge_series_fields[]={
+    META_EXPOSURE,META_APERTURE,META_ISO,META_FOCAL,META_LENS_MODEL
+};
+/* Frames 1.. are read into this module-static scratch (one merge worker, job.c), not the
+ * native task stack. */
+static struct merge_metadata merge_series_scratch;
+
+static void merge_read_series(z72_u32 *file,z72_u32 root,struct merge_metadata *series)
+{
+    for (unsigned i=0;i<META_FIELDS;++i) series->fields[i].size=0;
+    if (!nx_directory(nx_scan,file,root)) return;
+    unsigned exif=nx_tag_value(nx_scan,0x8769,4);
+    if (!exif || !nx_directory(nx_scan,file,exif)) return;
+    for (unsigned i=0;i<sizeof(merge_series_fields);++i)
+        merge_read_tags(file,merge_metadata_tags,series->fields,merge_series_fields[i],
+                        merge_series_fields[i]+1u);
+}
+
+/* Same bytes (or absent in both) for every series field. */
+static int merge_same_series(const struct merge_metadata *first,const struct merge_metadata *frame)
+{
+    for (unsigned i=0;i<sizeof(merge_series_fields);++i) {
+        const struct merge_metadata_value *a=&first->fields[merge_series_fields[i]];
+        const struct merge_metadata_value *b=&frame->fields[merge_series_fields[i]];
+        if (a->size!=b->size) return 0;
+        for (unsigned n=0;n<a->size;++n) if (a->data[n]!=b->data[n]) return 0;
+    }
+    return 1;
+}
+
 struct merge_tiff_ifd {
     unsigned char *header;
     unsigned start,next;

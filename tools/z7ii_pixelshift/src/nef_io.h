@@ -53,6 +53,11 @@ typedef struct nef_meta {
     /* The lens's own vignetting and distortion coefficients for this shot: raw SubIFD tag
      * 0xc7d5 NikonNEFInfo, parsed by ps_lens_shot_parse (has_* = 0 when absent). */
     ps_lens_shot lens_shot;
+    /* Absolute file offsets of values that nef_write_wrapped rewrites in place (0 = absent):
+     * Exif 0x8827 ISO (SHORT[1]) and 0x8832 RecommendedExposureIndex (LONG[1]), MakerNote
+     * 0x3d black level (SHORT[4]) and 0x0c WB levels (RATIONAL[>=4]), IFD0 0x13b Artist. */
+    uint64_t iso_offset, rei_offset, black_offset, wb_offset, artist_offset;
+    uint32_t artist_bytes;
 } nef_meta;
 
 /* Parse metadata. Returns 0 on success, nonzero with a message in err otherwise. */
@@ -77,6 +82,21 @@ uint16_t *nef_load_full(const char *path, nef_meta *meta, char *err, size_t err_
 int nef_write_synthetic(const char *template_path, const char *out_path, const uint16_t *raw,
                         int position_valid, int32_t pos_dx_q4, int32_t pos_dy_q4,
                         char *err, size_t err_len);
+
+/* Metadata that nef_write_wrapped writes into the copy of the template (desktop test input
+ * made from other cameras' raw files, see tools/z7ii_pixelshift/scripts/realdata_regression.sh). */
+typedef struct nef_wrap_meta {
+    uint32_t iso;                     /* Exif ISO and RecommendedExposureIndex              */
+    uint16_t black[4];                /* MakerNote 0x3d, per CFA site R, G1, G2, B            */
+    uint32_t wb_r_512, wb_b_512;      /* MakerNote 0x0c R and B levels over G, Q9 (G = 512)   */
+    char artist[40];                  /* IFD0 Artist (provenance note), cut to the field size */
+} nef_wrap_meta;
+
+/* nef_write_synthetic plus the metadata above, written in place into the template's own
+ * fields (the template must have all of them except 0x8832 and Artist). */
+int nef_write_wrapped(const char *template_path, const char *out_path, const uint16_t *raw,
+                      int32_t pos_dx_q4, int32_t pos_dy_q4, const nef_wrap_meta *wm,
+                      char *err, size_t err_len);
 
 /* Fill ps_dng_meta from frame metadata (colour matrices for the Z 7II included), then apply
  * the lens data (core/ps_lens.h): normalised lens names and LensSpecification from the table,

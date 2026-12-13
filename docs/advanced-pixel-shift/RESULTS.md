@@ -18,6 +18,8 @@ below:
 | G2 noise model and kernels (consensus noise line, D_tr noise floor, flat-area kernel size) | `ps_align.c`, `ps_merge.c` | on | ISO 1600 +5.6 to +10 dB static on the image scenes; the "high ISO MTF50 collapse" was a metric artefact |
 | G3 band-limited truth (PSNR-BL) | `src/synth.c`, `src/metrics.c` (tool only) | n/a | explains the PSNR drop at 16/32 frames, scale 1 |
 | Dark-block noise constant β | `ps_align.c` | on | model correct in dark areas; PSNR −0.19 to +0.24 dB |
+| Alignment noise cap (Z 7II noise profile from published measurements) | `ps_align.c` | on | none on the synthetic matrix (360 runs identical); the K-3 III real-data cases go from 0/3 to 3/3 aligned |
+| Merge noise cap (slope α of the merge model ≤ 4 × the profile) | `ps_align.c` | on | none on the synthetic matrix (360 runs identical); on the K-3 III frames α 14.5–18.3 → 14.0, mask in static areas unchanged (≥ 254.9) |
 | Local motion search (tile offsets) | `ps_merge.c` | **off** (`ps_params.local_motion = 0`; desktop `--local-motion`) | +1.4 dB on the chart at 8 frames, but not at 16 frames and −0.1 to −0.4 dB on the image scenes; the camera glue never enables it |
 
 **How to read the tables.** Sections 2–5 show `adaptive` and `handheld` after G1–G3 and
@@ -1094,17 +1096,268 @@ At scale 2 they pay off (MTF50 0.194–0.196 against 0.198). The tool's default 
 on the chart (43.6 / 46.0 dB at scale 2 against 41.6 / 41.9 at scale 1); on the image scene at
 ISO 1600 scale 2 is 1.1 dB below scale 1.
 
+## Real-data alignment regression
+
+Input: public CC0 pixel-shift raws of other bodies from raw.pixls.us (licence checked on the
+site's repository list, 2026-12-12; ids and sha256 in
+`tools/z7ii_pixelshift/data/realdata_sources.tsv`), wrapped into Z 7II NEFs by
+`z7ii-pixelshift wrap` with their real ISO, black and WB (tool README, "Real-data
+regression"). Run with `scripts/realdata_regression.sh`; two runs gave identical results.
+These are real sensor samples and real IBIS steps, but not Z 7II data: other pixel pitch,
+noise, optics, and a frame padded or cropped to the Z 7II size.
+
+| file (raw.pixls.us id) | body | content |
+|---|---|---|
+| `DSC03791-94.ARW` (3251-3254) | Sony ILCE-7RM3 | 4 ARWs, 14-bit uncompressed, ISO 100, 7968 x 5320 (padded 144 / 92 px per side) |
+| `IMGP9855.PEF` (5833) | Pentax K-3 Mark III | 4 shots in one PEF, "Pixel Shift with motion correction", ISO 800, 6224 x 4160 (padded about 1016 / 672 px per side) |
+| `IMGP9856.PEF` (5834) | Pentax K-3 Mark III | the same without motion correction |
+| `IMGP8552.PEF` (2471) | Pentax K-1 | 4 shots in one PEF, ISO 160; the frames drift by 2-9 px (negative case) |
+
+`IMGP9863.PEF` (5835) is "HDR Advanced", not a pixel-shift series, and is not used. Shots
+are decoded with LibRaw `shot_select` (rawpy's `shot_select` does not select the Pentax
+shots).
+
+Frames aligned out of 3 per mode, nodes accepted per frame, and the centre displacement of
+the core against the wrapper's own SSD measurement (`expected` = the count the test checks),
+with the alignment noise cap ([Alignment noise cap](#alignment-noise-cap); the counts before
+it are in brackets where they differ):
+
+| case | wrap | fast | adaptive | handheld | shifts |
+|---|---|---|---|---|---|
+| `sony_a7r3` | auto (flip h, order 1,2,3,0, pattern rms 0.035 px), mirror pad | 3/3 (27, 25, 28 of 216) | 3/3 (27, 23, 27) | 3/3 (412, 381, 414 of 2904) | within 0.03 px of the wrapper |
+| `k3_mc` | auto (order 3,0,1,2, rms 0.098 px) | 3/3 (47, 31, 46; before 23, 16, 22) | 3/3 (47, 31, 43; before 23, 16, 22) | 3/3 (753, 622, 743; before 402, 338, 382) | within 0.17 px (frame 2 dy +1.16 to +1.32 against +1.15) |
+| `k3_mc_dark` | as above, `--level-scale 0.8` | 3/3 (35, 24, 35; before **0/3**, 0 nodes) | 3/3 (36, 24, 32; before **0/3**) | 3/3 (549, 466, 545; before **0/3**) | within 0.17 px |
+| `k3_mc_dark50` | as above, `--level-scale 0.5` | 3/3 (22, 16, 22; before **0/3**) | 3/3 (23, 16, 22) | 3/3 (324, 267, 302) | within 0.17 px |
+| `k3_nomc` | auto (flip hv, rms 0.053 px), mirror pad | 3/3 (53, 41, 51; before **0/3**, 0 nodes) | 3/3 (45, 41, 55; before **0/3**) | 3/3 (759, 684, 817; before **0/3**) | within 0.04 px |
+| `k3_nomc_blackpad` | as above, `--pad black` | 3/3 (41, 40, 40; before 15, 15, 15) | 3/3 (41, 40, 43; before 15) | 3/3 (691, 682, 686; before 229, 224, 223) | within 0.05 px |
+| `k1_drift` | order 0,1,2,3, flip none, `--search 12` (wrapper: (+0.78, −1.88), (+1.89, −4.22), (+3.24, −8.39) px, SSD ratio 0.77-0.85) | 1/3 | 2/3 | 3/3 | adaptive frame 2 at (+2.11, −2.76), 1.5 px from the wrapper; handheld frame 3 0.8 px off; not checked |
+
+Findings (the first five points describe the core before the cap):
+
+- **The K-3 failure (0/3 in fast and adaptive) is reproduced.** The scratch wrap of the
+  first K-3 test (`IMGP9855`, template ISO 100 and black 1008, samples scaled per channel by
+  the ratio of the K-3 and template WB over its maximum: R ×0.81, G ×0.63, B ×1.0) gives 0/3
+  with 0 of 216 nodes accepted per frame; the same frames without the per-channel scale
+  align 3/3. The ISO alone does not matter (`--iso 100`: 3/3). A plain level scale does:
+  with real metadata, `IMGP9855` aligns 3/3 at `--level-scale 1.0` and 0/3 (0 nodes) at
+  0.8, 0.63 and 0.5. A darker exposure of the same scene should not stop the alignment, so
+  this is a core problem, kept as the `k3_mc_dark` case.
+- **The fitted noise model is erratic on these frames**: α 18.3 at scale 1.0, 1.67 at 0.8,
+  7.74 at 0.63, 12.6 at 0.5 (β at its 0.25 floor every time), while the Sony frames give α
+  0.35, β 0.75. Node acceptance follows the noise model, so the fit is the first suspect.
+- **`IMGP9856` (no motion correction) fails 0/3 in every mode with real metadata and mirror
+  padding**, and aligns 3/3 with black padding (where α collapses to 0.01 because of the
+  noise-free padding). The mirrored padding covers about a third of the K-3 frame and moves
+  the opposite way, which the global fit has to reject; how much of the failure is that
+  padding and how much the noise fit is not separated yet. On a Z 7II frame there is no
+  padding. With the cap it aligns 3/3 with mirror padding too, so the noise model was the
+  cause.
+- Accepted nodes are low even where alignment works (7-13 % of 216 in fast/adaptive before
+  the cap, 11-25 % with it), partly because the padding has no consistent motion.
+- K-1: the frames are not a usable pixel-shift series (best pattern match 1.7-3.5 px RMS).
+  The pixel-shift modes still accept 1-2 frames at 2-5 px from nominal, and adaptive frame 2
+  is 1.5 px from the independent shift measurement; recorded as current behaviour, not as
+  correct.
+
+## Alignment noise cap
+
+**Cause.** The node texture test and the residual allowance of pass 1 use the noise line fitted
+through all brightness bins (`align_noise`, kept in G2 because the consensus line raised the
+synthetic alignment error by up to 0.013 px). On the K-3 III frames it followed the scene
+texture: α 23.9 with β at the floor (`k3_mc`), α 14.3 with β 278,000 DN² (`k3_mc_dark`),
+α 0.05 with β 109,000 DN² (`k3_nomc`), against α of about 2.2–2.5 and β under 20 DN²
+measured from a same-site frame pair of `IMGP9855` (frames 0 and 2, green differences per
+brightness bin, robust MAD). At 100–400 times the real variance in `k3_mc_dark`, only 9–11 of 216 nodes
+passed the texture test, fewer than the 13 the fit needs, so no frame aligned.
+
+**Fix** (`ps_align.c`, `psa_node_conf`, DESIGN.md "Cap of the alignment line"). A Z 7II noise
+profile per ISO from published measurements (PhotonsToPhotos; DESIGN.md "Noise profile" has
+the source, values and terms) replaces the uncited ISO fallback. If fewer than a quarter of
+the nodes pass the texture test with the line, each node's variance is capped at 4 times the
+profile at its brightness. Integer only, no division beyond the existing one per node,
+`check_core.sh` OK; one more pass over the nodes per merge.
+
+**Options compared** (scratch builds, not kept):
+
+- Cap always on, factor K: on the real cases (fast, frames 1–3 nodes) K = 2 gives 47–100
+  nodes, K = 4 24–53, K = 6 16–35, K = 8 14–23, K = 16 fails `k3_mc_dark` again (14, 0, 0).
+  On the synthetic matrix below, K = 4 changes 74 of 120 `adaptive` runs: mean −0.02 dB, but
+  the motion part of the handheld-pattern `Z72_0027` runs at 8 frames, ISO 100 loses 0.6 dB
+  (mean of 3 seeds) and the worst single run gains +0.015 px of alignment error. K = 8 costs
+  less (worst configuration −0.26 dB, +0.006 px) but leaves `k3_mc_dark` at 14 nodes for
+  13 needed. Per-variant figures: `results/align_noise_cap.csv`.
+- Cap only when the texture test starves (kept): the same real-data result as K = 4 always,
+  and no change on the synthetic matrix, where at least a quarter of the nodes pass.
+- The consensus line for alignment (G2's rejected option) is 18.3 on `k3_mc`, itself 5 times
+  the profile, and costs the documented 0.013 px on synthetic data.
+- A noise estimate from same-site frame pairs (the scratch measurement above) needs the frames
+  before the nodes are weighted, a second pass over a frame and the residual of the sub-pixel
+  offset between the pair (the high bins of the measurement above are inflated by it); not
+  done.
+
+**Real data** ([Real-data alignment regression](#real-data-alignment-regression)): every K-3 case
+aligns 3/3 in every mode, with 16–55 of 216 nodes in `fast`/`adaptive` (before: 0/3 in three
+cases), global fit RMS 0.06–0.20 px, and centre displacements within 0.17 px of the wrapper's
+own measurement (frame 2, nominal (−1, +1): dy +1.14 to +1.32 against +1.15). The cap was used
+on every K-3 and Sony case; on the Sony frames the line is already below it (α 0.35 at ISO 100,
+profile 0.44), so their nodes (23–28) and shifts are unchanged. `--level-scale 0.3` still
+fails: the scaled samples carry 0.09 times the variance, so the cap is about 20 times their
+real noise. K-1 negative case unchanged.
+
+**Synthetic** (`eval --small`, seeds 1–3, chart and both image scenes, pixel-shift and handheld
+(±3 px) patterns, 8 frames scale 1 and 16 frames scale 2, ISO 100 and 1600, static and
+motion, `fast`/`adaptive`/`handheld`: 360 runs): every metric identical to the core without the
+cap. On these scenes either at least a quarter of the nodes pass, or the line already lies
+under the cap where it matters (`Z72_0031` at ISO 1600, seed 1: 19 of 204 nodes pass, the cap
+is used and changes nothing). `ctest`
+`test_core_align` output is identical.
+
+**Camera and emulator.** `camera_glue_harness` (`COMPARE=1`, both CC0 NEFs): all full-set and
+partial hashes unchanged, camera == desktop. `emu/run.sh`: bit-identical to the host on the
+three machines; the recorded `adaptive` RGB and all field hashes changed through the new ISO
+fallback, not through the cap (tool README, "Emulated Cortex-A run"); the displacement
+error against the burst's truth is the same within 0.0002 px.
+
+## Merge noise cap
+
+**Question.** The merge's own noise model (the consensus line, `st->noise`) sets the noise
+terms of the robustness test, the same-site motion veto and the D_tr floor. On the K-3 III
+frames it is α 18.3 (`k3_mc`) and 14.5 (`k3_nomc`) at ISO 800, against 1.7–2.6 from same-site
+frame pairs of the same frames (green differences per brightness bin, robust MAD, inside the
+real-data area only) and 3.5 for the Z 7II profile. An inflated model makes the robustness and
+the veto more permissive, so moving content could be merged as static (ghosting).
+
+**Method** (scratch, not in the repository): the four sets were wrapped with `wrap` as in the
+regression (`k3_mc`, `k3_nomc`, `k1_drift`, `sony_a7r3`) and merged in `adaptive` and
+`handheld` with `--mask`. A motion map independent of the merge was built from the same-site
+pairs (frames 0/2 and 1/3, integer offset): per green, z² = d² / (2·var(x) + 0.16·maxstep²)
+with the pair-measured noise, mean per 32 × 32 px block; static = mean z² < 1.5, moving > 5.
+Mask statistics are taken inside the source image only (the mirrored padding is excluded).
+K-1 has no same-site pairs, so its areas were picked by hand (mountain, bare branches, river,
+clouds). PNG crops (reference frame, merges, masks) were inspected visually; none is kept in
+the repository.
+
+**Findings.**
+
+- **No moving foliage on K-3 or Sony.** Both are static scenes: 99.99 % (K-3, 24,576 blocks)
+  and 99.7 % (Sony, 39,852 blocks) of the blocks have z² < 1.5 and none has z² > 5. The K-3
+  trees (dusk, no wind) show no ghosting in any variant; the mask there is 255.
+- **K-1** (the drifting negative case) has real motion: clouds and river are rejected (mask
+  20–110 in those areas). The bare branches show no doubled edges or zipper in the crops
+  (mask 252.6 in that area). The mountain, which is static, has mask 206: one frame of three
+  is rejected there (frame 3 alone against the reference: mask 146 on the mountain, 254 on
+  the branches; fit RMS 0.57–0.81 px), so this follows the alignment residual of a series
+  that is not a pixel-shift pattern, not the noise model.
+- **The inflated α does not hide motion on these data, but an accurate model costs static
+  samples.** Lowering the K-3 merge α by capping at K × the profile: K = 4 → static mask
+  254.96 (0.12 % of blocks < 250), K = 2 → 254.76 (0.39 %), K = 1 (α 3.5, near the pair
+  measurement) → 253.4 (9.9 %). On Sony, where the fit is already right (α 0.35 against
+  0.325 from the pairs), the static mask is 234 (78 % of 32 px blocks < 250).
+- **Cause of the Sony static rejections: the s1 path, not the noise.** `rob_s1` (2) applies
+  wherever a field node is rejected; on Sony only 23–27 of 216 nodes have enough texture, so
+  most of the frame gets s1, and R < 1 already at dist > 0.83. A scratch build with
+  `rob_s1 = rob_s2` gives 254.5 (0.7 % of blocks < 250). It was not kept: s1 is what rejects
+  moving untextured areas on the synthetic scenes, and changing it needs the full motion
+  matrix.
+
+**Cap kept: α ≤ 4 × α_p** (`psa_noise_cap`, after the estimate; off when the model is given in
+params). Real data: `k3_mc` 18.3 → 14.0 and `k3_nomc` 14.5 → 14.0 (static mask 254.96 and
+254.95, unchanged within 0.02); Sony, K-1 and both CC0 Z 7II NEFs (α 0.42, profile 0.44) are
+not capped. Synthetic matrix (the 360 runs of the alignment cap): every metric identical. The
+alignment regression counts and shifts are unchanged (the cap acts after the node weights).
+
+**Option rejected: also β ≤ 4 × β_p.** β from the darkest blocks is an upper bound and is
+inflated on K-1 (433 DN² against 34 = 4 × β_p at ISO 160), on the CC0 Z 7II NEFs (16.8 and
+19.7 against 12.5) and on the synthetic image scenes (162 at ISO 100). With β capped, the
+synthetic motion PSNR rises by +0.005 dB on average (worst run −0.017, best +0.066) and
+ghosting is unchanged, but the static PSNR falls by 0.026 dB on average and up to 0.19 dB
+(image scene `Z72_0027`, 16 frames, ISO 100; worst configuration over seeds −0.18 dB), for
+the same reason as the Sony mask: a tighter noise term rejects more static samples. On K-1 it
+moved the mask by +0.3. Per-variant figures: `results/merge_noise_cap.csv`.
+
+`merge --align-report` gains `fit_alpha`, `fit_beta` (the merge model before the cap) and
+`noise_capped`.
+
+**Camera and emulator.** `camera_glue_harness` (`COMPARE=1`, both CC0 NEFs, 25 checks OK each):
+all full-set and partial hashes unchanged, camera == desktop. `emu/run.sh`: bit-identical to the
+host on the three machines, every recorded hash unchanged. The core text grows by 48 bytes
+(`ps_align.o` 23,602).
+
+## Yield and cancel interval
+
+Before, the merge yielded once per band. At camera size one band runs every frame through
+every kernel, so the longest interval between two `hal.yield` calls was 0.5 G to 4.7 G
+instructions, and between two `hal.cancelled` calls 0.17 G to 0.55 G (cancel was checked
+per frame and per read). Now both passes count their kernel work per row, as an estimate
+of cortex-a7 instructions (`MG_W_*` in `ps_merge.c`, `PSA_W_*` in `ps_align.c`, taken from
+the emulator stage profile and rounded up). Every 2^24 (16.8 M) of it, the core calls
+`hal.yield` and then `hal.cancelled`. The alignment still also polls once per node row.
+A cancel stops the running kernel at that poll, and the band is not emitted.
+
+Polls sit in these places:
+- the merge kernels: guide, statistics, classes, warp, same-site veto, robustness, min
+  filter, accumulation, accumulator clearing and normalisation, all per row; the local
+  motion search per tile; the kernel LUT per class;
+- the alignment: ring conversion per read chunk, node matching per node, the coarse
+  handheld search per node, and the noise-model bins.
+
+Measured with `emu/yield_gap.sh`: cortex-a9 image on `virt` cortex-a7, `-icount shift=0`,
+8256 x 5504 active area, default grid. Only `HEIGHT` was changed.
+
+| case | longest yield interval, before → after (M insn) | longest cancel interval, before → after | yields, before → after | merge M insn, before → after |
+| --- | ---: | ---: | ---: | ---: |
+| fast, 4 frames | 513.0 → 22.4 | 168.3 → 19.9 | 134 → 4,601 | 41,565 → 41,294 |
+| adaptive, 4 frames | 1,040.6 → 22.4 | 203.7 → 19.9 | 134 → 6,181 | 83,579 → 83,133 |
+| adaptive, 8 frames | 2,336.8 → 26.3 | 499.7 → 26.3 | 182 → 13,629 | 195,606 → 194,864 |
+| fast, 16 frames, scale 2 | 2,770.0 → 22.4 | 335.6 → 21.1 | 364 → 37,351 | 472,209 → 471,129 |
+| adaptive, 16 frames, scale 2 | 4,704.4 → 28.6 | 550.7 → 25.1 | 364 → 49,423 | 799,024 → 793,037 |
+
+- All `HASH` lines (RGB, mask, field) of these full-size runs are identical before and
+  after. The merge and align counts did not grow (−0.8 % to −0.1 %). The core already
+  checked cancel per read, so the counts changed only through code generation.
+- At 640 rows, the default of `yield_gap.sh`, the merge intervals are the same as at
+  full size. Results: 21.8 / 26.3 / 21.9 / 28.7 M for fast 4, adaptive 8, fast 16 x2 and
+  adaptive 16 x2.
+- Desktop-only `handheld` mode, 4 frames, 640 rows: 1,106 M → 26.4 M. The coarse search
+  per node row had been the longest interval.
+- The local motion search (off in the camera) polls once per searched tile. The emulator
+  burst is static, so no tile is searched there, and that interval is not measured.
+- Merge and alignment output is unchanged. Small emulator burst: every `HASH` line is
+  still bit-identical on the three runs. Camera glue harness: the full-set and partial
+  hashes are unchanged. Cancel at 10 % returns `MERGE_CANCELLED` with no file. Cancel at
+  50 % returns `MERGE_CANCELLED` and deletes the `.TMP`.
+- `test_core_merge` has a new check. In a one-band merge, the merge must yield inside the
+  band (141 yields). A cancel seen at yield 2 must return `PS_ERR_CANCELLED` with no
+  further yield and no row emitted. The old code fails this check.
+
 ## What is not verified
 
+- The cost of the extra yields on the camera. Each one is `merge_sleep(1)`, whose tick length
+  is not measured. A merge now yields about every 16 M instructions (up to 49,423 times for
+  16 frames at scale 2). If one tick is long, `MG_POLL_WORK`/`PSA_POLL_WORK` can be raised:
+  the interval scales with it.
 - Nothing ran on a Z 7II or in a Z 7II firmware emulator (the Cortex-A emulator runs only the
   core). Camera speed, memory headroom and card
   throughput are unknown for every mode, including `legacy` against its published 4/8 min.
-- No real pixel-shift NEF series exists for these tests. The bench input is four copies of
+- No real Z 7II pixel-shift NEF series exists for these tests; real-sensor alignment is
+  checked only on other bodies' CC0 series wrapped into Z 7II NEFs ([Real-data alignment
+  regression](#real-data-alignment-regression)), and image quality not at all on real data. The bench input is four copies of
   one NEF (zero displacement), and every quality figure is against synthetic ground truth
   with an approximate noise model. Sections 2–5 use a single seed; the held-out check adds seeds 2–6 and a second image scene, still synthetic, at 8 and 16 frames only
   (4 and 32 frames, the full size and the ±8/±24 px handheld runs were not re-checked).
 - The causes of the high-ISO loss and of the scale-1 drop at 16/32 frames were isolated
   (gaps G2 and G3), but only on synthetic data.
+- The alignment noise cap uses published measurements of one Z 7II at each ISO, not of the
+  camera at hand, and was checked only on other bodies' frames (Sony A7R III, Pentax K-3 III)
+  wrapped as Z 7II NEFs. The trigger (a quarter of the nodes) and the factor 4 were set on
+  those cases and on the synthetic matrix. The merge's own model has only its slope capped
+  (α ≤ 4 × the profile), so on such scenes it can still be up to about 8 times the real noise
+  (K-3: 14.0 against 1.7–2.6 from frame pairs), and β is not capped.
+- Ghosting on real moving content is checked only on K-1 (clouds, river, bare branches, a
+  drifting series that is not a pixel-shift pattern). The K-3 and Sony series are static, so
+  no real pixel-shift series with moving foliage was available. On static real scenes with
+  little texture the robustness rejects samples through `rob_s1` (Sony static mask 234 of 255,
+  [Merge noise cap](#merge-noise-cap)); this is not changed.
 - β comes from the darkest blocks. It is an upper bound: right where the
   frame has flat dark areas, not resolvable (floor 0.25 DN²) where the darkest areas are
   hundreds of DN above black, and still too high where the darkest areas are textured
@@ -1147,6 +1400,8 @@ ISO 1600 scale 2 is 1.1 dB below scale 1.
 | `betafix_matrix.csv` | `adaptive` and `handheld`, every run of sections 2–4, before and after the dark-signal β fit: β, PSNR (all, static, motion, BL), MTF50, alignment, ghosting |
 | `motion_local_matrix.csv` | `adaptive` and `handheld` before and after the local motion search, every run of sections 2–4 plus 20 motion runs (4/8/16/32 frames, ISO 100/1600, chart and image, both patterns), with `reference` |
 | `motion_ablation.csv` | the robustness experiments of [Local motion compensation](#local-motion-compensation) and the `reference` ablation (S switch, fallback, global flow) |
+| `align_noise_cap.csv` | Alignment noise cap: per variant (cap always on with K = 2, 4, 8; cap when starved, kept), mode and metric, the change against the core without the cap over the 360-run synthetic matrix (mean, worst configuration mean over seeds 1–3, worst run) |
+| `merge_noise_cap.csv` | Merge noise cap: mask statistics per real-data case and variant (no cap, α cap kept, α and β caps with K = 4, 2, 1, the `rob_s1` diagnostic), and the synthetic changes of the rejected β cap over the 360-run matrix |
 | `gapfix_steps.csv` | `adaptive` per step for every small-chart and image run: before, G2 alone (rejected), G1 alone, G1 + G2 (final) |
 
 In the CSV files, the `run` column encodes the frames, scale, ISO and motion flag
@@ -1166,3 +1421,34 @@ sections 2–4 (no configuration loses more than 0.3 dB, alignment and MTF50 not
 5. Held-out validation on seeds 2–6 and `Z72_0027.NEF`; bench re-run on an idle machine.
 6. Local motion search made opt-in (`ps_params.local_motion`, default 0), because it did not
    hold on held-out data.
+7. (2026-12-12, tool only, merge output unchanged) `wrap` command, `merge --align-report`
+   and `scripts/realdata_regression.sh`: real-data alignment regression on CC0 Sony and
+   Pentax pixel-shift raws; reproduces the K-3 alignment failure.
+8. (2026-12-12, merge output unchanged) No silent single-frame output: `ps_job.frames_aligned`
+   (set by `ps_align`); the camera fails with `MERGE_ALIGN_ERROR` and its own label when no
+   frame besides the reference aligns, and saves with "Saved, not all frames aligned" when
+   some do; desktop `merge` exits 3 in the first case and reports `frames_aligned` in
+   `--bench-json`/`--bench-csv`. Emulator hashes, full-set harness hashes and the real-data
+   regression counts unchanged (CAMERA_INTEGRATION.md, "Alignment status").
+9. (2026-12-12, camera glue only, merge output unchanged) Robustness checks: memory
+   pre-flight before any card access, every frame's ISO, exposure time, aperture, focal
+   length and lens checked against frame 0 (`MERGE_SERIES_ERROR`), distinct memory, card
+   read and series labels, no "Saved without lens CA" for the advanced formats, and the
+   progress line now says that leaving the screen cancels. Harness and emulator hashes
+   unchanged (CAMERA_INTEGRATION.md, "Robustness").
+10. (2026-12-13, merge output unchanged) Bounded yield and cancel interval. Both passes poll
+    `hal.yield` and `hal.cancelled` per 16.8 M instructions of estimated work instead of
+    once per band. The longest interval at camera size went from 0.5–4.7 G to 22–29 M
+    instructions. `emu/yield_gap.sh` and the interval lines of `emu/run.sh` measure it. All
+    emulator and harness hashes are unchanged ("Yield and cancel interval").
+11. (2026-12-13) Alignment noise cap: the ISO fallback is now a cited Z 7II noise profile, and
+    the alignment line is capped at 4 times it when fewer than a quarter of the nodes pass
+    the texture test. K-3 III real-data cases 0/3 → 3/3 aligned; synthetic matrix and harness
+    hashes unchanged; emulator `adaptive` RGB and field hashes changed through the fallback
+    ("Alignment noise cap"). `merge --align-report` gains `align_alpha`, `align_beta` and
+    `align_capped`.
+12. (2026-12-13) Merge noise cap: the slope α of the merge's noise model is capped at 4 times
+    the Z 7II profile. K-3 III real data α 14.5–18.3 → 14.0, robustness mask in static areas
+    unchanged; synthetic matrix identical; a β cap was rejected (static PSNR up to −0.19 dB).
+    `merge --align-report` gains `fit_alpha`, `fit_beta` and `noise_capped` ("Merge noise
+    cap").

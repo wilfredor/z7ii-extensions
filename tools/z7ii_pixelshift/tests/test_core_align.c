@@ -352,6 +352,23 @@ static int run_case(const case_t *tc, double *worst_out)
         *worst_out = 0;
         goto out;
     }
+    /* frames_aligned: every frame not expected invalid, the reference included; with none
+     * besides the reference ps_align must return PS_ERR_ALIGN (the glue then saves nothing). */
+    unsigned want_aligned = tc->frames;
+    for (unsigned f = 1; f < tc->frames; ++f) want_aligned -= (tc->expect_invalid >> f) & 1u;
+    if (job.frames_aligned != want_aligned) {
+        printf("  frames_aligned %u, expected %u\n", job.frames_aligned, want_aligned);
+        fail = 1;
+    }
+    if (want_aligned == 1) {
+        printf("  %-14s rc=%d (expect %d), frames_aligned=%u/%u\n", tc->name, rc, PS_ERR_ALIGN,
+               job.frames_aligned, tc->frames);
+        if (rc != PS_ERR_ALIGN) fail = 1;
+        for (unsigned f = 1; f < tc->frames; ++f)
+            if (job.field[f].valid) { printf("    frame %u should be invalid\n", f); fail = 1; }
+        *worst_out = 0;
+        goto out;
+    }
     if (rc != PS_OK) { printf("  ps_align rc=%d\n", rc); fail = 1; goto out; }
     if (arena.peak > need) { printf("  arena peak %zu > ps_align_memory %zu\n", arena.peak, need); fail = 1; }
     ps_state *st = (ps_state *)job.state;
@@ -480,6 +497,11 @@ int main(void)
     /* frame 2 sees an unrelated part of the scene (far outside the search range) */
     cases[nc] = (case_t){ "unrelated", 3, { { 0 } }, 0.5, 9, 0, 2, 4, 0, 0.05, 0, 4u };
     cases[nc].mot[1] = (motion_t){ 0.25, -0.75, 0, 0, 0, 0 };
+    cases[nc].mot[2] = (motion_t){ 211.0, -157.0, 0, 0, 0, 0 };
+    ++nc;
+    /* no frame besides the reference aligns: PS_ERR_ALIGN, frames_aligned 1 */
+    cases[nc] = (case_t){ "none-aligned", 3, { { 0 } }, 0.5, 9, 0, 2, 4, 0, 0.05, 0, 6u };
+    cases[nc].mot[1] = (motion_t){ -187.0, 143.0, 0, 0, 0, 0 };
     cases[nc].mot[2] = (motion_t){ 211.0, -157.0, 0, 0, 0, 0 };
     ++nc;
 

@@ -23,8 +23,36 @@ Two rows were added to the merge **Output format** page, after the four legacy f
 - The scale follows the legacy rule: ×2 for 16 and 32 frames, ×1 for 4 and 8.
 - Output: `X:\Synthesis\PSnnnnnn.DNG`, written through `PSnnnnnn.TMP` and renamed, like the
   other formats. It is LinearRaw 16-bit RGB, black 0, white 65535, written by `core/ps_dng.c`.
-- The result screen says "Saved without lens CA", because ps_core does not apply the lateral
-  CA profile (`*ca_status = MERGE_CA_NO_PROFILE`).
+- On success the result screen says "Saved to memory card". ps_core does not use the lateral
+  CA profile, so `*ca_status = MERGE_CA_NOT_USED` (appended to the CA status enum) and the
+  menu treats it like `MERGE_CA_APPLIED`. Before this, `MERGE_CA_NO_PROFILE` made every
+  advanced merge say "Saved without lens CA", which read like a missing correction.
+- Frames that do not align are left out of the merge (`ps_job.frames_aligned`, returned by
+  `merge_write_image` in `*used`). The result screen then shows:
+  - no frame besides the reference aligned: "Frames not aligned, not saved"
+    (`MERGE_ALIGN_ERROR`), second line `1/N`; nothing is written;
+  - some but not all aligned: "Saved, not all frames aligned", second line `used/N`
+    (instead of `100%`).
+- Robustness checks, each with its own result label (all formats unless noted):
+  - **memory pre-flight** (advanced formats): before any card access, the smallest arena
+    must fit pool 0 (see "Memory"), else `MERGE_MEMORY_ERROR`, "Not enough memory". The
+    legacy formats also map their `MERGE_MEMORY_ERROR` to this label;
+  - **mismatched series**: `merge_prepare` reads ISO, exposure time, aperture, focal length
+    and lens model from the Exif IFD of every frame and refuses the set with
+    `MERGE_SERIES_ERROR` (0x113), "Shooting settings differ", unless all match frame 0
+    byte for byte (or are absent in all). Before, only frame 0 was read and its values were
+    used for every frame (DNG tags, and ISO/exposure in each frame's `ps_frame_info` for
+    the core's noise model);
+  - **card read**: `MERGE_FILE_ERROR` (a NEF that cannot be found, opened or read) shows
+    "Memory card read error" instead of the generic "Merge failed";
+  - **leaving the progress screen cancels the merge** (`merge_stop_requested`, `job.c`: any
+    other menu page, playback or shooting). The line under the percentage, formerly "Please
+    stay on this screen", now says "Leaving this screen cancels".
+  - No battery pre-flight. The snapshot that `battery_percent` reads (`0x103f9a2b`) could be
+    reused without new addresses, but there is no measured basis for a threshold (merge
+    energy on the camera is unknown), the zh labels would need 电/電, which the stock face
+    lacks (`battery_percent/glyphs.h` supplies them), and a power-off already cancels the
+    merge and deletes the `.TMP` (`z72_photo_powering_off` in `merge_stop_requested`).
 - `PS_ALG_HANDHELD` is not offered. Its alignment alone needs about 12.7 MB (see the memory
   table).
 
@@ -39,8 +67,20 @@ Two rows were added to the merge **Output format** page, after the four legacy f
 - With six rows, the page uses layout `0x1187c550`. This is the layout upstream uses for its
   six-row "Start delay" page (`pixel_shift/menu.c`, `pages[DELAY]`); the four-row layout was
   `0x1187c530`. **Unverified on hardware for this page.**
-- Labels are ASCII in all three languages (en, zh-Hans, zh-Hant), so no new glyphs are needed
-  from the native font or `menu_font`.
+- The format labels are ASCII in all three languages (en, zh-Hans, zh-Hant). The two alignment
+  status labels are translated like the other result labels (照片未对齐，未保存 / 已保存，有照片未对齐;
+  相片未對位，未儲存 / 已儲存，有相片未對位) and use only characters that the upstream labels of
+  this menu already use in the same language, so no new glyphs are needed from the native font
+  or `menu_font`.
+- The robustness labels reuse upstream wording or characters of rows drawn with the stock face
+  (no `menu_font` fallback row), checked by script:
+
+  | English | zh-Hans | zh-Hant | Source of the characters |
+  |---|---|---|---|
+  | Not enough memory | 内存不足 | 記憶體不足 | `ftp_upload/menu.c` ("4 MiB 内存不足") |
+  | Memory card read error | 存储卡读取错误 | 記憶卡讀取錯誤 | `ftp_upload/menu.c`, same text |
+  | Shooting settings differ | 照片拍摄设定不同 | 相片拍攝設定不同 | this menu, `custom_disp` (拍摄信息), `ftp_upload` (网络设定, 同名) |
+  | Leaving this screen cancels | 退出此页后停止合成 | 離開此畫面後停止合成 | this menu, `tracking_reacquire` (后/後), `movie_raw` (停止录制) |
 
 ## Files
 
@@ -48,11 +88,12 @@ Two rows were added to the merge **Output format** page, after the four legacy f
 |---|---|
 | `extensions/plugins/pixel_merge/advanced.h` | **New.** HAL glue: `ps_source`, `ps_sink`, `ps_hal`, arena, `merge_write_advanced`. The arena ladder runs twice, first with `motion_pairs = 1`, then with 0 (see Memory). `local_motion` stays at its default 0. Lens metadata: `adv_dng_meta` fills the lens fields of `ps_dng_meta` and calls `ps_lens_apply`; `adv_lens_names` normalises the names for the legacy DNG. |
 | `extensions/plugins/pixel_merge/output.c` | Includes `advanced.h`; dispatches the two new formats right after `merge_output_paths`; `merge_color.black4[4]` keeps the four RGGB MakerNote black levels (the legacy code averaged G1/G2); two extensions added, with a static assert. The legacy `MERGE_DNG` branch calls `adv_lens_names(&metadata)` before `merge_dng_header`. |
-| `extensions/plugins/pixel_merge/metadata.h` | The tag reader is shared (`merge_read_tags`, same rules; non-ASCII tags may have count × size = the table size, so LensSpecification's 4 rationals fit). Six extra tags (0x10e, 0x13b, 0x8298, 0xA431, 0xA432, 0xA435) are read with the first frame into the module-static `merge_extra[6]` (390 bytes of BSS, not on the stack), spaces trimmed. The legacy TIFF/JPEG/DNG writers never see them. |
-| `extensions/plugins/pixel_merge/pixel_merge.h` | `MERGE_DNG_FAST`, `MERGE_DNG_ADAPTIVE` added before `MERGE_FORMAT_END`. |
-| `extensions/plugins/pixel_merge/menu.c` | Two labels × 3 languages, two actions, `formats[]`/`actions[]` with a static assert, six-row layout. |
+| `extensions/plugins/pixel_merge/metadata.h` | The tag reader is shared (`merge_read_tags`, same rules; non-ASCII tags may have count × size = the table size, so LensSpecification's 4 rationals fit). Six extra tags (0x10e, 0x13b, 0x8298, 0xA431, 0xA432, 0xA435) are read with the first frame into the module-static `merge_extra[6]` (390 bytes of BSS, not on the stack), spaces trimmed. The legacy TIFF/JPEG/DNG writers never see them. Series check: `merge_read_series` reads the five series fields of frames 1.. into the module-static `merge_series_scratch` (1,112 bytes of BSS), `merge_same_series` compares them with frame 0. |
+| `extensions/plugins/pixel_merge/pixel_merge.h` | `MERGE_DNG_FAST`, `MERGE_DNG_ADAPTIVE` added before `MERGE_FORMAT_END`. `MERGE_ALIGN_ERROR` (0x112) and `MERGE_SERIES_ERROR` (0x113) appended to the status codes, `MERGE_CA_NOT_USED` to the CA status. `merge_write_image` has a `*used` output; `merge_status` has `used` and `frames`. |
+| `extensions/plugins/pixel_merge/job.c` | The worker stores `used` and the set size for the result screen; both reset in `merge_output`. `merge_stop_requested` documents that leaving the progress screen cancels. |
+| `extensions/plugins/pixel_merge/menu.c` | Format labels: two labels × 3 languages, two actions, `formats[]`/`actions[]` with a static assert, six-row layout. Alignment status: two labels × 3 languages appended after them, chosen from `result` / `used` / `frames`; `used/N` on the second line. Robustness: three labels × 3 languages appended (memory, card read, series), the "stay" line reworded. |
 | `extensions/build_modules.py` | `pixel_merge/core/ps_{common,align,merge,dng,lens}.c` added to `z72_pixel_merge`. |
-| `tools/z7ii_pixelshift/scripts/camera_glue_harness/` | **New.** Host harness (`run.sh`, `harness.c`, `harness.h`, `tailhash.c`) used for the checks below. Not part of ctest. `HARNESS_HEADER_OUT=path` saves the DNG header; `harness dng N NEF` runs the legacy DNG writer. |
+| `tools/z7ii_pixelshift/scripts/camera_glue_harness/` | **New.** Host harness (`run.sh`, `harness.c`, `harness.h`, `tailhash.c`) used for the checks below. Not part of ctest. `HARNESS_HEADER_OUT=path` saves the DNG header; `harness dng N NEF` runs the legacy DNG writer; `harness ALG N NEF NEF_1 ...` reads frames 1.. from other NEFs. `run.sh` ends with the robustness checks (`ROBUST_CHECK=0` skips them; `exif_patch.py` writes the changed-Exif copies) and the alignment status check (`ALIGN_CHECK=0` skips it). |
 | `extensions/plugins/pixel_merge/core/` | The shared core (DESIGN.md). `ps_params` has `motion_pairs` (default 1) and `local_motion` (default 0) in former padding; `sizeof(ps_params)` stays 64 and no other offset moves. The glue sets neither. `ps_lens.{h,c}` (MIT) and the generated table `ps_lens_db.h` (**CC BY-SA 3.0**, Lensfun-derived); `ps_dng.{h,c}` has optional lens and serial fields ([LENS_METADATA.md](LENS_METADATA.md)). |
 
 ## The glue (`advanced.h`)
@@ -105,14 +146,16 @@ them: `merge_sources`, `merge_read_lossless`, `merge_codes`, `merge_huffman`, `m
 | Field | Implementation |
 |---|---|
 | `ticks_us` | `merge_tick() * 1000` (tick `0x1062e59d`, ms). Only used for profiling, and the glue passes no profile. |
-| `cancelled` | the worker's `stop_requested` = `merge_stop_requested` (cancel flag, power-off, menu left). |
+| `cancelled` | the worker's `stop_requested` = `merge_stop_requested` (cancel flag, power-off, menu left). The core checks it with every yield and before every frame read, so a cancel is seen within one yield interval (below). |
 | `progress` | core permille → menu percent with `merge_ratio`: alignment 0–400 → 5–24 % ("Aligning frames"), merge 400–1000 → 25–97 % ("Merging and writing"). 98/100 % at close/rename, as legacy. |
-| `yield` | `merge_sleep(1)` (`0x103dc539`). |
+| `yield` | `merge_sleep(1)` (`0x103dc539`). The core calls it once per node row in the alignment and, in both passes, whenever about 16.8 M instructions of estimated kernel work have built up (`MG_POLL_WORK`, `PSA_POLL_WORK`), so a merge no longer runs a whole band (up to 4.7 G instructions) without yielding. Longest measured interval: 28.7 M instructions (RESULTS.md, "Yield and cancel interval"). |
 
 ### Frame info and initial guess
 - Geometry comes from `nef_file.h`: 8288 × 5520, active area at 16/8, 8256 × 5504.
 - `white` = 16383. `black[4]` are frame 0's MakerNote values. `merge_prepare` already
-  requires every frame to have the same R / mean G / B black levels.
+  requires every frame to have the same R / mean G / B black levels, and now the same ISO,
+  exposure time, aperture, focal length and lens model, so frame 0's ISO and exposure are
+  valid for every `ps_frame_info`.
 - `wb_q10` holds the multipliers relative to green: `merge_ratio(wb*1024, wb_G)`.
 - `recorded_dx/dy_q8` = MakerNote 0x54 position in sixteenths (`merge_position_axis`) × 16.
 - `init_dx/dy_q8`:
@@ -120,13 +163,20 @@ them: `merge_sources`, `merge_read_lossless`, `merge_codes`, `merge_huffman`, `m
     desktop `nominal_shift`);
   - replaced by the recorded 0x54 difference when both frames have it and it is within
     1 raw px of nominal, as in `merge_align` and the desktop `burst_initial_guess`.
-- `PS_ERR_ALIGN` (no frame could be aligned) fails the merge with "Merge failed". The desktop
-  tool instead writes the reference frame only, with a warning. The camera has no way to show
-  that warning, so it does not save a single-frame image under a pixel-shift name.
+- `PS_ERR_ALIGN` (no frame besides the reference aligned) fails the merge with
+  `MERGE_ALIGN_ERROR` and its own label. A DNG of the reference frame alone holds nothing the
+  original NEF does not, and under a merge name it would pass for a pixel-shift result, so it
+  is not saved; the failure comes from pass 1, before the output file exists, so nothing is
+  left on the card. The desktop `merge` does the same (exit status 3).
+- With some frames aligned the merge is saved: it is a real merge of the captured frames,
+  only with less resolution and noise gain than the full set, and dropping it would lose
+  usable data. The result screen says so ("Saved, not all frames aligned", `used/N`).
 
 ### Order of operations (`merge_write_advanced`)
-1. `merge_prepare` (legacy) has already run: layout, colour, metadata and per-frame position.
-   `merge_output_paths` (legacy) has already run too.
+0. `merge_write_image` runs the memory pre-flight (`adv_preflight`) before `merge_prepare`:
+   if the smallest arena cannot fit, `MERGE_MEMORY_ERROR` with no file opened.
+1. `merge_prepare` (legacy) has already run: layout, colour, metadata, per-frame position and
+   the series check. `merge_output_paths` (legacy) has already run too.
 2. Glue buffer from `nx_alloc`: input (`MERGE_INPUT_BYTES`), lossless checkpoints, DNG header
    scratch (`ps_dng_header_bytes`, about 1.7–2.4 KB).
 3. Arena: see "Memory" below. If none fits: `MERGE_MEMORY_ERROR`, nothing written.
@@ -144,6 +194,7 @@ Error mapping:
 | `PS_ERR_CANCELLED` | `MERGE_CANCELLED` |
 | `PS_ERR_READ` | the reader's own status, or `MERGE_FILE_ERROR` |
 | `PS_ERR_WRITE` | `MERGE_OUTPUT_ERROR` |
+| `PS_ERR_ALIGN` | `MERGE_ALIGN_ERROR` (no file created) |
 | anything else | `MERGE_LAYOUT_ERROR` |
 
 ## Lens metadata
@@ -275,6 +326,14 @@ The glue adds:
   decides.
 - If no band height fits, the merge fails cleanly with `MERGE_MEMORY_ERROR` before anything
   is written.
+- Pre-flight (`adv_preflight`, before any NEF is opened): `ps_job_memory` depends only on the
+  frame geometry, which is fixed, so the smallest arena of the ladder (without motion pairs)
+  is known up front. The largest block must hold it, and the free bytes must hold it plus
+  the glue input buffer and lossless checkpoints for an all-lossless series (the DNG header,
+  a few KiB, is left to the later checks) plus `ADV_POOL_RESERVE`. That is the same
+  condition the ladder applies after the glue allocation, so the pre-flight only refuses
+  sets the ladder would refuse later, after reading every NEF header (harness: adaptive ×4
+  refused at 10 MiB both ways, merged at 12 MiB with 8-row bands).
 - Smallest arenas, at band 8: 6.8 MB (fast ×1) and 10.8 MB (adaptive ×2 without motion
   pairs; 10.7 MB in the first core version). The legacy merge already runs with about
   11 MB.
@@ -305,6 +364,8 @@ change.
 | Reader equivalence | `camera_glue_harness/run.sh` on `Z72_0027.NEF` (lossless) and `Z72_0031.NEF` (packed), 4 frames | 232 `adv_read_rows` calls (forward chunks, overlapping bands with halos, rows outside the strip, random jumps, frames interleaved) compared byte for byte with the desktop `nef_read_rows`: **0 mismatches** for both |
 | End-to-end vs desktop tool | harness `merge_write_image(MERGE_DNG_FAST/ADAPTIVE)` vs `z7ii-pixelshift merge --files N×4 --algorithm …`, FNV-1a 64 of the DNG pixel data (`COMPARE=1`) | identical: lossless fast ×1 `7c1092be1178b1cb`, lossless adaptive ×1 `5dcf83c0cbd1e5ab`, packed fast ×1 `819e782fb91664b1`, packed adaptive ×1 `81e2a6a3301cc419`. `fast` hashes have not changed since the first version (which also matched lossless fast ×2 with 16 frames, per-call open path, `27e6ebf1932533a4`); the `adaptive` hashes changed with the gap fixes and with the β fit (the β of the real frames changed), never with the local search (identical frames: no tile is searched), the lens metadata or the per-shot lens data. Camera and desktop headers differ only in the Software string; the lens tags, OpcodeList3 included, are compared by `lens_tags.py` and identical for both samples. With the Viltrox 14 mm copy of `Z72_0031.NEF` (f/8): same pixel hashes, header 2,156 / 2,160 bytes, OpcodeList3 = FixVignetteRadial (flags 1, 56 parameter bytes) + WarpRectilinear2 (flags 1, 176 parameter bytes), 268 bytes, byte-identical to the desktop tool's. With a Viltrox 35 mm copy (f/1.2): same pixel hashes, header 1,964 / 1,968 bytes, OpcodeList3 = FixVignetteRadial only, 76 bytes, byte-identical to the desktop tool's. DNGBackwardVersion 1.3.0.0. |
 | Band ladder | harness with pool 0 reporting a given free size (`HARNESS_POOL_FREE`, MiB; arenas in 10^6 bytes) | fast: 16 / 12 / 9 MB → band 32 / 16 / 8, 5 MB → `MERGE_MEMORY_ERROR` (0x10e), nothing written. Adaptive ×1 (packed, 4 frames): 16 MiB → band 16 with pairs (14.6 MB arena), 14 and 13 MiB → band 8 with pairs (11,505,600 bytes), 12 MiB → band 8 without pairs (9,450,112), 11 and 10 MiB → `MERGE_MEMORY_ERROR`; pixel hash the same in every successful case (identical frames, so the motion test never fires). In the first core version adaptive band 8 needed 9.3 MB, which would still have fitted at 11 MiB. |
+| Alignment status | `camera_glue_harness/run.sh` step 4 (`COMPARE=1`, 4 frames, both NEFs): frame 0 = the NEF, other frames = `SYN_00.NEF` of `z7ii-pixelshift synth --scene chart` (another scene) | None aligned: `status=0x112` (`MERGE_ALIGN_ERROR`), `used=1/4`, nothing written, no file created; desktop `merge` exit 3. Last frame from the chart: `status=0`, `used=3/4`, pixel hash camera == desktop: packed fast `788219f7c827ccf4`, packed adaptive `fa091a2668245535`, lossless fast `2e3058a518690cbf`, lossless adaptive `1a620a72fe97d096` (the lossless run mixes lossless and packed frames). Full-set hashes unchanged. |
+| Robustness | `camera_glue_harness/run.sh` step 5 (`ROBUST_CHECK=1`, default), 4 frames, both NEFs, with `COMPARE=1` | 21 cases OK per NEF. Pool 4 MiB (fast, adaptive) and 10 MiB (adaptive): `status=0x10e`, `opens=0 reads=0`. Pool 12 MiB: `status=0`, band 8, pixel hash unchanged; pool 1 GiB: hash unchanged. Last frame a copy with ISO, exposure time, aperture, focal length or lens model changed (`exif_patch.py`): `status=0x113`, written 0, for fast, adaptive and legacy DNG. Missing frame file: `status=0x10c`. Every successful advanced run reports `ca=4` (`MERGE_CA_NOT_USED`). Full-set and alignment-status hashes unchanged. Module objects: all features except `movie_open_gate` (its `-Werror` failure predates this) compile with the module flags; `ld.lld --no-undefined` then reports only `__aeabi_memcpy` from `sdk/core/subject_af_peer.c` and `pixel_shift/capture.c`, the same at HEAD with this toolchain; with a stand-in for that symbol the link passes, BSS +1,152 bytes. |
 | Cancel | harness cancel at 10 % (alignment) and 50 % (merge) | `MERGE_CANCELLED` (0x110). At 10 %: no file created. At 50 %: `.TMP` deleted. |
 | Stack | `-fstack-usage` | `merge_write_image` 2,688 B (unchanged from upstream), `merge_write_advanced` 112 B, `ps_merge` 848 B, `mg_band` 384 B, `mg_veto` 168 B, `psa_noise_estimate` 1,184 B (two 64-entry int64 arrays for the consensus noise fit), `psa_frame_pass` 592 B, `ps_align` 440 B. Deepest chain: `merge_write_image` → `merge_write_advanced` → `ps_align` → `psa_noise_estimate` → `psa_noise_fit` → `psa_noise_iso`, about 4.5 KB; the merge path with the reader about 4.4 KB (estimated from the per-function figures). Legacy (`merge_align` path) about 3.7 KB, plus the native file calls in both. The native task stack size is not known. |
 
@@ -316,7 +377,9 @@ finishes exactly like the desktop tool. They say nothing about image quality.
 
 - Anything on hardware:
   - the six-row layout `0x1187c550` on this page;
-  - the labels;
+  - the labels, including the alignment status, memory, card read and series labels, the
+    reworded "Leaving this screen cancels" line (longer than the old one in all three
+    languages) and the `used/N` second line;
   - task stack headroom;
   - the pool 0 query in menu/playback state and the heap actually free there;
   - the behaviour of `nx_alloc` near exhaustion.
@@ -327,8 +390,8 @@ finishes exactly like the desktop tool. They say nothing about image quality.
   - The camera is much slower. The legacy 4-frame TIF already takes about 74 s there
     (project figure).
   - ps_core's per-sample work (2×2 or 3×3 window, robustness and tensor in adaptive) is
-    several times the legacy work, so expect minutes to tens of minutes. The "Please stay on
-    this screen" and standby refresh logic (`menu_watcher`) is unchanged and applies.
+    several times the legacy work, so expect minutes to tens of minutes. The "Leaving this
+    screen cancels" line and the standby refresh logic (`menu_watcher`) apply.
 - I/O amplification on the card: 2.1× (packed) to 2.9× (lossless) at band 64, versus about
   1× for legacy. A row cache in the glue, or larger bands, would reduce it, but either costs
   memory.

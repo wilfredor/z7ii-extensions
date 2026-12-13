@@ -133,4 +133,13 @@ if(TARGET z7ii-pixelshift)
              $<TARGET_FILE:z7ii-pixelshift>)
     set_tests_properties(e2e_small PROPERTIES TIMEOUT 1800)
   endif()
+  # Real-data alignment regression on public CC0 pixel-shift raws of other cameras (needs
+  # LibRaw; raw files from a local cache, downloaded only with Z7PS_REALDATA_DOWNLOAD=1;
+  # exit 77 = skipped): opt in.
+  option(Z7PS_REALDATA "add the real-data alignment regression (scripts/realdata_regression.sh)" OFF)
+  if(Z7PS_REALDATA)
+    add_test(NAME realdata_regression COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/scripts/realdata_regression.sh
+             $<TARGET_FILE:z7ii-pixelshift>)
+    set_tests_properties(realdata_regression PROPERTIES TIMEOUT 3600 SKIP_RETURN_CODE 77)
+  endif()
 endif()

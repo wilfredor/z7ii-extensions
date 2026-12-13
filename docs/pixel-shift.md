@@ -81,7 +81,7 @@ Go to **Photo Shooting Menu → Pixel shift shooting → In-camera merge** and s
 | JPEG | 14-bit uncompressed or a 14-bit lossless compressed series from an earlier version | Full-resolution 8-bit sRGB JPEG with available EXIF and orientation |
 | DNG | 14-bit uncompressed or a 14-bit lossless compressed series from an earlier version | Uncompressed 16-bit linear RGB DNG with the as-shot white balance available for editing |
 
-The camera aligns the originals before merging. With 4 or 8 shots it produces an 8256 × 5504 image, and with 16 or 32 shots it produces a 16512 × 11008 image. The result is saved in `Synthesis` at the root of the card holding the originals. A message below the percentage asks you to stay on the progress screen. Press MENU or tap the back button in the top-right corner to cancel.
+The camera aligns the originals before merging. With 4 or 8 shots it produces an 8256 × 5504 image, and with 16 or 32 shots it produces a 16512 × 11008 image. The result is saved in `Synthesis` at the root of the card holding the originals. The message below the percentage says that leaving the progress screen cancels the merge: opening another menu page, playback or shooting stops it and deletes the unfinished file. Press MENU or tap the back button in the top-right corner to cancel. A series whose shots differ in ISO, shutter speed, aperture, focal length or lens is not merged.
 
 On-camera merge of a four-shot series took **74.411 seconds** for TIF and **75.011 seconds** for NEFX.
 

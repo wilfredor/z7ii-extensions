@@ -101,17 +101,25 @@ last column is the first version of the core, before the gap fixes G1/G2 of RESU
 
 | case | image | align (M insn) | merge (M insn) | merge, first core version |
 | --- | --- | ---: | ---: | ---: |
-| fast, 4 frames, scale 1, 256 x 192 | cortex-a7 | 16.1 | 45.2 | 45.1 |
-| adaptive, 4 frames, scale 1 | cortex-a7 | 35.6 | 120.0 | 119.6 |
-| fast, 16 frames, scale 2, 512 x 384 out | cortex-a7 | 74.6 | 502.5 | 506.2 |
-| adaptive, 16 frames, scale 2 | cortex-a7 | 171.6 | 864.2 | 797.2 |
-| fast, 4 frames, scale 1 | cortex-a9 on virt a7 | 17.4 | 46.8 | 46.3 |
-| adaptive, 4 frames, scale 1 | cortex-a9 on virt a7 | 37.9 | 122.6 | 120.8 |
-| fast, 16 frames, scale 2 | cortex-a9 on virt a7 | 80.2 | 518.9 | 514.0 |
-| adaptive, 16 frames, scale 2 | cortex-a9 on virt a7 | 182.4 | 911.2 | 800.2 |
+| fast, 4 frames, scale 1, 256 x 192 | cortex-a7 | 15.9 | 45.3 | 45.1 |
+| adaptive, 4 frames, scale 1 | cortex-a7 | 35.5 | 119.8 | 119.6 |
+| fast, 16 frames, scale 2, 512 x 384 out | cortex-a7 | 73.9 | 510.1 | 506.2 |
+| adaptive, 16 frames, scale 2 | cortex-a7 | 170.9 | 864.4 | 797.2 |
+| fast, 4 frames, scale 1 | cortex-a9 on virt a7 | 16.9 | 46.5 | 46.3 |
+| adaptive, 4 frames, scale 1 | cortex-a9 on virt a7 | 37.5 | 122.1 | 120.8 |
+| fast, 16 frames, scale 2 | cortex-a9 on virt a7 | 78.0 | 517.8 | 514.0 |
+| adaptive, 16 frames, scale 2 | cortex-a9 on virt a7 | 180.2 | 904.9 | 800.2 |
 
-- `fast` output is unchanged by every core change since the first version; its counts move by
+- `fast` RGB output is unchanged by every core change since the first version; its counts move by
   up to 1.3 % because the band loop it shares is compiled differently.
+- The bounded yield interval (RESULTS.md, "Yield and cancel interval") changed no hash; it
+  moved the counts by -1.0 % to +1.5 % (before it: align 16.1 / 35.6 / 74.6 / 171.6 M and
+  merge 45.2 / 120.0 / 502.5 / 864.2 M on cortex-a7, 17.4 / 37.9 / 80.2 / 182.4 M and
+  46.8 / 122.6 / 518.9 / 911.2 M for cortex-a9 on virt a7).
+- Under each case, `run.sh` prints the longest interval between two `hal.yield` calls and
+  between two `hal.cancelled` calls. On this small burst they say little (a band is small);
+  `emu/yield_gap.sh` measures them on an 8256-px-wide burst (camera-width bands, default 640
+  rows, `HEIGHT=5504` for a full frame) with the four camera configurations.
 - `adaptive` costs about 9 % more at 16 frames than the first version: the same-site motion
   test of G1. The dark-signal β fit changed the merge counts by at most 0.4 M and the align
   counts by at most 0.1 M.
@@ -123,19 +131,27 @@ last column is the first version of the core, before the gap fixes G1/G2 of RESU
   need grew by 832 and 704 bytes. The moved-tile path is therefore checked only host-side, by
   `ctest` and the eval matrix.
 
-Host `HASH` lines of the current code (gap fixes and β fit in, local search off by
-default). `fast` is unchanged by all of them; the `adaptive` RGB hashes changed
-with the gap fixes and the β fit (before the gap fixes: `2e14643c6cec61db` at 4 frames,
-`8b97c1ca34586dc6` at 16 frames; after the gap fixes, before the β fit: `ef170662bde93d51`,
-`0c784c1e53556208`), the masks and fields did not. The local search did not change any hash on
+Host `HASH` lines of the current code (gap fixes, β fit and the cited noise profile in, local
+search off by default). `fast` RGB is unchanged by all of them; the `adaptive` RGB hashes
+changed with the gap fixes and the β fit (before the gap fixes: `2e14643c6cec61db` at 4
+frames, `8b97c1ca34586dc6` at 16 frames; after the gap fixes, before the β fit:
+`ef170662bde93d51`, `0c784c1e53556208`), the masks and fields did not. The noise profile
+(RESULTS.md, "Alignment noise cap") changed the `adaptive` RGB hashes and all four field
+hashes: this small burst has only one usable noise bin, so its model takes α from the ISO
+fallback, now α = 100/228 instead of 0.5 at ISO 100. Before it: `adaptive` RGB
+`a02db22ceae86801` / `d89f48b94c048935`, fields `c03f84306418ea56`, `02f378ffa84b1d69`,
+`5ea8a278e102e9fd`, `bd4cc48135c392e0`. The displacement error over a 9 × 9 grid against the
+burst's truth is unchanged (0.0295, 0.0326, 0.0295 px) except `fast` 16 frames (0.0234 →
+0.0236 px); the measured centre displacements are identical. The cap itself does not act
+here (all 9 nodes pass the texture test). The local search did not change any hash on
 this burst; with it on, the `adaptive` arena figures were 2352320 / 2051648 and 2571456 /
 2268416:
 
 ```
-HASH fast_f4_s1 ... arena_need=876160 arena_peak=640128 rgb=e0082a6670456fe9 mask=91b53d0c22a8c383 field=c03f84306418ea56
-HASH adaptive_f4_s1 ... arena_need=2351488 arena_peak=2051008 rgb=a02db22ceae86801 mask=91b53d0c22a8c383 field=02f378ffa84b1d69
-HASH fast_f16_s2 ... arena_need=1195136 arena_peak=956736 rgb=fe5ed02facef8720 mask=011842d2afcc0383 field=5ea8a278e102e9fd
-HASH adaptive_f16_s2 ... arena_need=2570752 arena_peak=2267904 rgb=d89f48b94c048935 mask=a937d67bb3d07bd3 field=bd4cc48135c392e0
+HASH fast_f4_s1 ... arena_need=876160 arena_peak=640128 rgb=e0082a6670456fe9 mask=91b53d0c22a8c383 field=61f65f78d667544e
+HASH adaptive_f4_s1 ... arena_need=2351488 arena_peak=2051008 rgb=f9e5924aeea1f91c mask=91b53d0c22a8c383 field=f4363ca7c5fe963e
+HASH fast_f16_s2 ... arena_need=1195136 arena_peak=956736 rgb=fe5ed02facef8720 mask=011842d2afcc0383 field=897b47b934224854
+HASH adaptive_f16_s2 ... arena_need=2570752 arena_peak=2267904 rgb=9b438cabfd945aae mask=a937d67bb3d07bd3 field=ee3b3637d9031642
 ```
 
 The extra `adaptive` merge instructions at 16 frames are the same-site motion test (stage
@@ -247,6 +263,13 @@ z7ii-pixelshift merge --input DIR | --files A.NEF B.NEF ...  --output OUT.dng
 - `--null-output`: runs everything, including DNG generation, but writes no file. Use it
   for timing.
 - Ctrl-C cancels cleanly; a second Ctrl-C exits immediately.
+- Frames aligned (core modes, `ps_job.frames_aligned`, reference included): printed as
+  `N/M frames aligned`, and as `frames_aligned` in `--bench-json` (and the last
+  `--bench-csv` column). Fewer than all frames: a warning, the output merges the aligned
+  frames. None besides the reference: `merge failed: no frame aligned to the reference`, no
+  output file, exit status 3 (the per-frame lines and `--align-report` are still written). The
+  camera fails the same way (`MERGE_ALIGN_ERROR`). `eval` and `bench` keep merging the
+  reference alone, with a warning, and report `frames_used` / `frames_aligned`.
 
 ```
 z7ii-pixelshift synth --output DIR --frames N [--scene chart|image] [--image NEF]
@@ -396,9 +419,66 @@ one directory and point the environment variables below at it; the defaults are
 | `Z7PS_TEMPLATE` | `synth`, `eval`, `bench` (template NEF for synthetic bursts) | `~/z7ii-refs/samples-rpu/Z72_0031.NEF` |
 | `Z7PS_WORK` | temporary files of `test_nef_io`, `test_lens`, `test_lenscal`, `test_core_common` (deleted after use) | `~/z7ii-refs/work`, else `$TMPDIR` or `/tmp` |
 | `Z7PS_E2E_DIR` | `tests/e2e_small.sh` | `~/z7ii-refs/work/integrate` |
+| `Z7PS_REALDATA_DIR`, `Z7PS_REALDATA_WORK`, `Z7PS_REALDATA_DOWNLOAD`, `Z7PS_REALDATA_CASES` | `scripts/realdata_regression.sh` (see below) | `~/z7ii-refs/realdata`, `…/work`, off, all |
 
 Tests that need a sample print a "skipped" line and pass when it is missing, so `ctest`
 passes on a clean checkout without the samples.
+
+## Real-data regression (`wrap`, other cameras' pixel-shift raws)
+
+No public Z 7II pixel-shift series exists, so the alignment is also checked on public CC0
+pixel-shift raws of other bodies, wrapped into Z 7II NEF containers. Desktop only; needs the
+LibRaw build. The merge itself stays Z 7II-only: `wrap` writes ordinary Z 7II NEFs.
+
+```sh
+z7ii-pixelshift wrap --output DIR [--template NEF] [--name P] [--flip auto|none|h|v|hv]
+    [--order auto|0,1,2,3] [--pad mirror|black] [--search PX] [--iso N] [--level-scale S]
+    RAW[@SHOT] ...
+z7ii-pixelshift merge --input DIR --algorithm adaptive --null-output --align-report F.tsv
+```
+
+- Input: any Bayer raw LibRaw decodes. A multi-shot file (Pentax pixel-shift PEF) expands to
+  all its shots; `FILE@N` selects one (LibRaw `shot_select`, the same as `unprocessed_raw -s`).
+- Pixels: the source samples, unchanged except a whole-frame flip, a centre crop or padding
+  to 8256 x 5504 (`mirror`: the source mirrored per CFA plane, default; `black`: black
+  level), and a level gain `(16383 - black) / (white - black)`, which is 1 for 14-bit
+  sources. `--level-scale S` multiplies that gain (a darker exposure at the same black).
+  Nothing is synthesised.
+- Metadata written into the template copy: Exif ISO and RecommendedExposureIndex (the real
+  ISO, or `--iso`), MakerNote 0x3d per-site black, MakerNote 0x0c as-shot WB, MakerNote 0x54
+  position = the Z 7II nominal slot, and IFD0 Artist `wrap FILE sSHOT gGAIN`. `DIR/wrap.tsv`
+  lists per frame the source, shot, ISO, black, source white, gain, WB, flip, pad and the
+  shift the wrapper measured itself (2x2 box SSD over the central 2048 x 2048, ±`--search`
+  px, parabolic sub-pixel).
+- Order: with 4 frames the flip and order that best match the Z 7II pattern (0,0) (-1,0)
+  (-1,+1) (0,+1) are picked from those shifts (`pattern rms` in the log); `--flip`/`--order`
+  force them.
+- `--align-report` (all modes; node figures for the core modes): per frame used or not,
+  nodes accepted/total, fit RMS, global fit translation, centre displacement, ISO, the
+  core's merge noise α/β, the alignment line α/β and `align_capped` (1 when the node weights
+  used the line capped at 4 × the Z 7II noise profile, DESIGN.md), then `fit_alpha`/`fit_beta`
+  (the merge model before its slope cap) and `noise_capped` (1 when α was lowered to
+  4 × the profile). The merge log also prints
+  the nodes and fit of excluded frames.
+
+`scripts/realdata_regression.sh [BIN]` runs the cases of `tests/data/realdata_cases.tsv` on
+the files of `data/realdata_sources.tsv` (raw.pixls.us, CC0, sha256 checked) and fails when
+the aligned count of a mode changes, or when an aligned frame of a `shift_check` case is
+more than 0.35 px from the wrapper's own shift. A `merge` exit status 3 (no frame aligned,
+a 0/3 case) is an expected outcome there, not an error. Raw files are read from
+`Z7PS_REALDATA_DIR` (default `~/z7ii-refs/realdata`) and downloaded (about 760 MB) only
+with `Z7PS_REALDATA_DOWNLOAD=1`; they are never part of the repository. Wrapped NEFs go to
+`Z7PS_REALDATA_WORK` and are deleted after each case; per-frame results are in
+`results.tsv` there. Exit 77 = skipped (no LibRaw, no template or files missing). As a
+ctest: `cmake -DZ7PS_REALDATA=ON`, then `ctest -R realdata` (about 70 s on an M1 with the
+files cached). Results: RESULTS.md, "Real-data alignment regression".
+
+LibRaw (LGPL-2.1 or CDDL-1.0, the user's choice) is an optional, dynamically linked
+dependency of the desktop tool only (Homebrew `libraw` on macOS, `pkg-config libraw`). No
+LibRaw code is copied into this MIT repository and no binary with it is distributed; either
+licence allows that use. Anyone who distributes a binary linked with it must follow the
+LGPL-2.1 (relinkable, licence text and source offer) or the CDDL terms. The camera module
+never uses LibRaw.
 
 ## Test data
 
