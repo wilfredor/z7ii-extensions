@@ -12,6 +12,9 @@
  * Output: FNV-1a 64 of the RGB rows (u16 little endian), of the mask rows and of the fields.
  * Scheduling: the longest interval between two hal.yield calls and between two
  * hal.cancelled calls (from ps_job_prepare to the end of ps_merge), in ticks.
+ * Stack: on the bare-metal target the high-water mark of each core entry is printed as a
+ * STACK line (not compared with the host). 8 and 32 frames repeat the 4- and 16-frame
+ * patterns.
  * Build-time options for emu/yield_gap.sh (the default build is the burst above):
  * EMU_ACT_W / EMU_ACT_H (active area), EMU_TILE (scene repeats every 512 raw px, so its
  * features stay inside a large frame), EMU_GRID_DEFAULT (ps_params_default grid step, not
@@ -284,7 +287,7 @@ static void nominal(unsigned frames, unsigned n, int32_t *dx, int32_t *dy, int32
     static const int32_t half[4][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 1}};   /* half px          */
     unsigned a = n & 3u, h = (n >> 2) & 3u;
     int32_t cx = full[a][0] * 256, cy = full[a][1] * 256;
-    if (frames == 16) { cx += half[h][0] * 128; cy += half[h][1] * 128; }
+    if (frames >= 16) { cx += half[h][0] * 128; cy += half[h][1] * 128; }   /* 8, 32: repeats */
     *dx = -cx; *dy = -cy;                                    /* +1 px command -> d = -1 px */
     *tx = *dx; *ty = *dy;
     if (frames == 4 && n == 2) *tx += 128;                   /* truth 0.5 px off nominal */
@@ -348,11 +351,17 @@ static int run_case(emu_ctx *c, const emu_case *k, uint8_t *mem, size_t mem_size
     g_yield_last = g_poll_last = t0;
     g_yield_gap = g_poll_gap = 0;
     g_yields = 0;
+    uint32_t st_top = p->stack_paint ? p->stack_paint() : 0, st_prep = 0, st_align = 0, st_merge = 0;
     int rc = ps_job_prepare(&job);
+    if (p->stack_used) st_prep = p->stack_used(st_top);
     g_out_width = job.out_width;
+    if (p->stack_paint) st_top = p->stack_paint();
     if (rc == PS_OK) rc = ps_align(&job);
+    if (p->stack_used) st_align = p->stack_used(st_top);
     uint64_t t1 = p->ticks ? p->ticks() : 0;
+    if (p->stack_paint) st_top = p->stack_paint();
     if (rc == PS_OK) rc = ps_merge(&job);
+    if (p->stack_used) st_merge = p->stack_used(st_top);
     uint64_t t2 = p->ticks ? p->ticks() : 0;
     if (t2 - g_yield_last > g_yield_gap) g_yield_gap = t2 - g_yield_last;
     if (t2 - g_poll_last > g_poll_gap) g_poll_gap = t2 - g_poll_last;
@@ -394,6 +403,15 @@ static int run_case(emu_ctx *c, const emu_case *k, uint8_t *mem, size_t mem_size
         out(c, "HASH "); out(c, k->name); out(c, " frame="); put_u64(c, n);
         out(c, " measured_q8="); put_s32(c, mx); out(c, ","); put_s32(c, my);
         out(c, " truth_q8="); put_s32(c, tdx[n]); out(c, ","); put_s32(c, tdy[n]);
+        out(c, "\n");
+    }
+    if (p->stack_used) {
+        /* Bytes of stack below the caller of each core entry, callbacks of this harness
+         * included (emu/stack_hwm.sh compares them with the static bound). */
+        out(c, "STACK "); out(c, k->name);
+        out(c, " prepare="); put_u64(c, st_prep);
+        out(c, " align="); put_u64(c, st_align);
+        out(c, " merge="); put_u64(c, st_merge);
         out(c, "\n");
     }
     if (p->ticks_per_s) {

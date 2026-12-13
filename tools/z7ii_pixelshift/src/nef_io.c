@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: MIT */
+/* This product includes DNG technology under license by Adobe. */
 /* Desktop NEF reader/writer for Nikon Z 7II (hosted C11).
  *
  * Metadata: TIFF walk of IFD0, the full-size raw SubIFD, the Exif IFD and the Nikon
@@ -420,6 +421,14 @@ int nef_read_meta(const char *path, nef_meta *m, char *err, size_t err_len)
         if (ok) {
             double green = 0.5 * (g[2] + g[3]);
             const double rggb[4] = {g[0], g[2], g[3], g[1]};
+            /* The camera glue's range (output.c merge_read_note): each level within 1/8..8 and
+             * R, B at most 4 x green; anything else refuses the file there and here. It also
+             * keeps the Q10 conversion below in range. */
+            for (int c = 0; c < 4; ++c)
+                if (!(g[c] >= 0.125 && g[c] <= 8.0 && rggb[c] <= 4.0 * green)) {
+                    nef_err(err, err_len, "%s: MakerNote white balance (0x0c) out of range", path);
+                    goto done;
+                }
             for (int c = 0; c < 4; ++c)
                 m->info.wb_q10[c] = (uint32_t)(rggb[c] * 1024.0 / green + 0.5);
         }
@@ -474,7 +483,8 @@ int nef_read_meta(const char *path, nef_meta *m, char *err, size_t err_len)
         goto done;
     }
     if (comp == NEF_PACKED14) {
-        if (bps != 14 || (w & 3u) || (uint64_t)row_bytes * hh > sbytes) {
+        /* exactly rows x padded row bytes, as LibRaw and the camera glue require (F14) */
+        if (bps != 14 || (w & 3u) || (uint64_t)row_bytes * hh != sbytes) {
             nef_err(err, err_len, "%s: packed 14-bit strip has an unexpected layout", path);
             goto done;
         }

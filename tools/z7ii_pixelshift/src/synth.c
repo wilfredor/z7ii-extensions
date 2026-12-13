@@ -24,12 +24,18 @@
  * black) DN; photon noise is Poisson in electrons with gain alpha = 0.35 * ISO / 64 DN/e-
  * (var = alpha * S), read noise is Gaussian with sigma_r = 1.6 DN at ISO 64 rising
  * log-linearly (in log ISO) to 6.0 DN at ISO 6400 (beta = sigma_r^2). The value is
- * S + noise + black (1008 on every CFA site), rounded and clamped to 0..16383.
+ * S + noise + black (1008 on every CFA site), rounded and clamped to 0..16383. 16383 is
+ * the measured raw clip level of the Z 7II (RESULTS.md, "Clip level"). With exposure > 1
+ * the scene is scaled by that factor first (L may then exceed 1), so bright parts clip.
+ * Brightness drift between frames (gain_jitter, gain_jitter_colour, offset_jitter_dn): frame
+ * n > 0 collects gain_n,c times the light of frame 0 (S scaled before the photon noise, as
+ * mains or LED flicker and exposure errors do), and offset_n DN is added after the noise
+ * (black drift). Frame 0 and the truth are unchanged (synth_frame_photometry).
  * Poisson draws use Knuth's method below 30 e- and a Gaussian approximation above.
  *
  * Ground truth: B(x, y, t = 0) sampled at the output positions x = left + j/s,
  * y = top + i/s for all three channels, scaled to the ps_sink contract (black 0,
- * white 65535). It is noise free. motion_mask = 255 where B at some frame time differs from
+ * white 65535), the scaled scene clamped to 1 (a clipped channel is 65535). It is noise free. motion_mask = 255 where B at some frame time differs from
  * B at t = 0 by more than 1% (relative, per channel, + 1e-4 absolute floor), dilated by
  * 2 output px.
  *
@@ -572,6 +578,9 @@ static void build_kernel(double sigma, double **ker, int *kr)
 {
     int R = (int)ceil((0.5 + 4.0 * sigma) * SYN_FINE) + 1;
     double *k = (double *)calloc((size_t)(2 * R + 1), sizeof(double));
+    *ker = k;
+    *kr = R;
+    if (!k) return;   /* synth_generate reports the missing kernel with the render buffers */
     double sum = 0;
     const int sub = 64;
     for (int j = -R; j <= R; ++j) {
@@ -591,8 +600,6 @@ static void build_kernel(double sigma, double **ker, int *kr)
         sum += k[j + R];
     }
     for (int j = 0; j < 2 * R + 1; ++j) k[j] /= sum;
-    *ker = k;
-    *kr = R;
 }
 
 static void render_eval_rows(void *ctx, size_t r0, size_t r1)
@@ -694,6 +701,9 @@ typedef struct sample_job {
     int y0;                      /* first raw row of the band          */
     uint16_t *frame;
     double alpha, sigma_r;
+    double exposure;             /* scene factor (synth_params.exposure) */
+    double gain[3];              /* frame brightness per channel (synth_frame_photometry) */
+    double offset;               /* frame offset, DN                                      */
     uint64_t seed;
 } sample_job;
 
@@ -749,12 +759,12 @@ static void sample_rows(void *ctx, size_t r0, size_t r1)
             float rgb[3];
             bilinear_fine(sj->B, rc->Wf, sj->fnrows, fx, fy, rgb);
             int c = (v & 1) ? ((u & 1) ? 2 : 1) : ((u & 1) ? 1 : 0);
-            double S = rgb[c] * scale;
+            double S = rgb[c] * sj->exposure * sj->gain[c] * scale;
             if (S < 0) S = 0;
             rng pr;
             rng_seed(&pr, hash4(sj->seed, sj->n, (uint64_t)v, u));
             double val = sj->alpha * poisson_draw(&pr, S / sj->alpha) + sj->sigma_r * rng_gauss(&pr) +
-                         SYN_BLACK;
+                         SYN_BLACK + sj->offset;
             long iv = lround(val);
             if (iv < 0) iv = 0;
             if (iv > SYN_WHITE) iv = SYN_WHITE;
@@ -847,6 +857,19 @@ void synth_default(synth_params *p)
     p->seed = 1;
 }
 
+void synth_frame_photometry(const synth_params *p, unsigned n, double gain[3], double *offset_dn)
+{
+    gain[0] = gain[1] = gain[2] = 1.0;
+    *offset_dn = 0.0;
+    if (!p || n == 0) return;
+    /* own stream per frame: the draws do not move the displacements or the noise */
+    rng r;
+    rng_seed(&r, hash4(((uint64_t)p->seed << 4) ^ 0xf11cull, n, 0x9a17ull, 0));
+    double common = 1.0 + p->gain_jitter * (2.0 * rng_uniform(&r) - 1.0);
+    for (int c = 0; c < 3; ++c) gain[c] = common * (1.0 + p->gain_jitter_colour * (2.0 * rng_uniform(&r) - 1.0));
+    *offset_dn = p->offset_jitter_dn * (2.0 * rng_uniform(&r) - 1.0);
+}
+
 void synth_truth_free(synth_truth *t)
 {
     if (!t) return;
@@ -933,6 +956,17 @@ int synth_generate(const synth_params *p, unsigned scale, burst *out, synth_trut
     }
     if (p->scene != SYNTH_CHART && p->scene != SYNTH_IMAGE) {
         seterr(err, err_len, "unknown scene %d", p->scene);
+        return -1;
+    }
+
+    if (p->exposure < 0 || p->exposure > 1024.0) {
+        seterr(err, err_len, "exposure must be 0..1024");
+        return -1;
+    }
+    const double ex = p->exposure > 0 ? p->exposure : 1.0;
+    if (p->gain_jitter < 0 || p->gain_jitter > 0.5 || p->gain_jitter_colour < 0 || p->gain_jitter_colour > 0.5 ||
+        p->offset_jitter_dn < 0 || p->offset_jitter_dn > 1000.0) {
+        seterr(err, err_len, "gain jitter must be 0..0.5, offset jitter 0..1000 DN");
         return -1;
     }
 
@@ -1174,7 +1208,7 @@ int synth_generate(const synth_params *p, unsigned scale, burst *out, synth_trut
         for (int k = -blR; k <= blR; ++k) sum += blk[k + blR] = exp(-0.5 * k * k / (sf * sf));
         for (int k = 0; k <= 2 * blR; ++k) blk[k] /= sum;
     }
-    if (!rc.L || !rc.T || !B0 || (s.motion && !Bn) || (truth && truth->rgb_bl && !Bbl)) {
+    if (!rc.ker || !rc.L || !rc.T || !B0 || (s.motion && !Bn) || (truth && truth->rgb_bl && !Bbl)) {
         seterr(err, err_len, "out of memory for the render buffers");
         free(rc.L);
         free(rc.T);
@@ -1226,13 +1260,13 @@ int synth_generate(const synth_params *p, unsigned scale, burst *out, synth_trut
                     bilinear_fine(B0, rc.Wf, nrows, (x - rc.X0) * SYN_FINE, fy, v);
                     uint16_t *o = truth->rgb + ((size_t)i * ow + j) * 3;
                     for (int c = 0; c < 3; ++c) {
-                        double q = clampd(v[c], 0.0, 1.0) * 65535.0;
+                        double q = clampd(v[c] * ex, 0.0, 1.0) * 65535.0;
                         o[c] = (uint16_t)lround(q);
                     }
                     if (Bbl) {
                         bilinear_fine(Bbl, rc.Wf, nrows, (x - rc.X0) * SYN_FINE, fy, v);
                         o = truth->rgb_bl + ((size_t)i * ow + j) * 3;
-                        for (int c = 0; c < 3; ++c) o[c] = (uint16_t)lround(clampd(v[c], 0.0, 1.0) * 65535.0);
+                        for (int c = 0; c < 3; ++c) o[c] = (uint16_t)lround(clampd(v[c] * ex, 0.0, 1.0) * 65535.0);
                     }
                 }
             }
@@ -1278,6 +1312,8 @@ int synth_generate(const synth_params *p, unsigned scale, burst *out, synth_trut
             sj.frame = out->memory[n];
             sj.alpha = alpha;
             sj.sigma_r = sigma_r;
+            sj.exposure = ex;
+            synth_frame_photometry(p, n, sj.gain, &sj.offset);
             sj.seed = ((uint64_t)p->seed << 16) ^ 0x4015eull;
             /* the band render functions read rc.B only during render_band, so reuse is safe */
             parallel_for((size_t)(y1 - y0), 4, sample_rows, &sj);

@@ -14,11 +14,14 @@ enum lens_exif_result {
     LENS_EXIF_APPEND,      /* Append failed: the original Exif IFD is still referenced. */
     LENS_EXIF_REOPEN,
     LENS_EXIF_COMMIT,      /* Pointer write failed: the original pointer was written back. */
+    LENS_EXIF_STOPPED,     /* stop() before the append or the pointer write: the file reads as before. */
     LENS_EXIF_RESULTS
 };
 
-/* Path of a closed NEF on the card, for example "B:\DCIM\100NZ7_2\DSC_0001.NEF". */
-enum lens_exif_result lens_exif_rewrite(const char *path);
+/* Path of a closed NEF on the card, for example "B:\DCIM\100NZ7_2\DSC_0001.NEF".
+ * stop (may be 0) is polled right before the append and right before the pointer write;
+ * a nonzero answer leaves the old pointer (LENS_EXIF_STOPPED). */
+enum lens_exif_result lens_exif_rewrite(const char *path,int (*stop)(void));
 
 struct z72_feature_setup;
 int lens_exif_enabled(void);

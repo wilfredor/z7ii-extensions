@@ -224,7 +224,8 @@ int lc_frame_from_pgm(const char *path, lc_frame *f, char *err, size_t err_len)
         ok = fscanf(in, "%u", fld[i]) == 1;
     }
     if (ok) ok = fgetc(in) != EOF;   /* single whitespace before the data */
-    if (!ok || w < 64 || h < 64 || maxv == 0 || maxv > 65535) {
+    /* 65536 x 65536 at most, as nef_io.c: keeps w * h * sizeof(float) far from size_t wrap */
+    if (!ok || w < 64 || h < 64 || w > 65536 || h > 65536 || maxv == 0 || maxv > 65535) {
         fclose(in);
         rerr(err, err_len, "%s: not a binary PGM (P5)", path);
         return -1;

@@ -17,8 +17,12 @@
  *              0x105beb5b, delete 0x105beb81).
  *   ps_hal     merge_tick (ms) for ticks, stop_requested for cancel, the worker's progress
  *              callback, merge_sleep(1) to yield.
- *   arena      nx_alloc (pool 0, as every legacy buffer). The band height is chosen from a
- *              ladder so that ps_job_memory fits what pool 0 reports, leaving headroom.
+ *   arena      0x1034fe31(bytes, pool): pool 0, else pool 1, as movie_slow_shutter_frames.h
+ *              and movie_raw/record.c allocate their large buffers. The module's own image
+ *              and BSS (about 6.6 MB of the full build) live in the 16 MiB pool 0, which
+ *              leaves less than the smallest adaptive arena there (EMULATION_Z7II.md, boot
+ *              test). The band height is chosen from a ladder so that ps_job_memory fits
+ *              what the pool reports, leaving headroom.
  *
  * No float, no runtime '/' or '%': ratios use merge_ratio (shift-subtract, output.c).
  */
@@ -32,7 +36,7 @@ enum {
     ADV_READ_ROWS=MERGE_ROWS+MERGE_HALO,     /* packed rows per read: fits MERGE_INPUT_BYTES */
     ADV_SLEEP_ROWS=128,                      /* decoded rows between merge_sleep(1)          */
     ADV_POOL_RESERVE=0x200000u,              /* headroom left in pool 0, as movie_slow_shutter */
-    ADV_WHITE=16383
+    ADV_WHITE=PS_Z7II_WHITE                  /* measured clip level, core/ps_core.h          */
 };
 _Static_assert(ADV_READ_ROWS*MERGE_ROW_BYTES<=MERGE_INPUT_BYTES,"Packed rows fit the input buffer");
 
@@ -186,17 +190,27 @@ static void adv_progress(void *ctx,unsigned permille)
     adv->progress(percent);
 }
 
-/* Pool 0 room, using the same query as movie_slow_shutter_frames.h and movie_raw/record.c:
- * WORD(0xb1f7cbac) is the pool id, 0x10104788(id,info) returns 0 on success with info[1]
- * nonzero when unusable, info[2] free bytes and info[3] the largest block. `block` must fit
- * the largest block and `total` (block plus other buffers) the free bytes, with
- * ADV_POOL_RESERVE left over. Returns 1 when the query is unavailable, so nx_alloc decides. */
-static int adv_pool_fits(z72_u32 block,z72_u32 total)
+/* Pool room, using the same query as movie_slow_shutter_frames.h and movie_raw/record.c:
+ * WORD(0xb1f7cbac + 20 * pool) is the pool id, 0x10104788(id,info) returns 0 on success with
+ * info[1] nonzero when unusable, info[2] free bytes and info[3] the largest block. `block`
+ * must fit the largest block and `total` (block plus other buffers) the free bytes, with
+ * ADV_POOL_RESERVE left over. When the query is unavailable, pool 0 returns 1 (the
+ * allocation decides, as before) and pool 1 returns 0 (not tried). */
+enum { ADV_POOLS=2 };
+static int adv_pool_fits(unsigned pool,z72_u32 block,z72_u32 total)
 {
-    const z72_u32 id=WORD(0xb1f7cbacu);
+    const z72_u32 id=WORD(0xb1f7cbacu+20u*pool);
     z72_u32 info[4];
-    if ((int)id<=0 || CALL(0x10104788u,int,z72_u32,z72_u32 *)(id,info)) return 1;
+    if ((int)id<=0 || CALL(0x10104788u,int,z72_u32,z72_u32 *)(id,info)) return !pool;
     return !info[1] && info[3]>=block && info[2]>=total && info[2]-total>=ADV_POOL_RESERVE;
+}
+
+/* nx_alloc for a given pool: 64-byte aligned, the owner is freed with 0x1034fe7f. */
+static unsigned char *adv_alloc(z72_u32 bytes,unsigned pool,void **owner)
+{
+    *owner=CALL(0x1034fe31u,void *,z72_u32,z72_u32)(bytes+63u,pool);
+    if (!*owner) return 0;
+    return (unsigned char *)(((__UINTPTR_TYPE__)*owner+63u)&~(__UINTPTR_TYPE__)63u);
 }
 
 /* Frame geometry only: all that ps_job_memory reads (the reference frame's raw size and
@@ -217,10 +231,10 @@ static void adv_geometry_info(unsigned count)
 }
 
 /* Memory pre-flight, run before any card access (merge_write_image): the smallest arena
- * merge_write_advanced can try (every ladder band, without motion pairs) must fit the
- * largest pool 0 block, and that arena plus the glue buffers for an all-lossless series
- * (input buffer and decoder checkpoints; the DNG header, a few KiB, is left to the later
- * checks) must fit the free bytes with ADV_POOL_RESERVE to spare. Returns nonzero when
+ * merge_write_advanced can try (every ladder band, without motion pairs) and the glue
+ * buffers for an all-lossless series (input buffer and decoder checkpoints; the DNG header,
+ * a few KiB, is left to the later checks) must fit, both in pool 0 or the glue in pool 0
+ * and the arena in pool 1, each pool with ADV_POOL_RESERVE to spare. Returns nonzero when
  * the merge cannot run; merge_write_advanced still checks every allocation. */
 static int adv_preflight(unsigned count,unsigned format)
 {
@@ -237,7 +251,7 @@ static int adv_preflight(unsigned count,unsigned format)
     if (!least || least>0x7fffffffu) return 1;
     const z72_u32 glue=MERGE_INPUT_BYTES+count*ADV_CHECKPOINTS*(z72_u32)sizeof(struct merge_lossless);
     const z72_u32 block=(z72_u32)least+63u;
-    return !adv_pool_fits(block,block+glue);
+    return !(adv_pool_fits(0,block,block+glue) || (adv_pool_fits(0,glue,glue) && adv_pool_fits(1,block,block)));
 }
 
 static const char *adv_value_text(const struct merge_metadata_value *value)
@@ -447,7 +461,7 @@ static unsigned merge_write_advanced(unsigned count,unsigned format,const struct
     }
     merge_huffman(&merge_codes);
 
-    /* Arena: the largest band that fits pool 0, never failing hard on the first refusal.
+    /* Arena: the largest band that fits pool 0 or pool 1, never failing hard on the first refusal.
      * Adaptive: every band with the same-site motion pairs first (one more frame buffer),
      * then every band without them (motion still tested against the reference). */
     void *arena_owner=0;
@@ -461,10 +475,12 @@ static unsigned merge_write_advanced(unsigned count,unsigned format,const struct
         for (unsigned i=0;i<sizeof(adv_band_ladder)/sizeof(*adv_band_ladder) && !arena_base;++i) {
             adv_params.band_rows=adv_band_ladder[i];
             size_t need=ps_job_memory(&adv_params,count,adv_info);
-            if (!need || need>0x7fffffffu || !adv_pool_fits((z72_u32)need+63u,(z72_u32)need+63u))
-                continue;
-            arena_base=nx_alloc((z72_u32)need,&arena_owner);
-            arena_bytes=need;
+            if (!need || need>0x7fffffffu) continue;
+            for (unsigned pool=0;pool<ADV_POOLS && !arena_base;++pool) {
+                if (!adv_pool_fits(pool,(z72_u32)need+63u,(z72_u32)need+63u)) continue;
+                arena_base=adv_alloc((z72_u32)need,pool,&arena_owner);
+                arena_bytes=need;
+            }
         }
     }
     if (!arena_base) {

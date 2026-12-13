@@ -18,6 +18,14 @@ else()
   add_compile_options(-march=native)
 endif()
 
+# Sanitizer build (opt in): for example -DZ7PS_SANITIZE=address,undefined or
+# -DZ7PS_SANITIZE=integer,implicit-conversion,undefined (README, "Sanitizers and fuzzing").
+set(Z7PS_SANITIZE "" CACHE STRING "clang -fsanitize= list for every target (empty = off)")
+if(Z7PS_SANITIZE)
+  add_compile_options(-fsanitize=${Z7PS_SANITIZE} -fno-omit-frame-pointer -g)
+  add_link_options(-fsanitize=${Z7PS_SANITIZE})
+endif()
+
 set(CORE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../extensions/plugins/pixel_merge/core)
 set(LEGACY_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../extensions/plugins/pixel_merge)
 
@@ -126,12 +134,38 @@ if(TARGET z7ii-pixelshift)
   set_tests_properties(smoke_cli_lenscal_needs_input PROPERTIES WILL_FAIL TRUE)
   add_test(NAME smoke_cli_bad_option COMMAND z7ii-pixelshift merge --bogus)
   set_tests_properties(smoke_cli_bad_option PROPERTIES WILL_FAIL TRUE)
+  if(LIBRAW_FOUND)
+    # --order entries index the input list: an out-of-range first entry is refused before any
+    # file is opened (FILE@N names a shot without reading the file)
+    add_test(NAME smoke_cli_wrap_order_range COMMAND z7ii-pixelshift wrap --output .
+             --order 5,0 a.nef@0 b.nef@0)
+    set_tests_properties(smoke_cli_wrap_order_range PROPERTIES PASS_REGULAR_EXPRESSION "not a permutation")
+  endif()
   # End to end from full-size NEF files (writes ~350 MB temporarily, deletes it): opt in.
   option(Z7PS_E2E "add the full-size NEF -> DNG end-to-end test" OFF)
   if(Z7PS_E2E)
     add_test(NAME e2e_small COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e_small.sh
              $<TARGET_FILE:z7ii-pixelshift>)
     set_tests_properties(e2e_small PROPERTIES TIMEOUT 1800)
+  endif()
+  # Camera module checks (scripts/module_image/run.sh: full Z72APP.BIN build, loader rules,
+  # emulated start-up label tables; needs Homebrew llvm, lld and qemu, exit 77 = skipped) and
+  # the lens_exif rewrite fuzz (scripts/lens_exif_harness/fuzz.sh): opt in.
+  option(Z7PS_MODULE_CHECKS "add the camera module image check and the lens_exif rewrite fuzz" OFF)
+  if(Z7PS_MODULE_CHECKS)
+    add_test(NAME module_image COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/scripts/module_image/run.sh)
+    set_tests_properties(module_image PROPERTIES TIMEOUT 900 SKIP_RETURN_CODE 77)
+    add_test(NAME lens_exif_fuzz COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/scripts/lens_exif_harness/fuzz.sh
+             ${CMAKE_CURRENT_BINARY_DIR}/lens_exif_fuzz 500 1)
+    set_tests_properties(lens_exif_fuzz PROPERTIES TIMEOUT 900)
+  endif()
+  # Static stack budget of the camera module's native tasks (8 KiB each): builds every module
+  # unit with the module flags (needs upstream clang/LLVM, about 30 s; exit 2 = not found,
+  # skipped): opt in.
+  option(Z7PS_STACK "add the camera task stack budget check (scripts/check_stack.sh)" OFF)
+  if(Z7PS_STACK)
+    add_test(NAME camera_stack_budget COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_stack.sh)
+    set_tests_properties(camera_stack_budget PROPERTIES TIMEOUT 600 SKIP_RETURN_CODE 2)
   endif()
   # Real-data alignment regression on public CC0 pixel-shift raws of other cameras (needs
   # LibRaw; raw files from a local cache, downloaded only with Z7PS_REALDATA_DOWNLOAD=1;
@@ -141,5 +175,34 @@ if(TARGET z7ii-pixelshift)
     add_test(NAME realdata_regression COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/scripts/realdata_regression.sh
              $<TARGET_FILE:z7ii-pixelshift>)
     set_tests_properties(realdata_regression PROPERTIES TIMEOUT 3600 SKIP_RETURN_CODE 77)
+  endif()
+  # libFuzzer targets (fuzz/): build and run each one for Z7PS_FUZZ_SECONDS (needs an upstream
+  # clang with libFuzzer, Homebrew llvm on macOS; exit 77 = skipped): opt in.
+  option(Z7PS_FUZZ "add the libFuzzer smoke run (fuzz/run.sh)" OFF)
+  set(Z7PS_FUZZ_SECONDS 30 CACHE STRING "seconds per fuzz target in the fuzz_smoke test")
+  if(Z7PS_FUZZ)
+    add_test(NAME fuzz_smoke COMMAND ${CMAKE_COMMAND} -E env FUZZ_SECONDS=${Z7PS_FUZZ_SECONDS}
+             ${CMAKE_CURRENT_SOURCE_DIR}/fuzz/run.sh ${CMAKE_CURRENT_BINARY_DIR}/fuzz)
+    set_tests_properties(fuzz_smoke PROPERTIES TIMEOUT 3600 SKIP_RETURN_CODE 77)
+  endif()
+  # Card and power fault tests of the camera code (pixel_merge, lens_exif) on a simulated card;
+  # needs a Z 7II NEF (Z7PS_TEMPLATE; exit 77 = skipped) and about 2 GB of scratch: opt in.
+  option(Z7PS_CARD_FAULTS "add the card and power fault tests (scripts/card_fault_harness)" OFF)
+  if(Z7PS_CARD_FAULTS)
+    add_test(NAME card_faults COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/scripts/card_fault_harness/run.sh
+             ${CMAKE_CURRENT_BINARY_DIR}/card_faults)
+    set_tests_properties(card_faults PROPERTIES TIMEOUT 3600 SKIP_RETURN_CODE 77)
+  endif()
+  # Module loader file checks (host/host.c) under ASan/UBSan, a few seconds.
+  add_test(NAME host_loader_fuzz COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/scripts/host_loader_fuzz/run.sh 20000)
+  set_tests_properties(host_loader_fuzz PROPERTIES TIMEOUT 300
+                       PASS_REGULAR_EXPRESSION "all checks held")
+  # Emulated Z 7II boots with the module (qemu-expeed, stock firmware members from a local
+  # copy; exit 77 = skipped when they are not configured, see emu/boot/boot_test.sh): opt in.
+  option(Z7PS_EMU_BOOT "add the emulated camera boot test (emu/boot/boot_test.sh)" OFF)
+  if(Z7PS_EMU_BOOT)
+    add_test(NAME emu_boot COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/emu/boot/boot_test.sh
+             ${CMAKE_CURRENT_BINARY_DIR}/emu_boot)
+    set_tests_properties(emu_boot PROPERTIES TIMEOUT 36000 SKIP_RETURN_CODE 77)
   endif()
 endif()

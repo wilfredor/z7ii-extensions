@@ -77,7 +77,7 @@ void *harness_call(unsigned long a)
 unsigned harness_word(unsigned long a) { fprintf(stderr,"harness: word 0x%lx\n",a); abort(); }
 
 static const char *names[LENS_EXIF_RESULTS]={
-    "written","current","other","layout","open","changed","append","reopen","commit"
+    "written","current","other","layout","open","changed","append","reopen","commit","stopped"
 };
 
 int main(int argc,char **argv)
@@ -88,7 +88,7 @@ int main(int argc,char **argv)
     if (getenv("HARNESS_FAIL_WRITE")) fail_write=(unsigned)atoi(getenv("HARNESS_FAIL_WRITE"));
     const char *path="B:\\DCIM\\100NZ7_2\\DSC_0001.NEF";
     if (!strcmp(argv[1],"rewrite")) {
-        enum lens_exif_result result=lens_exif_rewrite(path);
+        enum lens_exif_result result=lens_exif_rewrite(path,0);
         printf("result=%s opens=%u writes=%u\n",names[result],opens,writes);
         return 0;
     }

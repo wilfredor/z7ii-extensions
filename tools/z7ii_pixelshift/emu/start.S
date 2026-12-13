@@ -48,6 +48,41 @@ exc_\name:
     report irq
     report fiq
 
+@ Stack high-water mark (emu_plat.stack_paint / stack_used). ARM state, no stack use, so the
+@ caller's stack pointer is the one the next call starts from. EMU_STACK_PAINT bytes below it
+@ are filled with a pattern; the deepest word that no longer holds it is the high-water mark.
+    .equ    EMU_STACK_PAINT, 0x10000
+    .equ    EMU_STACK_MAGIC, 0x5ac35ac3
+    .text
+    .arm
+    .global emu_stack_paint
+    .type   emu_stack_paint, %function
+emu_stack_paint:                             @ uint32_t emu_stack_paint(void)
+    mov     r0, sp
+    sub     r1, r0, #EMU_STACK_PAINT
+    ldr     r2, =EMU_STACK_MAGIC
+1:  str     r2, [r1], #4
+    cmp     r1, r0
+    blo     1b
+    bx      lr
+    .size   emu_stack_paint, . - emu_stack_paint
+
+    .global emu_stack_used
+    .type   emu_stack_used, %function
+emu_stack_used:                              @ uint32_t emu_stack_used(uint32_t top)
+    sub     r1, r0, #EMU_STACK_PAINT
+    ldr     r2, =EMU_STACK_MAGIC
+1:  cmp     r1, r0
+    bhs     2f
+    ldr     r3, [r1]
+    cmp     r3, r2
+    addeq   r1, r1, #4
+    beq     1b
+2:  sub     r0, r0, r1                       @ EMU_STACK_PAINT = the paint was not deep enough
+    bx      lr
+    .size   emu_stack_used, . - emu_stack_used
+    .ltorg
+
     .section .rodata.msgs, "a"
 msg_reset: .asciz "EXCEPTION reset\n"
 msg_undef: .asciz "EXCEPTION undefined instruction\n"

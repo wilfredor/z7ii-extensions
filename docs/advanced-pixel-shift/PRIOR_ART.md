@@ -675,7 +675,18 @@ marked "estimate" come from reading the code, not from a run on real data.
   weights in `ps_align.c` are correct.
 - G1/G2 imbalance on the Z 7II is negligible (within ±0.2 % above 256 DN).
 
-### F1. White level 16383 is above the Z 7II clip point (high, needs one confirming shot)
+### F1. White level 16383 is above the Z 7II clip point (closed: measured, 16383 is right)
+
+Resolution (2026-12-13): public over-exposed Z 7II NEFs (Imaging Resource gallery and lab
+shots, lossless at ISO 31–25600 and packed at ISO 102400) clip at 16383 on all four CFA
+sites, and the response is linear within 0.3 % up to about 16000 (RESULTS.md, "Clip
+level"). The 15520 of rawspeed and 15311 of LibRaw are conservative; the magenta case below
+does not occur. 16383 is now `PS_Z7II_WHITE` (`core/ps_core.h`). What remained, fully
+clipped output at 65533–65534 just below WhiteLevel and clipped edges read as motion, is
+fixed in `ps_merge`. Skipping clipped samples where unclipped ones exist was measured and
+rejected (chart 2 stops over: 46.4 → 22.5 dB), because in an equal-exposure burst those
+unclipped samples come from neighbouring scene points. The text below is the original
+finding.
 
 Evidence: rawspeed `data/cameras.xml:4129-4164` @b94b92b sets white 15520 for
 both 14-bit modes of "NIKON Z 7_2"; LibRaw 0.22.3 `raw-identify` on
@@ -704,7 +715,21 @@ LinearResponseLimit = (Wclip-1008)/(16383-1008), about 0.944. In
 same channel exists, keeping saturated output only where every frame is
 clipped (the darktable merge-HDR policy, `control_jobs.c:640-679`).
 
-### F2. No per-frame brightness (gain/offset) compensation (medium, estimate)
+### F2. No per-frame brightness (gain/offset) compensation (closed: measured, gain equalisation added)
+
+Resolution (2026-12-13): `synth`/`eval --gain-jitter` confirmed the estimate. With 3 %
+frame gain drift, 4 frames, the coverage fell from 246 to 176 of 255 (`adaptive`, the merge
+falling back to the reference) and PSNR by 2.2 dB (`adaptive`) and 4.1 dB (`fast`); the
+alignment grid error almost doubled on the image scene. `ps_align` now estimates a gain per
+frame and channel, as the median ratio of 64 × 64 px block means to the reference over
+well-exposed, unclipped blocks (Q16, one `ps_udiv32` per block), applies a running green gain
+in the node search, and `ps_merge` scales the frame rows before robustness, veto and
+accumulation. 3 % drift: `adaptive` 48.14 → 50.35 dB (50.37 without drift), coverage back to
+246. Histogram quantile ratios (the RawTherapee approach) were measured and rejected: on
+aliased detail they read up to 1.4 % without any drift. DIS-style offset/gain normalisation
+per ICA patch was measured and rejected too: it changed results without drift (up to
+−1.1 dB in moving areas). Offset (black) drift is not corrected (RESULTS.md, "Frame
+brightness"). The text below is the original finding.
 
 Evidence: RawTherapee equalises frames by per-channel histogram median ratio
 (`pixelshift.cc:282-302, 661-756`); ECC (`ecc.cpp:551-609`) and DIS
@@ -751,7 +776,15 @@ absorb PRNU. The real Z 7II PRNU is unknown.
 Action: measure PRNU from pairs of flat frames; add an optional p^2·x^2
 term to the veto denominator; add PRNU (0.3-1 %) to `synth.c`.
 
-### F4. Q16 affine slopes limit corner accuracy (medium-low, measured on the solver)
+### F4. Q16 affine slopes limit corner accuracy (closed: slopes Q24, demeaned 2 × 2 solve)
+
+Resolution (2026-12-13): `ps_affine_fit` (`core/ps_align.c`) keeps slopes in Q24 inside
+`ps_align` (`ps_field.affine_q16` stays Q16 for reporting) and solves a demeaned 2 × 2 system
+equilibrated to 30 bits instead of the 3 × 3 system at 19–20 bits. Against a long-double oracle
+(`tests/test_affine_fit.c`, 30,000 whole-frame grids) the corner error went from at most 0.072 px
+to at most 0.0029 px, which is the Q8 rounding of the translation (RESULTS.md, "Affine fit
+precision"). The text below is the original finding.
+
 
 Evidence: `core/ps_align.c:28` (format), `1072-1150` (`psa_model`,
 `psa_fit_once` with `qo = {9,9,0}`), `1343-1345`. With `psa_solve3`,
@@ -768,7 +801,16 @@ Action: store and evaluate slopes in Q24 with int64 in `psa_model` (slopes
 up to 1/16 fit in int32 at Q24), or keep a higher-precision internal copy and
 use Q16 only for reporting.
 
-### F5. Affine fit centred on the frame, not on the node mean (medium-low, measured on the solver)
+### F5. Affine fit centred on the frame, not on the node mean (closed: demeaned on the weighted means)
+
+Resolution (2026-12-13): positions and displacements are centred on their weighted means
+(rounded, with the exact remainder correction) before the solve, and the translation is moved
+back to the model centre in int64. On clustered, sparse and banded node sets (90,000 cases)
+the corner error against the oracle went from up to 14–45 px to at most 0.0030 px, and the
+unexpected translation-only fallbacks from 8,316 to 0 (RESULTS.md, "Affine fit precision").
+The clustered-node test is `tests/test_affine_fit.c`, not `tests/test_core_align.c`. The text
+below is the original finding.
+
 
 Evidence: same code as F4. With nodes in random sub-rectangles: integer error
 up to 58 Q8 = 0.23 px (double 1.1 Q8), about 4.5 % of solved cases above
@@ -800,9 +842,20 @@ code change. If confirmed, apply a per-frame row gain for rows ≡ 5 (mod 12)
 estimated against rows y±2 (one integer pass), or lower the accumulation
 weight of PDAF-row samples. Keep it off by default until validated.
 
+Status (2026-12-13): documented, no code change. Re-measured on both CC0 NEFs: per raw row
+phase (mod 12) and CFA site, the mean of v(y) / ((v(y−2) + v(y+2)) / 2) − 1 over samples of
+200–12,000 DN above black where the two neighbours agree within 10 %. The excess is
++0.41–0.46 % on R rows 2 and 8, +0.36–0.37 % on B rows 1 and 9, +0.32–0.33 % on G2 row 5 and
++0.22–0.25 % on G1 rows 2 and 8, against +0.02–0.19 % on the other phases (`Z72_0031` and
+`Z72_0027` agree within 0.05 %). That is under 0.5 % of the signal, below the shot noise of
+one sample at ISO 100 up to the clip (71 DN against σ ≈ 82 DN at 15,375 DN), and in a
+pixel-shift merge the rows fall on different scene
+rows in each frame, so it averages down. No backlit or high-ISO Z 7II NEF was available to
+check the flare case.
+
 ### F7. ISO fallback noise table has the wrong beta scaling (medium for the desktop reference, low for the core)
 
-Evidence: `core/ps_align.c:629-638` (`psa_noise_iso`) and
+Evidence: `core/ps_align.c:629-638` (`psa_noise_iso`, now `ps_noise_profile`) and
 `tools/z7ii_pixelshift/src/reference.c:317-329` (`rf_iso_model`) use
 beta = 9·(ISO/100)^2 DN^2, i.e. beta/alpha = 18·ISO/100 DN. darktable's
 Z 7_2 profile gives a green beta/alpha of 4-16 DN from ISO 64 to 51200
@@ -836,8 +889,13 @@ high-ISO read noise (6 DN at ISO 6400) is too low.
 Status (2026-12-13): the core fallback `psa_noise_iso` now uses published Z 7II
 measurements (DESIGN.md "Noise profile": α = ISO/228, β from the measured read
 noise, 8.2 DN at ISO 1600 and 26 DN at ISO 6400, so β/α of 7-24 DN), also used to
-cap the alignment line (RESULTS.md "Alignment noise cap"). The desktop reference
-`rf_iso_model` and the synth noise are unchanged.
+cap the alignment line (RESULTS.md "Alignment noise cap"). The synth noise is unchanged.
+
+Status (2026-12-13, later): the desktop reference `rf_iso_model` now takes the same
+profile (`ps_noise_profile`) instead of β ∝ ISO², so the floor of its β clamp at
+ISO 1600 is 0.25 × 67.6 = 17 DN² instead of 576 DN² (RESULTS.md "Small fixes"). Still open: a dark-frame and
+flat-pair calibration of the camera at hand, PRNU (F3), and the synth high-ISO read noise
+(6 DN at ISO 6400 against 26 DN in the profile).
 
 ### F8. NoiseProfile (51041) is never written (medium for users of profiled denoise)
 
@@ -858,7 +916,7 @@ The linear scale to 65535 in the DNG does not change S and O because x is
 normalised. Verify that darktable's profiled denoise
 picks it up. A wrong profile is worse than none, so this depends on F7.
 
-### F9. DNG patent-licence notice missing from the new writer (compliance, trivial)
+### F9. DNG patent-licence notice missing from the new writer (closed: notice added)
 
 Evidence: `dng.h:2` and `advanced.h:2` carry "This product includes DNG
 technology under license by Adobe."; `core/ps_dng.c`, `core/ps_dng.h` and
@@ -866,7 +924,12 @@ technology under license by Adobe."; `core/ps_dng.c`, `core/ps_dng.h` and
 
 Action: add the notice to those files and to the desktop tool README.
 
-### F10. LensInfo zero entries (minor, validator warning)
+Status (2026-12-13): done. `core/ps_dng.c`, `core/ps_dng.h`, the desktop sources that write
+DNG (`main.c`, `nef_io.c`), the tool's `--license` text and its README carry the sentence
+required by the Adobe DNG patent licence, "This product includes DNG technology under
+license by Adobe." (wording checked on Adobe's DNG SDK download page).
+
+### F10. LensInfo zero entries (closed: written as 0/0)
 
 Evidence: LensInfo (50736) and LensSpecification (0xA432) are copied from the
 NEF unchanged (`core/ps_dng.c:186-191`, `advanced.h:323-327`,
@@ -877,7 +940,11 @@ NEF carries a zero entry; both CC0 samples have 240/10 700/10 280/100
 
 Action: write a zero numerator as 0/0 in `dng_ent_lens_spec`.
 
-### F11. ICA loop has no oscillation handling (low)
+Status (2026-12-13): done; `tests/test_core_common.c` (`test_dng_lens_spec`) checks that
+{24, 70, 0/1, 0/0} is written as 240/10, 700/10, 0/0, 0/0 in both LensInfo and
+LensSpecification. Output of the CC0 NEFs is unchanged (no zero entry).
+
+### F11. ICA loop has no oscillation handling (closed: tested, no change; periodic scenes remain open)
 
 Evidence: OpenCV LK backs off half a step and stops when delta is about
 -prevDelta (`lkpyramid.cpp:788-792`); `core/ps_align.c:984-999` stops only on
@@ -888,6 +955,18 @@ residual-based confidence probably down-weights it.
 Action: add a test node with a periodic texture near the green-quad Nyquist
 limit; optionally adopt the integer half-step rule
 (if |dx+pdx| < 3 and |dy+pdy| < 3 Q10, back off by delta/2 and stop).
+
+Status (2026-12-13): tested, the ICA is not changed. An instrumented copy of the core
+counted 2 sign-reversal patterns in 3,299 ICA runs on crossed gratings of 4.2–5.6 px period
+(805 runs stopped at the 4-iteration limit, all of them kept); the OpenCV-style half-step
+rule triggered on 13 nodes and changed no frame result. Grating nodes pass the texture
+test, but the SAD search locks them one period off with full residual confidence; the
+robust fit rejects them when other texture is present. `tests/test_ica_oscillation.c`
+(ctest) puts the gratings in the centre of a chart burst: 108 of 108 frames aligned, worst
+centre error 0.109 px in `fast`, `adaptive` and `handheld`. Open: when the gratings cover
+the whole frame, frames are accepted far off (worst 4.6 px `fast`, 8.2 px `adaptive`,
+53 px `handheld`, in 4, 7 and 11 of 12 cases). The cause is periodic ambiguity of the SAD
+search, not ICA oscillation, and there is no plausibility test against the nominal offset.
 
 ### F12. Reader coverage of the lens opcodes (documentation)
 
@@ -908,7 +987,7 @@ limit; optionally adopt the integer half-step rule
 Action: record the RawTherapee behaviour in `LENS_METADATA.md` (by the team
 that owns it). Do not move the image into a SubIFD for RawTherapee.
 
-### F13. Optional opcodes can still reject the whole file (low, guard with tests)
+### F13. Optional opcodes can still reject the whole file (closed: tested)
 
 Evidence: `dng_opcodes.cpp:138-143` throws a bad-format error even for an
 optional opcode with non-finite terms, a centre outside [0,1], an invalid
@@ -923,7 +1002,15 @@ Action: unit test that every emitted double is finite and cx, cy are in
 [0,1]; consider requiring a monotonic vignette gain or a maximum at an
 endpoint.
 
-### F14. Desktop and harness hardening (low, no camera effect)
+Status (2026-12-13): `tests/test_lens.c` (`test_opcode_validity`) decodes every
+OpcodeList3 the writer emits and checks the SDK conditions (finite terms, centre in [0,1],
+plane count, radius range, gain ≥ 1/2): 180 table and fixture lists at 1x and 2x, both CC0
+shots and 20,000 random NEFInfo blocks (11,880 accepted), all valid. Interior gain maxima
+are counted, not refused: none in the table or the CC0 shots, 1,488 in the random blocks.
+The SDK clips such a table at its end-point maximum rather than rejecting the file, so the
+parser keeps its 1/2–64 range.
+
+### F14. Desktop and harness hardening (closed)
 
 - `nef_io.c:477` accepts a packed strip of at least `row_bytes*h`; require
   the exact size as LibRaw and the camera glue do.
@@ -933,7 +1020,15 @@ endpoint.
 - If 12-bit NEFs are ever accepted, divide the 0x3d black by 4
   (`open.cpp:1238-1252`).
 
-### F15. Absolute pivot threshold in the desktop lens calibration (low, desktop only)
+Status (2026-12-13): `nef_io.c` now requires the exact packed strip size (`tests/test_nef_io.c`:
++16 and −16 bytes refused, exact accepted). `wrap.c` uses LibRaw's `linear_max[c]` as white
+when it lies above black and below `maximum`, except for Nikon, where LibRaw derives
+`linear_max` as maximum/1.07 (15311) while the measured clip is 16383 (F1). Measured:
+A7R III 15360 (the data still clip at 16383: 22,675 samples at 16383, 2,086 in
+15360–16382, so 15360 is Sony's specified linear limit, not an observed clip), K-1 16317,
+K-3 III 16375. The 12-bit black stays open (12-bit NEFs are refused).
+
+### F15. Absolute pivot threshold in the desktop lens calibration (closed: relative test)
 
 Evidence: `tools/z7ii_pixelshift/src/lenscal.c:27-50` (`lc_solve`) uses an
 absolute 1e-300 pivot test on normal equations (callers at 359, 408, 437,
@@ -942,7 +1037,13 @@ absolute 1e-300 pivot test on normal equations (callers at 359, 408, 437,
 Action: use a relative threshold (pivot < eps·max|diag|·n) or column
 scaling, or a small double QR.
 
-### F16. DistortionInfo byte 4 values 2 and 3 are untested (decision)
+Status (2026-12-13): `lc_solve` refuses a pivot at or below 1e-13 · n · sqrt(a_ii a_jj) of
+the input matrix (row exchanges tracked); the elimination is unchanged. `tests/test_lenscal.c`:
+a fit scaled by 1e-152 now solves (the old test refused it), a nearly collinear fit
+(1e-9) is refused, every other figure is identical; the smallest relative pivot in the
+real fits is 8.8e-5.
+
+### F16. DistortionInfo byte 4 values 2 and 3 are untested (closed: Off drops the warp)
 
 Evidence: ExifTool `Nikon.pm:12398-12405`: 2 = Off, and ACR uses the field
 to decide whether to apply the built-in profile. `core/ps_lens.c:432`
@@ -954,6 +1055,12 @@ G1/G2; harmless when they are 1/1.
 
 Action: add tests for byte 4 = 2 and 3 and keep the chosen behaviour
 documented.
+
+Status (2026-12-13): decided as ACR does. Byte 4 = 2 (Off) writes no WarpRectilinear2,
+neither from the shot nor from the table; 1 and 3 use the coefficients; any other value
+makes the block ignored (the table then applies). `tests/test_lens.c` covers 1, 2, 3, 4 and
+a repeated entry. Both CC0 NEFs carry 1, so their output is unchanged. WB_RBLevels 3 and 4
+are still read as G1/G2.
 
 ### F17. Native task stack size is documented as unknown but is 8 KiB (medium for camera stability)
 
@@ -982,6 +1089,10 @@ were checked and are fine. The cortex-a7 slave and cortex-a9 master targets
 
 ## 5. Camera safety notes
 
+The test battery that followed this study (stack, sanitizers and fuzzing, static analysis,
+card and power faults, module image and start-up, emulated boot) and the recommended first
+use on a camera are in [SAFETY.md](SAFETY.md).
+
 None of the findings above require a firmware flash; every proposed change is
 inside the card module or the desktop tool. From the reference material and
 the comparison:
@@ -1005,21 +1116,24 @@ the comparison:
 
 ## 6. Recommended next steps (ordered by value)
 
-1. **Confirm the clip point (F1).** One overexposed Z 7II NEF in each of
-   lossless and packed modes; then a clip threshold of about 15520 in the
-   merge and alignment, a matching LinearResponseLimit or rescale, and
-   clipped-sample skipping. Add a desktop test that blown highlights stay
-   neutral after WB.
-2. **Stack budget (F17).** Fix the documentation, add the `-fstack-usage`
-   budget check to the build, move large stack arrays to the arena, and
-   measure the worker stack high-water mark in the emulator.
-3. **Frame brightness robustness (F2).** Add gain/offset jitter to
-   `synth.c`; if the estimated failure is confirmed, add per-frame,
-   per-channel Q16 gain equalisation and DIS-style offset normalisation in
-   the ICA.
-4. **Affine fit precision (F4, F5).** Demean on the weighted node centroid
-   and move slopes to Q24; extend `tests/test_core_align.c` with a double
-   oracle on clustered node sets.
+1. ~~**Confirm the clip point (F1).**~~ Done 2026-12-13: the clip point is 16383
+   (measured), WhiteLevel 65535 and LinearResponseLimit 1 stay, the merge writes exact
+   white where every sample clipped, and `tests/test_clip.c` checks that blown highlights
+   are 65535 and neutral after WB (RESULTS.md, "Clip level").
+2. ~~**Stack budget (F17).**~~ Done 2026-12-13: `scripts/check_stack.sh` bounds the three
+   native tasks statically (call graph, recursion and realignment checks, 2,048 B per firmware
+   call, 1,024 B margin), `emu/stack_hwm.sh` measures the core on emulated Cortex-A9/A7; the
+   noise-fit points moved to the arena and `merge_write_image`'s metadata and TIFF header to
+   module statics, so the deepest card read of the merge worker went from 4,400 to 2,160 B of
+   module stack (RESULTS.md, "Task stack budget").
+3. ~~**Frame brightness robustness (F2).**~~ Done 2026-12-13: gain/offset jitter in
+   `synth.c`, failure confirmed, per-frame, per-channel Q16 gain equalisation in both passes;
+   the per-patch offset normalisation in the ICA was measured and not kept, and offset drift
+   is not corrected (RESULTS.md, "Frame brightness").
+4. ~~**Affine fit precision (F4, F5).**~~ Done 2026-12-13: the fit demeans on the
+   weighted means and keeps slopes in Q24; `tests/test_affine_fit.c` checks it against a
+   double oracle on grid, clustered, sparse and banded node sets (corner error at most
+   0.003 px; RESULTS.md, "Affine fit precision").
 5. **Noise calibration (F3, F7, then F8).** Dark frames and flat-frame
    pairs per ISO on a Z 7II: raw alpha(ISO), beta(ISO), PRNU. Replace the
    ISO fallback table and the reference beta clamp; add an optional PRNU term
@@ -1030,12 +1144,16 @@ the comparison:
    3-plane warps and NoiseProfile on, and `exiftool -validate` plus
    `-DistortionInfo:all -VignetteInfo:all` checks on real Z 7II NEFs for each
    new lens or firmware.
-7. **Small fixes.** DNG patent notice (F9), LensInfo 0/0 (F10), finite
-   opcode and gain-shape tests (F13), byte-4 tests (F16), exact packed strip
-   size on the desktop and Sony `linear_max` in `wrap.c` (F14), relative
-   pivot in `lenscal.c` (F15), ICA oscillation test (F11).
-8. **PDAF rows (F6).** Measure on more Z 7II NEFs (backlit, high ISO,
-   lossless) before deciding on a row-gain correction or reduced weights.
+7. ~~**Small fixes.**~~ Done 2026-12-13: DNG patent notice (F9), LensInfo 0/0 (F10),
+   opcode validity and gain-shape tests (F13), DistortionCorrection Off drops the warp
+   (F16), exact packed strip size and `linear_max` in `wrap.c` (F14), relative pivot in
+   `lenscal.c` (F15), ICA oscillation test (F11), the desktop `reference` on the cited
+   profile (F7), a series check in the desktop `merge` and a network-free noise-cap test
+   (RESULTS.md, "Small fixes"). Found on the way: periodic texture over the whole frame is
+   accepted at a wrong period (no check against the nominal offset), see F11.
+8. **PDAF rows (F6).** Row excess measured at most 0.46 % on both CC0 NEFs (F6 status).
+   Measure on backlit and high-ISO Z 7II NEFs before deciding on a row-gain correction or
+   reduced weights.
 9. **Documentation.** Record the RawTherapee OpcodeList3 limitation in
    `LENS_METADATA.md` (F12).
 10. **Optional, low priority.** An integer RCD-style fallback for motion

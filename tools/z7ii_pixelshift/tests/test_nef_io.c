@@ -621,6 +621,104 @@ static void test_other_model(const char *src)
     printf("other body refused (%zu Model strings patched): %s\n", patched, err);
 }
 
+/* F14 (PRIOR_ART.md): a packed 14-bit strip must hold exactly rows x padded row bytes, as LibRaw
+ * and the camera glue require; StripByteCounts 16 bytes longer (the file padded so the strip
+ * still fits) or shorter is refused. */
+static void test_strip_size(const char *src, uint64_t strip_bytes)
+{
+    char path[700], err[256] = "";
+    snprintf(path, sizeof(path), "%s/test_nef_io_strip.NEF", work);
+    FILE *in = fopen(src, "rb");
+    if (!in) { CHECK(0); return; }
+    fseek(in, 0, SEEK_END);
+    long len = ftell(in);
+    fseek(in, 0, SEEK_SET);
+    unsigned char *buf = len > 0 ? malloc((size_t)len) : 0;
+    size_t n = buf ? fread(buf, 1, (size_t)len, in) : 0;
+    fclose(in);
+    /* the raw SubIFD entry: tag 0x0117, LONG, count 1, value strip_bytes (little-endian) */
+    unsigned char ent[12] = {0x17, 0x01, 4, 0, 1, 0, 0, 0};
+    for (int i = 0; i < 4; ++i) ent[8 + i] = (unsigned char)(strip_bytes >> (8 * i));
+    size_t at = 0, hits = 0;
+    for (size_t i = 0; buf && i + 12 <= n && i < (1u << 20); ++i)
+        if (!memcmp(buf + i, ent, 12)) { at = i; ++hits; }
+    CHECK_EQ(hits, 1);
+    static const int delta[3] = {16, -16, 0};
+    for (int k = 0; k < 3 && hits == 1; ++k) {
+        uint32_t v = (uint32_t)(strip_bytes + (int64_t)delta[k]);
+        for (int i = 0; i < 4; ++i) buf[at + 8 + i] = (unsigned char)(v >> (8 * i));
+        FILE *out = fopen(path, "wb");
+        static const unsigned char pad[16];
+        if (out) { fwrite(buf, 1, n, out); fwrite(pad, 1, sizeof pad, out); fclose(out); }  /* room for +16 */
+        nef_meta m;
+        err[0] = 0;
+        int rc = nef_read_meta(path, &m, err, sizeof(err));
+        if (delta[k]) CHECK(rc != 0);
+        else CHECK_EQ(rc, 0);
+        printf("packed strip %+d bytes: %s%s\n", delta[k], rc ? "refused: " : "accepted", rc ? err : "");
+    }
+    remove(path);
+    free(buf);
+}
+
+/* MakerNote 0x0c white balance far outside the camera's range (R 2^32-1 over 1, B 1 over
+ * 2^32-1) is refused; it overflowed the Q10 conversion (fuzz_nef_io, float-cast-overflow). */
+static void test_wb_range(const char *src, uint64_t wb_offset)
+{
+    char path[700], err[256] = "";
+    snprintf(path, sizeof(path), "%s/test_nef_io_wb.NEF", work);
+    FILE *in = fopen(src, "rb");
+    if (!in || !wb_offset) { if (in) fclose(in); CHECK(0); return; }
+    fseek(in, 0, SEEK_END);
+    long len = ftell(in);
+    fseek(in, 0, SEEK_SET);
+    unsigned char *buf = len > 0 ? malloc((size_t)len) : 0;
+    size_t n = buf ? fread(buf, 1, (size_t)len, in) : 0;
+    fclose(in);
+    if (!buf || n != (size_t)len || wb_offset + 16 > n) { free(buf); CHECK(0); return; }
+    static const unsigned char levels[16] = {0xff, 0xff, 0xff, 0xff, 1, 0, 0, 0,   /* R */
+                                             1, 0, 0, 0, 0xff, 0xff, 0xff, 0xff};  /* B */
+    memcpy(buf + wb_offset, levels, sizeof levels);
+    FILE *out = fopen(path, "wb");
+    if (out) { fwrite(buf, 1, n, out); fclose(out); }
+    nef_meta m;
+    int rc = nef_read_meta(path, &m, err, sizeof(err));
+    CHECK(rc != 0);
+    CHECK(strstr(err, "white balance") != 0);
+    printf("white balance out of range: %s%s\n", rc ? "refused: " : "accepted", rc ? err : "");
+    remove(path);
+    free(buf);
+}
+
+/* A series is one exposure through one lens (the camera glue's merge_same_series): a frame
+ * whose Exif ISO differs from the first frame's is refused, naming the field. */
+static void test_burst_series(const char *src, const nef_meta *m)
+{
+    char path[700], err[256] = "";
+    snprintf(path, sizeof(path), "%s/test_nef_io_series.NEF", work);
+    FILE *in = fopen(src, "rb");
+    if (!in || !m->iso_offset) { if (in) fclose(in); CHECK(0); return; }
+    fseek(in, 0, SEEK_END);
+    long len = ftell(in);
+    fseek(in, 0, SEEK_SET);
+    unsigned char *buf = len > 0 ? malloc((size_t)len) : 0;
+    size_t n = buf ? fread(buf, 1, (size_t)len, in) : 0;
+    fclose(in);
+    uint32_t iso2 = m->info.iso == 200 ? 400 : 200;
+    if (buf && m->iso_offset + 2 <= n) { buf[m->iso_offset] = (unsigned char)iso2; buf[m->iso_offset + 1] = (unsigned char)(iso2 >> 8); }
+    FILE *out = fopen(path, "wb");
+    if (out && buf) { fwrite(buf, 1, n, out); fclose(out); } else if (out) fclose(out);
+    free(buf);
+    char *same[2] = {(char *)src, (char *)src}, *mixed[2] = {(char *)src, path};
+    burst b;
+    CHECK_EQ(burst_open_files(&b, same, 2, err, sizeof(err)), 0);
+    burst_free(&b);
+    CHECK(burst_open_files(&b, mixed, 2, err, sizeof(err)) != 0);
+    CHECK(strstr(err, "ISO differs") != 0);
+    printf("series check: ISO %u then %u refused: %s\n", m->info.iso, iso2, err);
+    remove(path);
+}
+
 int main(void)
 {
     const char *e = getenv("Z7PS_SAMPLES"), *home = getenv("HOME");
@@ -658,6 +756,9 @@ int main(void)
         nef_meta m31, m27;
         check_meta(&x31, &m31);
         check_meta(&x27, &m27);
+        test_strip_size(p31, x31.bytes);
+        test_burst_series(p31, &m31);
+        test_wb_range(p31, m31.wb_offset);
         static const struct shot_expect s31 = {
             {105883, -61110, 436975}, {23257, -26388, 50231}, 64005,
             {0x1.9c939c0306aedp-4, -0x1.db0cb24f117e7p-5, 0x1.a78e863b7d9cfp-2},

@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: MIT */
+/* This product includes DNG technology under license by Adobe. */
 /*
  * z7ii-pixelshift: desktop driver for the Z 7II pixel-shift / multi-frame merge.
  *
@@ -421,6 +422,7 @@ typedef struct run_result {
     double fit_alpha, fit_beta;       /* merge model before the profile cap, -1 = n/a */
     int noise_capped;                 /* merge model capped at the profile, -1 = n/a */
     uint32_t nodes_total, nodes_accepted;
+    double gain[PS_MAX_FRAMES][3];    /* core modes: brightness gain R, G, B per frame (1 = none) */
     /* per frame, core modes only: alignment outcome before the merge */
     uint8_t field_valid[PS_MAX_FRAMES];
     uint32_t frame_nodes_total[PS_MAX_FRAMES], frame_nodes_accepted[PS_MAX_FRAMES];
@@ -530,6 +532,11 @@ static int run_core(burst *b, const run_cfg *cfg, ps_sink sink, ps_hal hal, run_
             r->fit_alpha = st->noise_fit.alpha_q16 / 65536.0;
             r->fit_beta = st->noise_fit.beta_q8 / 256.0;
             r->noise_capped = (int)st->noise_capped;
+            for (unsigned f = 0; f < b->frames; ++f) {
+                r->gain[f][0] = st->gain_q16[f][0] / 65536.0;
+                r->gain[f][1] = st->gain_q16[f][1] / 65536.0;
+                r->gain[f][2] = st->gain_q16[f][3] / 65536.0;
+            }
         }
         for (unsigned f = 0; f < b->frames; ++f) {
             r->nodes_total += job.align_stats[f].nodes_total;
@@ -1067,9 +1074,13 @@ static void usage(FILE *f)
 "         core modes exit 3 and write no output if no frame aligns to the reference\n"
 "  synth  --output DIR --frames N [--scene chart|image] [--image NEF] [--template NEF]\n"
 "         [--pattern pixelshift|handheld] [--iso N] [--motion] [--jitter PX] [--seed S]\n"
+"         [--exposure F] (scene x F before the sensor: F > 1 clips highlights at 16383)\n"
+"         [--gain-jitter F] [--gain-jitter-colour F] [--offset-jitter DN] (frames 1.. get a\n"
+"         brightness gain uniform in 1 +- F, per channel 1 +- F, offset +- DN: flicker, drift)\n"
 "         full-size burst written as NEFs (about 85 MB each) + truth.json\n"
 "  eval   [--frames N] [--scene chart|image] [--image NEF] [--iso N] [--motion]\n"
-"         [--pattern pixelshift|handheld] [--jitter PX] [--seed S] [--scale 1|2]\n"
+"         [--pattern pixelshift|handheld] [--jitter PX] [--seed S] [--scale 1|2] [--exposure F]\n"
+"         [--gain-jitter F] [--gain-jitter-colour F] [--offset-jitter DN]\n"
 "         [--algorithms list] [--small | --full] [--json F] [--csv F] [--outdir DIR]\n"
 "         [--motion-compensation auto|on|off] [--local-motion]\n"
 "         [--require ALG:DB[:RMS[:MTF]] ...] (exit 3 if ALG's PSNR (static part with --motion)\n"
@@ -1116,7 +1127,7 @@ static int write_align_report(const char *path, const burst *b, const run_cfg *c
     if (!f) return -1;
     fprintf(f, "algorithm\tframe\tused\tfield_valid\tnodes_accepted\tnodes_total\tfit_rms_px\tfit_dx_px\tfit_dy_px"
                "\tcentre_dx_px\tcentre_dy_px\tnominal_dx_px\tnominal_dy_px\tiso\tnoise_alpha\tnoise_beta"
-               "\talign_alpha\talign_beta\talign_capped\tfit_alpha\tfit_beta\tnoise_capped\n");
+               "\talign_alpha\talign_beta\talign_capped\tfit_alpha\tfit_beta\tnoise_capped\tgain_r\tgain_g\tgain_b\n");
     for (unsigned k = 0; k < b->frames; ++k) {
         fprintf(f, "%s\t%u\t%u\t", alg_names[cfg->alg], k, r->meas_ok[k] ? 1u : 0u);
         if (r->have_frame_stats)
@@ -1131,8 +1142,13 @@ static int write_align_report(const char *path, const burst *b, const run_cfg *c
         else fprintf(f, "NA\tNA\t");
         if (r->align_alpha >= 0) fprintf(f, "%.4f\t%.2f\t%d\t", r->align_alpha, r->align_beta, r->align_capped);
         else fprintf(f, "NA\tNA\tNA\t");
-        if (r->fit_alpha >= 0) fprintf(f, "%.4f\t%.2f\t%d\n", r->fit_alpha, r->fit_beta, r->noise_capped);
-        else fprintf(f, "NA\tNA\tNA\n");
+        if (r->fit_alpha >= 0) fprintf(f, "%.4f\t%.2f\t%d\t", r->fit_alpha, r->fit_beta, r->noise_capped);
+        else fprintf(f, "NA\tNA\tNA\t");
+        /* brightness gain the core applied to the frame (ps_state.gain_q16), 1 = none */
+        if (r->have_frame_stats)
+            fprintf(f, "%.4f\t%.4f\t%.4f\n", r->gain[k][0], r->gain[k][1], r->gain[k][2]);
+        else
+            fprintf(f, "NA\tNA\tNA\n");
     }
     return fclose(f) ? -1 : 0;
 }
@@ -1377,9 +1393,12 @@ static int cmd_wrap(int argc, char **argv)
     }
     if (n < 2) { die_msg("wrap: a burst needs 2 frames or more"); return 2; }
     if (order_given && (unsigned)order_given != n) { die_msg("--order needs %u entries", n); return 2; }
-    for (unsigned i = 0; order_given && i < n; ++i)
-        for (unsigned j = 0; j < i; ++j)
-            if (order[i] >= n || order[i] == order[j]) { die_msg("--order is not a permutation of 0..%u", n - 1); return 2; }
+    /* every entry in range (order[0] included: it indexes src, paths and shots below) */
+    for (unsigned i = 0; order_given && i < n; ++i) {
+        int bad = order[i] >= n;
+        for (unsigned j = 0; j < i && !bad; ++j) bad = order[i] == order[j];
+        if (bad) { die_msg("--order is not a permutation of 0..%u", n - 1); return 2; }
+    }
     if ((flip < 0 || !order_given) && n != 4) {
         die_msg("wrap: the automatic flip/order needs 4 frames; give --flip and --order");
         return 2;
@@ -1512,6 +1531,26 @@ static int parse_synth_opt(args *a, synth_opts *so)
     } else if (!strcmp(o, "--iso")) so->sp.iso = next_uint(a, o);
     else if (!strcmp(o, "--motion")) so->sp.motion = 1;
     else if (!strcmp(o, "--jitter")) so->sp.jitter_px = next_double(a, o);
+    else if (!strcmp(o, "--exposure")) {
+        so->sp.exposure = next_double(a, o);
+        if (!(so->sp.exposure > 0 && so->sp.exposure <= 1024.0)) { die_msg("--exposure 0..1024"); exit(2); }
+    }
+    else if (!strcmp(o, "--gain-jitter")) {
+        so->sp.gain_jitter = next_double(a, o);
+        if (!(so->sp.gain_jitter >= 0 && so->sp.gain_jitter <= 0.5)) { die_msg("--gain-jitter 0..0.5"); exit(2); }
+    } else if (!strcmp(o, "--gain-jitter-colour")) {
+        so->sp.gain_jitter_colour = next_double(a, o);
+        if (!(so->sp.gain_jitter_colour >= 0 && so->sp.gain_jitter_colour <= 0.5)) {
+            die_msg("--gain-jitter-colour 0..0.5");
+            exit(2);
+        }
+    } else if (!strcmp(o, "--offset-jitter")) {
+        so->sp.offset_jitter_dn = next_double(a, o);
+        if (!(so->sp.offset_jitter_dn >= 0 && so->sp.offset_jitter_dn <= 1000.0)) {
+            die_msg("--offset-jitter 0..1000");
+            exit(2);
+        }
+    }
     else if (!strcmp(o, "--handheld-px")) so->sp.handheld_px = next_double(a, o);
     else if (!strcmp(o, "--seed")) so->sp.seed = next_uint(a, o);
     else if (!strcmp(o, "--small")) { so->small = 1; so->full = 0; }
@@ -1567,22 +1606,26 @@ static int write_truth_json(const char *path, const burst *b, const synth_params
     fprintf(f, "{\n  \"generator\": \"z7ii-pixelshift synth\",\n  \"convention\": \"d = position in frame n "
                "of the scene point seen at reference raw q, minus q (raw px); frame 0 is the reference\",\n");
     fprintf(f, "  \"frames\": %u, \"scene\": \"%s\", \"pattern\": \"%s\", \"iso\": %u, \"motion\": %d, "
-               "\"jitter_px\": %g, \"handheld_px\": %g, \"psf_sigma_px\": %g, \"seed\": %u,\n",
+               "\"jitter_px\": %g, \"handheld_px\": %g, \"psf_sigma_px\": %g, \"seed\": %u, \"exposure\": %g,\n",
             b->frames, sp->scene == SYNTH_IMAGE ? "image" : "chart",
             sp->pattern == SYNTH_HANDHELD ? "handheld" : "pixelshift", sp->iso, sp->motion, sp->jitter_px,
-            sp->handheld_px, sp->psf_sigma_px, sp->seed);
+            sp->handheld_px, sp->psf_sigma_px, sp->seed, sp->exposure > 0 ? sp->exposure : 1.0);
     fprintf(f, "  \"geometry\": {\"raw_width\": %u, \"raw_height\": %u, \"left\": %u, \"top\": %u, "
                "\"width\": %u, \"height\": %u},\n",
             b->info[0].raw_width, b->info[0].raw_height, b->info[0].left, b->info[0].top, b->info[0].width,
             b->info[0].height);
+    fprintf(f, "  \"gain_jitter\": %g, \"gain_jitter_colour\": %g, \"offset_jitter_dn\": %g,\n", sp->gain_jitter,
+            sp->gain_jitter_colour, sp->offset_jitter_dn);
+    double pg[PS_MAX_FRAMES][3], po[PS_MAX_FRAMES];
+    for (unsigned n = 0; n < b->frames && n < PS_MAX_FRAMES; ++n) synth_frame_photometry(sp, n, pg[n], &po[n]);
     fprintf(f, "  \"displacements\": [\n");
     for (unsigned n = 0; n < b->frames; ++n)
         fprintf(f, "    {\"frame\": %u, \"file\": \"%s\", \"true_dx\": %.6f, \"true_dy\": %.6f, "
                    "\"nominal_dx\": %.4f, \"nominal_dy\": %.4f, \"recorded_valid\": %d, \"recorded_dx\": %.4f, "
-                   "\"recorded_dy\": %.4f}%s\n",
+                   "\"recorded_dy\": %.4f, \"gain\": [%.6f, %.6f, %.6f], \"offset_dn\": %.3f}%s\n",
                 n, names[n], b->truth_dx_q8[n] / 256.0, b->truth_dy_q8[n] / 256.0, b->nominal_dx_q8[n] / 256.0,
                 b->nominal_dy_q8[n] / 256.0, b->info[n].recorded_valid, b->info[n].recorded_dx_q8 / 256.0,
-                b->info[n].recorded_dy_q8 / 256.0, n + 1 < b->frames ? "," : "");
+                b->info[n].recorded_dy_q8 / 256.0, pg[n][0], pg[n][1], pg[n][2], po[n], n + 1 < b->frames ? "," : "");
     fprintf(f, "  ]\n}\n");
     return fclose(f);
 }
@@ -1696,6 +1739,7 @@ typedef struct eval_row {
     double time_s, mps;
     unsigned valid_frames;
     double noise_alpha, noise_beta;
+    double mask_mean;             /* mean of the coverage mask (0..255) inside the border, -1 = n/a */
 } eval_row;
 
 static int cmd_eval(int argc, char **argv)
@@ -1800,6 +1844,7 @@ static int cmd_eval(int argc, char **argv)
         eval_row *er = &rows[nrows++];
         memset(er, 0, sizeof *er);
         er->alg = alg;
+        er->mask_mean = -1;
         er->mtf50 = er->psnr_bl = er->align_rms = er->align_max = er->grid_rms = er->grid_max = -1;
         char why[128];
         if (!alg_supported(alg, &b, why, sizeof why)) {
@@ -1845,9 +1890,15 @@ static int cmd_eval(int argc, char **argv)
         if (chart) er->mtf50 = mtf50_slanted_edge(rep.full, ow, oh, mx0, my0, mrw, mrh);
         if (verbose)
             for (unsigned f = 1; f < b.frames; ++f)
-                fprintf(stderr, "  %s frame %2u: measured (%+.3f, %+.3f) truth (%+.3f, %+.3f)%s\n",
+            {
+                double tg[3], toff;
+                synth_frame_photometry(&so.sp, f, tg, &toff);
+                fprintf(stderr, "  %s frame %2u: measured (%+.3f, %+.3f) truth (%+.3f, %+.3f) gain %.4f %.4f %.4f "
+                                "truth %.4f %.4f %.4f%s\n",
                         alg_names[alg], f, rep.run.meas_dx[f] / 256.0, rep.run.meas_dy[f] / 256.0,
-                        b.truth_dx_q8[f] / 256.0, b.truth_dy_q8[f] / 256.0, rep.run.meas_ok[f] ? "" : " (excluded)");
+                        b.truth_dx_q8[f] / 256.0, b.truth_dy_q8[f] / 256.0, rep.run.gain[f][0], rep.run.gain[f][1],
+                        rep.run.gain[f][2], 1.0 / tg[0], 1.0 / tg[1], 1.0 / tg[2], rep.run.meas_ok[f] ? "" : " (excluded)");
+            }
         er->align_rms = rep.run.align_rms_px;
         er->align_max = rep.run.align_max_px;
         er->grid_rms = rep.run.grid_rms_px;
@@ -1857,6 +1908,12 @@ static int cmd_eval(int argc, char **argv)
         er->valid_frames = rep.run.valid_frames;
         er->noise_alpha = rep.run.noise_alpha;
         er->noise_beta = rep.run.noise_beta;
+        if (rep.mask && ow > 2 * border && oh > 2 * border) {
+            double ms = 0;
+            for (uint32_t y = border; y < oh - border; ++y)
+                for (uint32_t x = border; x < ow - border; ++x) ms += rep.mask[(size_t)y * ow + x];
+            er->mask_mean = ms / ((double)(ow - 2 * border) * (oh - 2 * border));
+        }
         if (outdir && rep.mask) {
             char p[1200];
             snprintf(p, sizeof p, "%s/%s_mask.pgm", outdir, alg_names[alg]);
@@ -1873,9 +1930,9 @@ static int cmd_eval(int argc, char **argv)
            so.sp.motion ? ", motion" : "", ow, oh, scale, border);
     if (chart) printf(", truth MTF50 %.3f c/px", mtf_truth);
     printf("\n");
-    printf("%-10s %7s %7s %7s %8s %7s %7s %7s %7s %6s %8s %8s %8s %7s %6s %5s\n", "algorithm", "PSNR",
+    printf("%-10s %7s %7s %7s %8s %7s %7s %7s %7s %6s %8s %8s %8s %7s %6s %5s %6s\n", "algorithm", "PSNR",
            "PSNR-BL", "PSNR-Y", "SSIM-Y", "falseC", "PSNRst", "PSNRmo", "ghost", "MTF50", "alignRMS", "alignMax",
-           "gridRMS", "time_s", "MP/s", "used");
+           "gridRMS", "time_s", "MP/s", "used", "cover");
     for (unsigned i = 0; i < nrows; ++i) {
         const eval_row *r = &rows[i];
         if (r->skipped || r->rc != PS_OK) {
@@ -1887,7 +1944,9 @@ static int cmd_eval(int argc, char **argv)
                r->q.psnr_motion_db, r->q.ghosting, r->mtf50, r->align_rms, r->align_max);
         if (r->grid_rms >= 0) printf("%8.4f ", r->grid_rms);
         else printf("%8s ", "-");
-        printf("%7.2f %6.2f %2u/%-2u\n", r->time_s, r->mps, r->valid_frames, b.frames);
+        printf("%7.2f %6.2f %2u/%-2u ", r->time_s, r->mps, r->valid_frames, b.frames);
+        if (r->mask_mean >= 0) printf("%6.1f\n", r->mask_mean);
+        else printf("%6s\n", "-");
     }
     printf("PSNR-BL: against the truth band-limited by a 0.30 output px Gaussian (whole image).\n"
            "PSNRst/PSNRmo: outside/inside the motion mask (nan without --motion); alignment errors in raw px\n"
@@ -1911,11 +1970,11 @@ static int cmd_eval(int argc, char **argv)
                     const double v[] = {r->q.psnr_db, r->q.psnr_luma_db, r->q.ssim_luma, r->q.false_color,
                                         r->q.psnr_static_db, r->q.psnr_motion_db, r->q.ghosting, r->mtf50,
                                         r->align_rms, r->align_max, r->grid_rms, r->grid_max, r->time_s,
-                                        r->mps, r->noise_alpha, r->noise_beta, r->psnr_bl};
+                                        r->mps, r->noise_alpha, r->noise_beta, r->psnr_bl, r->mask_mean};
                     const char *k[] = {"psnr_db", "psnr_luma_db", "ssim_luma", "false_color", "psnr_static_db",
                                        "psnr_motion_db", "ghosting", "mtf50", "align_rms_px", "align_max_px",
                                        "grid_rms_px", "grid_max_px", "time_s", "mp_per_s", "noise_alpha",
-                                       "noise_beta", "psnr_bl_db"};
+                                       "noise_beta", "psnr_bl_db", "mask_mean"};
                     for (unsigned j = 0; j < sizeof v / sizeof v[0]; ++j) {
                         fprintf(f, ", \"%s\": ", k[j]);
                         jnum(f, (v[j] < 0 && j >= 7) ? NAN : v[j]);
@@ -1934,18 +1993,18 @@ static int cmd_eval(int argc, char **argv)
         else {
             fprintf(f, "algorithm,status,frames,iso,motion,scale,psnr_db,psnr_luma_db,ssim_luma,false_color,"
                        "psnr_static_db,psnr_motion_db,ghosting,mtf50,align_rms_px,align_max_px,grid_rms_px,"
-                       "grid_max_px,time_s,mp_per_s,frames_used,psnr_bl_db\n");
+                       "grid_max_px,time_s,mp_per_s,frames_used,psnr_bl_db,mask_mean\n");
             for (unsigned i = 0; i < nrows; ++i) {
                 const eval_row *r = &rows[i];
                 fprintf(f, "%s,%s,%u,%u,%d,%u", alg_names[r->alg], r->skipped ? "skipped" : status_name(r->rc),
                         b.frames, so.sp.iso, so.sp.motion, scale);
                 if (!r->skipped && r->rc == PS_OK)
-                    fprintf(f, ",%.4f,%.4f,%.6f,%.6f,%.4f,%.4f,%.6f,%.4f,%.5f,%.5f,%.5f,%.5f,%.4f,%.3f,%u,%.4f\n",
+                    fprintf(f, ",%.4f,%.4f,%.6f,%.6f,%.4f,%.4f,%.6f,%.4f,%.5f,%.5f,%.5f,%.5f,%.4f,%.3f,%u,%.4f,%.2f\n",
                             r->q.psnr_db, r->q.psnr_luma_db, r->q.ssim_luma, r->q.false_color, r->q.psnr_static_db,
                             r->q.psnr_motion_db, r->q.ghosting, r->mtf50, r->align_rms, r->align_max, r->grid_rms,
-                            r->grid_max, r->time_s, r->mps, r->valid_frames, r->psnr_bl);
+                            r->grid_max, r->time_s, r->mps, r->valid_frames, r->psnr_bl, r->mask_mean);
                 else
-                    fprintf(f, ",,,,,,,,,,,,,,,,\n");
+                    fprintf(f, ",,,,,,,,,,,,,,,,,\n");
             }
             fclose(f);
         }
@@ -2468,6 +2527,7 @@ static int cmd_lenscal(int argc, char **argv)
 
 static const char LICENSE_TEXT[] =
 "z7ii-pixelshift for the Nikon Z 7II. Code: MIT licence.\n"
+"This product includes DNG technology under license by Adobe.\n"
 "\n"
 "The lens table compiled into this program and into the camera module\n"
 "(extensions/plugins/pixel_merge/core/ps_lens_db.h) contains data derived from the\n"

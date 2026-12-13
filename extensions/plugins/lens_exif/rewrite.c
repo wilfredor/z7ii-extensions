@@ -89,20 +89,26 @@ static void lx_set(unsigned char *ifd,unsigned tag,unsigned kind,z72_u32 count,z
     nx_put(entry+8,value,4);
 }
 
-/* Store an ASCII value: inline when it fits in four bytes, else at *cursor. */
-static void lx_text_entry(unsigned char *ifd,unsigned tag,const char *s,z72_u32 base,z72_u32 *cursor)
+/* Store an ASCII value: inline when it fits in four bytes, else at *cursor.
+ * Returns 0 when the value would not fit in lx_out. */
+static int lx_text_entry(unsigned char *ifd,unsigned tag,const char *s,z72_u32 base,z72_u32 *cursor)
 {
     z72_u32 count=lx_length(s)+1;
     if (count<=4) {
         lx_set(ifd,tag,LX_ASCII,count,0);
         unsigned char *entry=nx_entry(ifd,tag);
         for (unsigned i=0;i<count;++i) entry[8+i]=(unsigned char)s[i];
-        return;
+        return 1;
     }
+    if (count>LX_TEXT || *cursor+count+1u>LX_OUT) return 0;
     lx_set(ifd,tag,LX_ASCII,count,base+*cursor);
     for (unsigned i=0;i<count;++i) lx_out[*cursor+i]=(unsigned char)s[i];
     *cursor+=count+(count&1u); /* TIFF value offsets are word aligned. */
+    return 1;
 }
+/* Worst case of lx_prepare: 3 bytes of padding, a full directory, LensSpecification and two
+ * names of at most LX_TEXT bytes each (lx_text_entry refuses longer ones). */
+_Static_assert(LX_OUT>=3+NX_SCAN_BYTES+32+2*(LX_TEXT+1),"lx_out holds the largest appended block");
 
 struct lx_plan {
     z72_u32 end,exif,pointer,offset,total,entries;
@@ -128,6 +134,9 @@ static enum lens_exif_result lx_prepare(z72_u32 *file,struct lx_plan *plan)
     unsigned char *model=nx_entry(lx_scan,LX_MODEL_TAG),*exif=nx_entry(lx_scan,LX_EXIF);
     if (!nx_match(model,LX_ASCII,12) || !nx_match(exif,LX_LONG,1)) return LENS_EXIF_LAYOUT;
     plan->pointer=root+(z72_u32)(exif-lx_scan)+8;
+    /* The commit is one 4-byte write. Inside one 512-byte sector it is one sector write for
+     * the file system; across a boundary a power loss could keep half of the new pointer. */
+    if ((plan->pointer&511u)>508u) return LENS_EXIF_LAYOUT;
     plan->exif=nx_u32(exif+8);
     z72_u32 model_at=nx_u32(model+8);
     if (model_at>size-12 || !nx_read(file,model_at,lx_word,12) ||
@@ -149,7 +158,10 @@ static enum lens_exif_result lx_prepare(z72_u32 *file,struct lx_plan *plan)
     unsigned count=nx_u16(lx_scan);
     unsigned inserts=!nx_entry(lx_scan,LX_MAKE)+(!spec_ok && !spec);
     z72_u32 next=nx_u32(lx_scan+2+NX_ENTRY*count);
-    if (next>=size) return LENS_EXIF_LAYOUT;
+    /* The commit pass re-reads the new directory with nx_directory (at most NX_SCAN_BYTES):
+     * refuse now a directory that would not fit, instead of appending a block that can
+     * never be committed. */
+    if (next>=size || 6+NX_ENTRY*(count+inserts)>NX_SCAN_BYTES) return LENS_EXIF_LAYOUT;
     /* Word-align the appended IFD (TIFF requires even; four keeps RATIONALs aligned). */
     z72_u32 pad=(4u-(size&3u))&3u,ifd_at=pad;
     plan->end=size;
@@ -166,8 +178,8 @@ static enum lens_exif_result lx_prepare(z72_u32 *file,struct lx_plan *plan)
         for (unsigned i=0;i<8;++i) nx_put(lx_out+cursor+4*i,lens->specification[i],4);
         cursor+=32;
     }
-    if (!make_ok) lx_text_entry(ifd,LX_MAKE,lens->make,base,&cursor);
-    if (!model_ok) lx_text_entry(ifd,LX_MODEL,lens->model,base,&cursor);
+    if ((!make_ok && !lx_text_entry(ifd,LX_MAKE,lens->make,base,&cursor)) ||
+        (!model_ok && !lx_text_entry(ifd,LX_MODEL,lens->model,base,&cursor))) return LENS_EXIF_LAYOUT;
     if (nx_u16(ifd)!=plan->entries) return LENS_EXIF_LAYOUT;
     nx_put(ifd+2+NX_ENTRY*plan->entries,next,4);
     plan->total=cursor;
@@ -185,7 +197,7 @@ static int lx_pointer_write(z72_u32 *file,z72_u32 at,z72_u32 value)
     return nx_write(file,at,lx_word,4);
 }
 
-enum lens_exif_result lens_exif_rewrite(const char *path)
+enum lens_exif_result lens_exif_rewrite(const char *path,int (*stop)(void))
 {
     z72_u32 file[10];
     struct lx_plan plan;
@@ -194,6 +206,9 @@ enum lens_exif_result lens_exif_rewrite(const char *path)
     enum lens_exif_result result=lx_prepare(file,&plan);
     if (!card_close(file) && result==LENS_EXIF_WRITTEN) return LENS_EXIF_OPEN;
     if (result!=LENS_EXIF_WRITTEN) return result;
+    /* No write starts once power-off has begun (the append also rewrites the file's last
+     * partial sector, which holds the end of the raw strip). */
+    if (stop && stop()) return LENS_EXIF_STOPPED;
 
     for (unsigned i=0;i<10;++i) file[i]=0;
     if (!nx_open(file,path)) return LENS_EXIF_OPEN;
@@ -214,7 +229,10 @@ enum lens_exif_result lens_exif_rewrite(const char *path)
         nx_directory(lx_scan,file,plan.offset) &&
         nx_equal(lx_scan,lx_out+(plan.offset-plan.end),compare)) {
         result=LENS_EXIF_COMMIT;
-        if (lx_pointer_write(file,plan.pointer,plan.offset) && lx_pointer_is(file,plan.pointer,plan.offset))
+        /* The pointer write rewrites the file's first sector (TIFF header and IFD0): a sector
+         * lost there makes the NEF unreadable, so it is not started during power-off. */
+        if (stop && stop()) result=LENS_EXIF_STOPPED;
+        else if (lx_pointer_write(file,plan.pointer,plan.offset) && lx_pointer_is(file,plan.pointer,plan.offset))
             result=LENS_EXIF_WRITTEN;
         else lx_pointer_write(file,plan.pointer,plan.exif);
     }

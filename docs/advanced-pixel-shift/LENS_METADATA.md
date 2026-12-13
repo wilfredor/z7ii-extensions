@@ -119,7 +119,7 @@ another reason to match by name.
 | Path | Role |
 |---|---|
 | `extensions/plugins/lens_exif/lens_names.h` | The table above. Rows are plain data (camera string, make, model, 8 rational words), so a script can append them, for example from Lensfun `<maker>`/`<model>`. Correction coefficients do not belong here; they go to the DNG side. |
-| `extensions/plugins/lens_exif/rewrite.c` | `lens_exif_rewrite(path)`: identify, build and commit the new Exif IFD. |
+| `extensions/plugins/lens_exif/rewrite.c` | `lens_exif_rewrite(path, stop)`: identify, build and commit the new Exif IFD; `stop` is polled before each write. |
 | `extensions/plugins/lens_exif/service.c` | Feature object, image-closed notice, queue, worker task. |
 | `extensions/plugins/lens_exif/menu.c` | Menu row and setting. |
 | `extensions/sdk/core/nef_file.c` | New `nx_insert_typed()` for ASCII/RATIONAL entries; `nx_insert()` now calls it with type 7 (same bytes as before). |
@@ -155,6 +155,11 @@ another reason to match by name.
    append-and-repoint method of `pixel_nef_tag()` (`pixel_shift/nef.c`). An interrupted append
    or a lost reopen leaves the old pointer, so the file reads exactly as before, with up to one
    unreferenced block at the end.
+6. **Power-off.** Right before the append and right before the pointer write the rewrite polls
+   `lx_stop` (`z72_photo_powering_off()` or another feature owning capture). If it is set,
+   nothing more is written (`LENS_EXIF_STOPPED`) and the file keeps the old pointer. A file
+   whose ExifIFD pointer would cross a 512-byte sector boundary is refused (`layout`); on
+   Z 7II NEFs it lies at byte 306 of sector 0.
 
 ### Menu and setting
 
@@ -226,6 +231,15 @@ Result on the CC0 samples `~/z7ii-refs/samples-rpu/Z72_0027.NEF` and `Z72_0031.N
     identical.
 - exiv2 also reads the new tags.
 
+`scripts/lens_exif_harness/fuzz.sh WORKDIR [CASES] [SEED]` runs the same unchanged code under
+ASan/UBSan on synthetic TIFF files with random Exif directories (0 to 172 entries, lens tags
+present, absent, of the wrong type or count, random next-IFD words and byte damage; tool
+README "Lens Exif rewrite fuzz"). Before the directory-size check in `lx_prepare`, an Exif IFD
+of 169 or 170 entries that needed one or two inserted tags was appended (about 2 KB) and then
+never committed, because the commit pass re-reads at most `NX_SCAN_BYTES`; the file kept its
+old tags plus an unreferenced tail. It is now refused as `layout` before any write.
+3,000 cases (seed 1) after the change: 0 failures, every non-written file byte-identical.
+
 The harness shows that the rewrite logic is correct on real Z 7II files. It cannot show how
 the camera's file system, the notice timing or NX Studio behave.
 
@@ -248,6 +262,36 @@ the camera's file system, the notice timing or NX Studio behave.
     queued. Pixel shift already rewrites its own frames, and this avoids two writers on one
     file;
   - there is no catch-up pass over old files.
+- **Power loss (battery pulled or failing) during a write.** Measured with
+  `scripts/card_fault_harness` (`lens_exif_sim power`) on both CC0 samples with the 14 mm and
+  35 mm cases, five cut models per write (the rewrite makes two):
+  - nothing of the write, all of it, or all of it with the old directory size kept (the
+    outcomes of a file system that writes whole sectors): the file reads with either the old
+    or the new tags, every byte of the original except the 4-byte pointer is unchanged, and the
+    next rewrite completes;
+  - a lost sector during the append (every touched sector erased): the file keeps the old
+    tags, but the append also rewrites the original last sector (the file size is not a
+    multiple of 512: 256 bytes of `Z72_0031.NEF`, 4 bytes of `Z72_0027.NEF`), which holds the
+    end of the raw strip. Those bytes are the bottom sensor row, in the masked border below the
+    active area (rows 8–5511). LibRaw still opens the file; its unpacked-data hash changes;
+  - a lost sector during the pointer write: sector 0 holds the TIFF header and IFD0, so
+    LibRaw and ExifTool refuse the file. The raw strip and the rest of the file are intact and
+    the first sector differs from another Z 7II NEF in only 13 bytes (SubIFD offsets, dates),
+    so it can be rebuilt, but not by an ordinary user. A tear inside the 4 bytes (half of them
+    written) leaves IFD0 readable and the pixels identical (LibRaw), but the Exif IFD and the
+    MakerNote are lost to readers.
+  The window is one sector write, and the power-off poll above closes it for a normal switch
+  off. It cannot be closed for a sudden loss: any in-place change of a file has one critical
+  sector, and the alternative (a same-length patch of the LensModel field at 34072) would put
+  it in sector 66, which also holds the end of the Exif IFD and the MakerNote header. **Keep
+  the option off by default and for irreplaceable shots;** the desktop route (ExifTool on a
+  copy) has no such risk.
+- **Malformed files.** 2,000 fuzzed variants per lens case in `run.sh` (20,000 once for the
+  14 mm case) (IFD0 and Exif counts, types,
+  offsets, tag ids, next pointers, truncation, bit flips) under ASan/UBSan: no access outside
+  the file, no change below the old size except the pointer, and every `written` result reads
+  back through the new pointer. A file edited and rewritten by ExifTool is still accepted and
+  keeps identical pixels.
 - The image-closed notice is the one `ftp_upload` uses to read finished files. That the NEF is
   closed and safe to open for writing at that point is an assumption, the same one
   `pixel_nef_tag()` makes after a series. It is untested for this plugin on a camera.
@@ -465,7 +509,7 @@ DistortionInfo (84 bytes), 6 VignetteInfo (116 bytes), 7 lateral CA (read by the
 | Offset | VignetteInfo | DistortionInfo |
 |---|---|---|
 | 0x00 | `"0100"` | `"0100"` |
-| 0x04 | 1 byte, 1 (Z 7II, VignetteControl Normal) or 2 (Z 8, Off); not used | DistortionCorrection: 0 no lens, 1 On (optional), 2 Off, 3 On (required) |
+| 0x04 | 1 byte, 1 (Z 7II, VignetteControl Normal) or 2 (Z 8, Off); not used | DistortionCorrection: 0 no lens, 1 On (optional), 2 Off, 3 On (required); 2 drops the warp |
 | 0x08 | R = 88474/4096 = 21.600 mm, the radius r = 1 stands for | same |
 | 0x10 | degree 8 | degree 4 |
 | 0x14 ... | a row r^0..r^7 at 8-byte steps: r^0 at 0x14 = 0/2^20, v1 (r^2) at 0x24, v2 (r^4) at 0x34, v3 (r^6) at 0x44; the odd slots 0x1c, 0x2c, 0x3c, 0x4c hold 0/1 | d1 at 0x14, d2 at 0x1c, d3 at 0x24, 0/1 at 0x2c and 0x34 |
@@ -546,9 +590,15 @@ the Viltrox 35 mm on a Z 8 would get its FixVignetteRadial from VignetteInfo at 
 (the table holds the same data, converted through Lensfun pa), and with its zero
 DistortionInfo no warp; a lens with table distortion and only VignetteInfo in the NEF gets
 the shot's vignetting and the table's warp. DistortionInfo with 0 in byte 4 ("no lens") is
-ignored. When an entry repeats, the last one decides (a failing repeat drops the block). The DistortionCorrection and VignetteControl settings do not matter: the
+ignored. Byte 4 = 2 (DistortionCorrection Off) writes no WarpRectilinear2 at all, neither
+the shot's nor the table's, following ExifTool's note that ACR uses this field to decide
+whether to apply the built-in profile; 1 and 3 (On, optional or required) use the
+coefficients, any other value makes the block ignored. When an entry repeats, the last one
+decides (a failing repeat drops the block). VignetteControl does not matter: the vignetting
 coefficients describe the lens either way. The desktop tool reads the reference frame of the
-series, the camera the first frame (same lens settings in one series).
+series, the camera the first frame (same lens settings in one series). `tests/test_lens.c`
+covers byte 4 = 1, 2, 3 and 4 and checks every opcode list (table, fixtures, the CC0 shots
+and 20,000 random NEFInfo blocks) for finite, in-range terms.
 
 ### Adding calibration data
 

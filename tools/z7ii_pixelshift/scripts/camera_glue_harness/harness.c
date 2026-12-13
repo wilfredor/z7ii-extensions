@@ -18,11 +18,14 @@ static int stop_flag; static unsigned deletes; static uint64_t bytes_read, opens
 
 static void st_zero(void *p,u32 n){ memset(p,0,n); }
 static void st_noop2(void *p,u32 n){ (void)p;(void)n; }
-static void *st_alloc(u32 n,u32 pool){ (void)pool; return malloc(n); }
+/* Pool sizes (HARNESS_POOL_FREE = pool 0, HARNESS_POOL1_FREE = pool 1) are only reported by
+ * st_pool; allocations always succeed, but a request in pool 1 is counted. */
+static unsigned pool1_allocs;
+static void *st_alloc(u32 n,u32 pool){ if (pool==1u) ++pool1_allocs; return malloc(n); }
 static void st_free(void *p){ free(p); }
 static void st_sleep(u32 n){ (void)n; }
 static u32 st_tick(void){ return (u32)(clock()/(CLOCKS_PER_SEC/1000)); }
-static int st_pool(u32 id,u32 *info){ (void)id; const char *e=getenv("HARNESS_POOL_FREE");
+static int st_pool(u32 id,u32 *info){ const char *e=getenv(id==2u ? "HARNESS_POOL1_FREE" : "HARNESS_POOL_FREE");
     if (!e) return 1; info[0]=0; info[1]=0; info[2]=info[3]=(u32)strtoul(e,0,0); return 0; }
 /* Host file of frame f: argv NEF for frame 0, the extra NEFs for frames 1.. (the last one
  * repeats), or the frame 0 NEF for every frame when none are given. */
@@ -103,7 +106,13 @@ void *harness_call(unsigned long a)
     }
     fprintf(stderr,"unstubbed firmware call %#lx\n",a); abort();
 }
-unsigned harness_word(unsigned long a) { (void)a; return getenv("HARNESS_POOL_FREE") ? 1 : 0; }
+/* Pool ids: WORD(0xb1f7cbac) = pool 0 (id 1), WORD(0xb1f7cbac + 20) = pool 1 (id 2), each
+ * present only when its HARNESS_POOL*_FREE variable is set. */
+unsigned harness_word(unsigned long a)
+{
+    if (a==0xb1f7cbacul+20ul) return getenv("HARNESS_POOL1_FREE") ? 2 : 0;
+    return getenv("HARNESS_POOL_FREE") ? 1 : 0;
+}
 
 static int stop(void){ return stop_flag; }
 
@@ -156,20 +165,22 @@ static int read_test(unsigned frames)
 
 int main(int argc,char **argv)
 {
-    if (argc<4) { fprintf(stderr,"usage: harness read|fast|adaptive|dng FRAMES NEF [NEF_1 ...]\n"
+    if (argc<4) { fprintf(stderr,"usage: harness read|fast|adaptive|dng|tif|jpeg FRAMES NEF [NEF_1 ...]\n"
                                   "  NEF_1 ...: NEFs for frames 1.. (the last one repeats); default NEF\n"); return 2; }
     host_path=argv[3];
     for (int i=4;i<argc && frame_path_count<64;++i) frame_paths[frame_path_count++]=argv[i];
     unsigned frames=(unsigned)atoi(argv[2]);
     if (!strcmp(argv[1],"read")) return read_test(frames);
     unsigned format=!strcmp(argv[1],"fast") ? MERGE_DNG_FAST :
-                    !strcmp(argv[1],"dng") ? MERGE_DNG : MERGE_DNG_ADAPTIVE;   /* dng = legacy writer */
+                    !strcmp(argv[1],"dng") ? MERGE_DNG :                       /* dng = legacy writer */
+                    !strcmp(argv[1],"tif") ? MERGE_TIFF :
+                    !strcmp(argv[1],"jpeg") ? MERGE_JPEG : MERGE_DNG_ADAPTIVE;
     z72_u32 ids[PIXEL_MAX_SHOTS]; for (unsigned i=0;i<frames;++i) ids[i]=i+1;
     unsigned ca=99,used=99; time_t t0=time(0);
     unsigned st=merge_write_image(ids,frames,stop,&ca,&used,format,progress);
-    printf("\nstatus=%#x ca=%u used=%u/%u header=%llu written=%llu pixel_fnv=%016llx band_rows=%u arena=%zu seconds=%ld deletes=%u\n",
+    printf("\nstatus=%#x ca=%u used=%u/%u header=%llu written=%llu pixel_fnv=%016llx band_rows=%u arena=%zu seconds=%ld deletes=%u pool1=%u\n",
            st,ca,used,frames,(unsigned long long)header_bytes_seen,(unsigned long long)written,(unsigned long long)fnv,
-           adv_params.band_rows,ps_job_memory(&adv_params,frames,adv_info),(long)(time(0)-t0),deletes);
+           adv_params.band_rows,ps_job_memory(&adv_params,frames,adv_info),(long)(time(0)-t0),deletes,pool1_allocs);
     printf("io: opens=%llu reads=%llu bytes_read=%llu (%.2f x frames*file)\n",(unsigned long long)opens,(unsigned long long)reads,(unsigned long long)bytes_read,(double)bytes_read/((double)frames*handles_size));
     return st!=0;
 }

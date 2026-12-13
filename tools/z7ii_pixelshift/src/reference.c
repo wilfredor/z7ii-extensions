@@ -72,6 +72,7 @@
 #include <time.h>
 
 #include "modes.h"
+#include "ps_internal.h"
 
 #if defined(__APPLE__)
 #include <dispatch/dispatch.h>
@@ -314,18 +315,17 @@ static int rf_cmp_float(const void *a, const void *b)
     return x < y ? -1 : (x > y ? 1 : 0);
 }
 
-/* ISO prior, the same uncalibrated table as the core's fallback (ps_align psa_noise_iso):
- * alpha = 0.5 DN per DN and beta = 9 DN^2 at ISO 100, alpha ~ ISO, beta ~ ISO^2 (>= 4 DN^2).
- * Deliberately not the synthetic generator's gain: the reference must estimate it too. */
+/* ISO prior: the core's Z 7II noise profile (ps_noise_profile, ps_align.c; DESIGN.md "Noise
+ * profile", published read-noise measurements), alpha = max(ISO, 64) / 228 DN per DN and beta =
+ * (read noise in DN)^2, in units of the normalised range. It replaced an uncited table with
+ * beta growing as ISO^2, about 60 times too high at ISO 1600 (PRIOR_ART.md F7). Deliberately
+ * not the synthetic generator's gain: the reference must estimate it too. */
 static void rf_iso_model(unsigned iso, double range, double *alpha, double *beta)
 {
-    double is = iso ? (double)iso : 100.0;
-    if (is > 409600.0) is = 409600.0;
-    double a_dn = is * 328.0 / 65536.0;
-    double b_dn = 9.0 * (is / 100.0) * (is / 100.0);
-    if (b_dn < 4.0) b_dn = 4.0;
-    *alpha = a_dn / range;
-    *beta = b_dn / (range * range);
+    uint32_t aq, bq;
+    ps_noise_profile(iso, &aq, &bq);
+    *alpha = (double)aq / 65536.0 / range;
+    *beta = (double)bq / 256.0 / (range * range);
 }
 
 /* Green-pair differences of the reference, per 8x8-quad block; per brightness bin a low

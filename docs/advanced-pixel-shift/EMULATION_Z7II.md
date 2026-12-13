@@ -16,7 +16,7 @@ Dockerfile pins (`de8019ee…`); it is a 9.7 KB C# source file, not firmware.
 | ps_core on an emulated Cortex-A (no firmware) | **Working.** `tools/z7ii_pixelshift/emu/run.sh`: the cortex-a9 and cortex-a7 module-flag builds of the core give output bit-identical to the desktop build on a small synthetic burst, under `-M virt -cpu cortex-a7` and `-M vexpress-a9 -cpu cortex-a9`. It reports instruction counts (`-icount shift=0`), not camera timing. See the "Emulated Cortex-A run" section of `tools/z7ii_pixelshift/README.md`. |
 | qemu-expeed unpacker for the Z 7II package | **Done** (section [Unpacker patch](#unpacker-patch)): on the owner's `Z7_2_0170.bin` it gives `eg1840_mas_01700` and `eg1840_sla_01700` with the `STOCK_SHA` and `STOCK_SLAVE_SHA` hashes. Commit `4f93dd2` on the qemu-expeed fork, branch `z7ii`; not sent upstream. |
 | A `z7ii` machine in qemu-expeed | **Writes NEF files.** Boots to live view of the scene; a half-press and a shutter press write `DCIM/100NZ7_2/DSC_0001.JPG` (8256 x 5504, Model `NIKON Z 7_2`, 1/125 s, ISO 2000) by default, `DSC_0001.NEF` with `QUALITY=raw` (8288 x 5520, 14-bit lossless, opens in LibRaw), or both with `QUALITY=raw+jpeg` (section [Current state of the `z7ii` machine](#current-state-of-the-z7ii-machine)). Machine and capture on the qemu-expeed branch `z7ii` (`9b7ee86`); the image quality option is not committed yet. |
-| Running `Z72APP.BIN` or the pixel_merge plugin in an emulator | **Not tried yet**: stills capture works (JPEG and NEF); no module path has been tried. |
+| Running `Z72APP.BIN` or the pixel_merge plugin in an emulator | **Loads and runs; the in-camera merge does not write yet.** With the r5 host rebuilt byte for byte from the owner's stock members, the module loads from the emulated CFexpress card, the camera reaches live view and the module's menus open (Pixel shift shooting, In-camera merge with the tagged series, the six output formats). The loader's statuses for no card, no file and damaged or wrong-version files match the host's checks. The merge itself ends with `MERGE_OUTPUT_ERROR` in the emulator before any write. Section [Module boot test](#module-boot-test). |
 
 qemu-expeed now builds and runs natively on macOS (Apple Silicon); no Linux VM was needed.
 No Nikon firmware, nor anything taken from it beyond addresses, is in this repository.
@@ -446,6 +446,55 @@ Three ways to run the merge, in order of effort:
 - Modules build with `-mcpu=cortex-a9` while qemu-expeed models the cores as Cortex-A7; the
   emulator run covers both flag sets. Hardware divide on the camera is not verified
   (ARCHITECTURE.md).
+
+### Module boot test
+
+`tools/z7ii_pixelshift/emu/boot/boot_test.sh` (opt-in; see the tool README) runs these
+boots; the numbers below are from one full run (machine on the qemu-expeed branch `z7ii`,
+`VTIME=1`, with the slave).
+
+- **Host.** `tools/build.py --master` does not give the r5 master: the host code it compiles
+  is 3,288 bytes with clang 23 and 3,468 bytes with Apple clang 17, against 3,236 bytes in r5,
+  and `build_package` then refuses it. `emu/boot/r5_members.py` applies the code and patch
+  list embedded in `tools/build-master/src/patch.rs` to the stock members instead and gets
+  the r5 `MASTER_SHA` and `SLAVE_SHA` exactly.
+- **Power-on time.** The host's worker polls 100 times at 100 ms from its own start; the
+  camera application is ready (`0xb1811e40`) about 9.8 to 9.9 s after that start whatever the
+  power-on time, and the card about 0.2 s after the power-on. With qemu-expeed's default
+  power-on at 10 s the loader ends `NO_CARD` (poll 100); powered on between 2 and 9.5 s it
+  loads at poll 98 or 99 (10.37 to 10.48 s after the host start).
+- **Boots with the module** (CFexpress, power-on 2, 2.5, ... 9.5 s and four repeats at 4 s,
+  20 boots): all `LOADED` from slot 0 (729,228-byte file), `z72_main` returned 0, live view
+  the same as without the module (mean absolute difference 0.00), Photo Shooting Menu >
+  Pixel shift shooting the same panel in every boot, no other emulator messages.
+- **Other cards:** no card → `NO_CARD`; card without `Z72APP.BIN` → `NO_FILE`; module plus
+  slave module → `LOADED`, slave loader `Z72_SLAVE_LOADED` with an image address; a bit flip
+  in the slave module → master `LOADED`, slave loader `Z72_SLAVE_BAD_CRC`; a truncated slave
+  module → master `LOADED`, the slave loader state left untouched (no transfer).
+- **Damaged files** (`boot_check.py variants`): truncated to half, truncated by 4 bytes,
+  garbage, wrong ABI, wrong target, BSS too large, entry outside the image → `BAD_HEADER`;
+  header only, zero length, over 4 MiB → `BAD_SIZE`; bit flip in the image or in the
+  relocation table → `BAD_CRC`; bad relocation with a valid CRC → `BAD_RELOC`; a module whose
+  `z72_main` returns 1 → `MODULE_FAILED`. In every case the camera reached live view with no
+  module menus and nothing else changed.
+- **Other module versions:** the v0.33.0 and v0.32 modules (`main`, `4885bd2`) load
+  (`LOADED`); their menus differ, so the key script lands on another page.
+- **SD card:** the 1.70 firmware does not read qemu-expeed's SD slot yet ("Cannot access
+  this memory card"), so the host's SD-first order and SD errors could not be tested.
+- **In-camera merge** (synthetic 4-frame chart, series tags from `nx_expand_note`, 1 GB
+  CFexpress card): the gallery lists the series and the format page shows all six rows.
+  - DNG advanced fast and adaptive: "Not enough memory" with the pool 0 ladder (pool figures
+    in `CAMERA_INTEGRATION.md`, "What the camera has").
+  - With the pool 1 fallback, and for TIF and legacy DNG: "Merge failed" at 5 %, result
+    `MERGE_OUTPUT_ERROR` (0x10f, read from the module's memory), with `used` 0, so
+    `merge_output_paths` failed: no `Synthesis` folder was created, and with the folder made
+    beforehand no file was created in it. Where the firmware's directory or file calls
+    fail in the emulator is not known yet.
+  - After every attempt the four NEFs on the card were byte-identical to the originals and no
+    `.TMP` file was left.
+  - The camera glue's pixels were checked on the host instead: `camera_glue_harness` on the
+    same four NEFs gives the desktop tool's DNG pixels (adaptive, FNV-1a
+    `b3f8ca4db5537c0d` on both).
 
 ## 6. Firmware and legal notes
 

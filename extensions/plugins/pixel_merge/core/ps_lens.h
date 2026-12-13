@@ -94,14 +94,22 @@ typedef struct ps_lens_entry {
  *   DistortionInfo: the corrected pixel at radius r samples the recorded image at
  *                   radius m r (1 + d1 r + d2 r^2 + d3 r^3), d1..d3 at 0x14, 0x1c, 0x24, the
  *                   r^4 slot 0x2c must be 0; m = 1 / (1 + e), e at 0x40 (the scale that keeps
- *                   the corrected frame filled).
+ *                   the corrected frame filled). Byte 4 is the body's distortion
+ *                   correction state (ExifTool "DistortionCorrection", the field Adobe Camera
+ *                   Raw reads to decide whether to apply the built-in profile): 0 no lens
+ *                   (block ignored), 1 "On (Optional)", 3 "On (Required)" (block used),
+ *                   2 "Off" (distortion_off: no WarpRectilinear2 at all, neither from the
+ *                   shot nor from the table, as ACR does), other values: block ignored.
  * Evidence for the models and normalisations (lab falloff, Lensfun, the camera's own JPEG
  * geometry): LENS_METADATA.md, "Per-shot lens data". FixVignetteRadial and WarpRectilinear2
  * normalise r to the frame corner instead, so the coefficients are rescaled by
  * s = corner / R, the corner of the 35.9 mm wide 3:2 frame: s^2 = 359^2 13 / (3600 R^2). */
 typedef struct ps_lens_shot {
-    uint8_t has_vignette;                   /* VignetteInfo present and usable             */
+    /* The two DistortionInfo flags come first: their stores can be merged into one 16-bit
+     * store, which must be aligned (a guest without MMU faults on unaligned accesses). */
     uint8_t has_distortion;                 /* DistortionInfo present, non-zero, usable    */
+    uint8_t distortion_off;                 /* DistortionInfo byte 4 = 2: correction Off   */
+    uint8_t has_vignette;                   /* VignetteInfo present and usable             */
     int32_t vig_n[3];   uint32_t vig_d[3];  /* v1..v3                                      */
     uint32_t vig_radius_n, vig_radius_d;    /* R of VignetteInfo, mm                       */
     int32_t dist_n[3];  uint32_t dist_d[3]; /* d1..d3                                      */
@@ -145,7 +153,8 @@ uint32_t ps_lens_opcode_list3(const ps_lens_entry *lens, uint32_t width, uint32_
 
 /* The same with the shot's own lens data first: FixVignetteRadial from `shot` when it has
  * VignetteInfo, else from the table; WarpRectilinear2 from `shot` when it has non-zero
- * DistortionInfo (one plane), else from the table. Shot data needs a 3:2 frame and no
+ * DistortionInfo (one plane), else from the table; no WarpRectilinear2 at all when the shot's
+ * distortion correction was Off (shot->distortion_off). Shot data needs a 3:2 frame and no
  * table entry (lens may be 0); shot may be 0. */
 uint32_t ps_lens_opcode_list3_shot(const ps_lens_entry *lens, const ps_lens_shot *shot,
                                    uint32_t width, uint32_t height, ps_urational fnumber,

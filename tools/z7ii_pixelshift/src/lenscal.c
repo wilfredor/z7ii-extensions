@@ -12,6 +12,7 @@
 #include <ctype.h>
 #include <math.h>
 #include <stdarg.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -24,17 +25,42 @@ static void lc_err(char *err, size_t n, const char *fmt, ...)
     va_end(ap);
 }
 
-/* Solve the n x n system a x = b in place (partial pivoting). Returns 0 on success. */
-static int lc_solve(int n, double *a, double *b, double *x)
+/* Solve the n x n normal-equation system a x = b in place (Gaussian elimination with partial
+ * pivoting; a is symmetric positive semi-definite, b is overwritten). Returns 0 on success,
+ * -1 when the system is singular or too ill-conditioned for double precision.
+ *
+ * The singularity test is relative (PRIOR_ART.md F15): a pivot p from original row i in column
+ * j fails when |p| <= LC_PIVOT_REL * n * sqrt(a_ii a_jj) of the input matrix. That bound does
+ * not change when the unknowns are rescaled (p scales like sqrt(a_ii a_jj)), so a badly scaled
+ * but well-posed fit still passes, while a near-singular one (nearly collinear basis
+ * functions) fails instead of returning a meaningless solution. The elimination itself is
+ * unchanged. LC_PIVOT_REL = 1e-13: about a thousand times the double rounding level, and
+ * about 10^9 times below the smallest relative pivot of the lenscal fits in test_lenscal
+ * (8.8e-5). */
+#define LC_PIVOT_REL 1e-13
+static int lc_solve_impl(int n, double *a, double *b, double *x, double *min_rel)
 {
+    if (n < 1) return -1;
+    double *d0 = malloc((size_t)n * sizeof *d0);
+    int *row = malloc((size_t)n * sizeof *row), rc = -1;
+    if (!d0 || !row) goto out;
+    for (int i = 0; i < n; ++i) {
+        d0[i] = fabs(a[i * n + i]);
+        row[i] = i;
+        if (!(d0[i] > 0) || !isfinite(d0[i])) goto out;
+    }
+    double worst = INFINITY;
     for (int col = 0; col < n; ++col) {
         int piv = col;
         for (int r = col + 1; r < n; ++r)
             if (fabs(a[r * n + col]) > fabs(a[piv * n + col])) piv = r;
-        if (fabs(a[piv * n + col]) < 1e-300) return -1;
+        double rel = fabs(a[piv * n + col]) / sqrt(d0[row[piv]] * d0[col]);
+        if (rel < worst) worst = rel;
+        if (!(rel > LC_PIVOT_REL * n)) goto out;
         if (piv != col) {
             for (int k = 0; k < n; ++k) { double t = a[col * n + k]; a[col * n + k] = a[piv * n + k]; a[piv * n + k] = t; }
             double t = b[col]; b[col] = b[piv]; b[piv] = t;
+            int ti = row[col]; row[col] = row[piv]; row[piv] = ti;
         }
         for (int r = col + 1; r < n; ++r) {
             double f = a[r * n + col] / a[col * n + col];
@@ -47,7 +73,19 @@ static int lc_solve(int n, double *a, double *b, double *x)
         for (int k = r + 1; k < n; ++k) acc -= a[r * n + k] * x[k];
         x[r] = acc / a[r * n + r];
     }
-    return 0;
+    if (min_rel) *min_rel = worst;
+    rc = 0;
+out:
+    free(d0);
+    free(row);
+    return rc;
+}
+
+static int lc_solve(int n, double *a, double *b, double *x) { return lc_solve_impl(n, a, b, x, 0); }
+
+int lc_solve_normal(int n, double *a, double *b, double *x, double *min_rel_pivot)
+{
+    return lc_solve_impl(n, a, b, x, min_rel_pivot);
 }
 
 static int cmp_double(const void *a, const void *b)

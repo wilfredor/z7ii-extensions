@@ -25,9 +25,13 @@
  *            interpolation phase errors are (almost) equal and cancel in the residual.
  *   d        displacements in raw px Q8 (int32), as in ps_field.
  *   conf     Q12 (4096 = 1).
- *   A        affine slopes Q16 (dimensionless), translation Q8 raw px; d = A (q - c) + t with
- *            c = (left + width/2, top + height/2).
+ *   A        affine slopes Q24 inside ps_align (Q16 in ps_field.affine_q16, reporting
+ *            only), translation Q8 raw px; d = A (q - c) + t with c = (left + width/2,
+ *            top + height/2). The fit demeans on the weighted node centroid (ps_affine_fit).
  *   noise    var(x) = alpha x + beta on black-subtracted 14-bit DN, alpha Q16, beta Q8.
+ *   gain     frame brightness gain reference / frame per CFA site, Q16 (65536 = 1), from the
+ *            median of 64 x 64 raw px block-mean ratios (Q14 per block; DESIGN.md "Pass 1",
+ *            RESULTS.md "Frame brightness").
  *
  * Field storage: ps_field.dx_q8 points 8 int32 words into its allocation; the hidden header
  * words dx_q8[-8..-1] hold a magic, the node (0,0) raw position (left, top) and the affine
@@ -47,6 +51,18 @@ enum {
     PSA_IRLS_ITERS = 8,
     PSA_PHYS_K = 4,              /* cap of the alignment noise: 4 x the profile (psa_node_conf) */
     PSA_MERGE_K = 4,             /* cap of the merge noise slope: 4 x the profile (psa_noise_cap) */
+    /* Frame brightness (psa_gain_*): per block of 32 x 32 quads (64 x 64 raw px, every quad
+     * of every 2nd quad row: 512 quads) the mean of each colour (R, G1 + G2, B); the gain of a
+     * frame is the median over blocks of reference mean / frame mean. */
+    PSA_GB_SHIFT = 5,            /* block size 32 quads                                      */
+    PSA_G_LO = 128 << 2,         /* usable block: reference mean at least 128 DN (Q2) ...    */
+    PSA_G_LO_F = 64 << 2,        /* ... and frame mean at least 64 DN, no clipped sample     */
+    PSA_G_DEAD = 131,            /* |gain - 1| below 0.2 % (Q16) is taken as 1               */
+    PSA_G_BLOCKS = 32,           /* a colour's gain needs 32 usable blocks (else 1)           */
+    PSA_G_RUN_DEAD = 328,        /* running green gain of the node search: beyond 0.5 % (Q16) */
+    PSA_G_MIN = 32768,           /* gain range 0.5 .. 2 (Q16)                                 */
+    PSA_G_MAX = 131072,
+    PSA_W_GSUM = 8,              /* per quad of the block sums (every 2nd quad row)          */
     /* Cooperative scheduling (psa_poll): work as an estimate of cortex-a7 instructions
      * (emulator profile, rounded up); hal.yield and hal.cancelled run once per PSA_POLL_WORK
      * of it, besides once per node row. */
@@ -226,7 +242,12 @@ static size_t psa_scratch_bytes(const psa_geom *g)
     size_t bw = (size_t)(g->bw ? g->bw : 1), nb = (size_t)(g->bw * g->bh ? g->bw * g->bh : 1);
     s += psa_al(bw * 4u) * 3u + psa_al(bw * 8u) + psa_al(bw) + psa_al((size_t)g->qw * 2u);
     s += psa_al(nb * 4u) + psa_al(nb * 2u) + psa_al(nb * 4u);
+    s += psa_al((size_t)PSA_NBINS * 8u) * 2u;    /* bin_x bin_v */
     s += psa_al(n * 4u) * 9u;                   /* mdx mdy mconf w t1 t2 rx ry fw */
+    {                                           /* brightness blocks: gacc gclip gref */
+        size_t gbw = (size_t)(g->qw >> PSA_GB_SHIFT), gbh = (size_t)(g->qh >> PSA_GB_SHIFT);
+        s += psa_al((gbw ? gbw : 1u) * 12u) + psa_al(gbw ? gbw : 1u) + psa_al((gbw * gbh ? gbw * gbh : 1u) * 6u);
+    }
     if (g->handheld) {
         size_t tsz = (size_t)g->tw * (size_t)g->th * 2u;
         s += psa_al(tsz) * 2u + psa_al((size_t)g->tw * 4u);
@@ -371,6 +392,8 @@ typedef struct psa_ctx {
     uint32_t *blk_var;           /* Q4 DN^2, 0xffffffff = clipped/unused */
     uint16_t *blk_mean;          /* DN */
     uint32_t *blk_tmp;
+    int64_t *bin_x, *bin_v;      /* PSA_NBINS noise-fit points (psa_noise_estimate); in the
+                                  * arena, not on the 8 KiB camera task stack           */
     /* thumbnails (handheld) */
     int16_t *thumb;              /* where the current pass writes */
     int16_t *thumb_ref, *thumb_frm;
@@ -384,6 +407,16 @@ typedef struct psa_ctx {
     int8_t *cdx, *cdy;
     uint8_t *cval;
     uint32_t *histx, *histy;
+    /* frame brightness (psa_gain_*) */
+    int32_t gbw, gbh;            /* brightness blocks per row and column (full blocks only)  */
+    int32_t *gacc;               /* per block of the current block row: sums R, G, B        */
+    uint8_t *gclip;              /* per block of the current block row: a clipped sample    */
+    uint16_t *gref;              /* reference block means R, G, B (DN Q2), 0 = unusable     */
+    uint32_t gn[3];              /* ratios collected for the streamed frame, per colour     */
+    int gref_pass;               /* the reference is streamed: store its block means        */
+    int32_t ggain;               /* green gain applied to the streamed frame in the node
+                                  * search (psa_sad, psa_warp), Q16: running estimate        */
+    int32_t gblack[4];           /* black per CFA site of the streamed frame               */
 } psa_ctx;
 
 static const int16_t *psa_row(const psa_ctx *c, int32_t y)
@@ -416,6 +449,109 @@ static void psa_stream_reset(psa_ctx *c, unsigned frame, int noise_on, int16_t *
         ps_zero(c->nb_n, (size_t)c->g.bw * 4u);
     }
     if (thumb) ps_zero(c->tacc, (size_t)c->g.tw * 4u);
+    if (c->gbw) {
+        ps_zero(c->gacc, (size_t)c->gbw * 12u);
+        ps_zero(c->gclip, (size_t)c->gbw);
+    }
+    c->gn[0] = c->gn[1] = c->gn[2] = 0;
+    c->ggain = 65536;
+    c->gref_pass = frame == c->job->params->reference_frame;
+    const ps_frame_info *fi = &c->job->info[frame];
+    for (int s = 0; s < 4; ++s) c->gblack[s] = (int32_t)fi->black[s];
+}
+
+/* Brightness of quad row q (raw rows r0, r1 from the active-area origin), for the frame
+ * gains (finding F2): every quad of every 2nd quad row is summed per block of 32 x 32 quads.
+ * At the end of a block row the reference pass stores the block means; a frame pass appends
+ * reference mean / frame mean (Q14) of every usable block to the three colour lists in
+ * blk_tmp (free after the noise estimate; it has room for 4 lists of gbw * gbh). */
+static void psa_gain_row(psa_ctx *c, int32_t q, const uint16_t *r0, const uint16_t *r1)
+{
+    if ((q & 1) || (q >> PSA_GB_SHIFT) >= c->gbh || !c->gbw) return;
+    const int32_t w = c->white;
+    const int32_t b0 = c->gblack[0], b1 = c->gblack[1], b2 = c->gblack[2], b3 = c->gblack[3];
+    for (int32_t bx = 0; bx < c->gbw; ++bx) {
+        int32_t sr = 0, sg = 0, sb = 0, mx = 0;
+        const int32_t k0 = bx << PSA_GB_SHIFT;
+        for (int32_t k = k0; k < k0 + (1 << PSA_GB_SHIFT); ++k) {
+            int32_t vr = r0[2 * k], vg1 = r0[2 * k + 1], vg2 = r1[2 * k], vb = r1[2 * k + 1];
+            sr += vr;
+            sg += vg1 + vg2;
+            sb += vb;
+            mx = ps_max32(mx, ps_max32(ps_max32(vr, vg1), ps_max32(vg2, vb)));
+        }
+        int32_t *a = c->gacc + 3 * bx;
+        a[0] += sr - (b0 << PSA_GB_SHIFT);
+        a[1] += sg - ((b1 + b2) << PSA_GB_SHIFT);
+        a[2] += sb - (b3 << PSA_GB_SHIFT);
+        if (mx >= w) c->gclip[bx] = 1;
+    }
+    if ((q & ((1 << PSA_GB_SHIFT) - 1)) != (1 << PSA_GB_SHIFT) - 2) return;
+    /* block row complete: 16 rows x 32 quads = 512 quads, 2^9 R and B, 2^10 G samples */
+    const int32_t by = q >> PSA_GB_SHIFT;
+    const uint32_t nbk = (uint32_t)(c->gbw * c->gbh);
+    int32_t *lists = (int32_t *)c->blk_tmp;
+    for (int32_t bx = 0; bx < c->gbw; ++bx) {
+        int32_t *a = c->gacc + 3 * bx;
+        uint16_t *rm = c->gref + 3 * ((size_t)by * (size_t)c->gbw + (size_t)bx);
+        for (int ch = 0; ch < 3; ++ch) {
+            int32_t m = a[ch] < 0 ? 0 : ps_rshr32(a[ch], ch == 1 ? 8u : 7u);   /* mean, DN Q2 */
+            if (m > 65535) m = 65535;
+            if (c->gref_pass) {
+                rm[ch] = (uint16_t)(c->gclip[bx] || m < PSA_G_LO ? 0 : m);
+            } else if (rm[ch] && !c->gclip[bx] && m >= PSA_G_LO_F) {
+                lists[(size_t)ch * nbk + c->gn[ch]++] = (int32_t)ps_udiv32((uint32_t)rm[ch] << 14, (uint32_t)m);
+            }
+            a[ch] = 0;
+        }
+        c->gclip[bx] = 0;
+    }
+}
+
+/* Gain of the streamed frame, per colour, Q16: the median over usable blocks of reference
+ * mean / frame mean (blocks with a clipped sample in either frame, or darker than
+ * PSA_G_LO / PSA_G_LO_F, are left out; at least PSA_G_BLOCKS of them). The median ignores blocks whose content moved or
+ * whose fine detail aliases differently at the frame's sensor offset. A colour without a
+ * usable block takes the green gain, or 1. Results within PSA_G_DEAD of 1 become exactly 1. */
+static uint32_t psa_gain_median(psa_ctx *c, int ch)
+{
+    uint32_t n = c->gn[ch];
+    if (n < PSA_G_BLOCKS) return 0u;   /* the median of a few blocks follows their content */
+    int32_t *list = (int32_t *)c->blk_tmp + (size_t)ch * (size_t)(c->gbw * c->gbh);
+    return (uint32_t)psa_select(list, n, n >> 1) << 2;      /* Q14 -> Q16 */
+}
+
+PS_INLINE uint32_t psa_gain_limit(uint32_t v)
+{
+    if (v < PSA_G_MIN) v = PSA_G_MIN;
+    if (v > PSA_G_MAX) v = PSA_G_MAX;
+    return ps_abs32((int32_t)v - 65536) < PSA_G_DEAD ? 65536u : v;
+}
+
+/* Green gain of the part of the frame streamed so far (the block rows above and at the
+ * current node row), used by the node search of the frame pass, so that brightness drift
+ * does not bias the ICA or reject nodes for their residual. 1 until PSA_G_BLOCKS blocks are
+ * known and within PSA_G_RUN_DEAD of 1: the estimate of the top rows is noisier than the
+ * final one (a 0.2-0.4 % error moved nodes in moving areas on the small synthetic chart). */
+static int32_t psa_gain_running(psa_ctx *c)
+{
+    uint32_t v = psa_gain_median(c, 1);
+    if (!v) return 65536;
+    v = psa_gain_limit(v);
+    return ps_abs32((int32_t)v - 65536) < PSA_G_RUN_DEAD ? 65536 : (int32_t)v;
+}
+
+static void psa_gain_frame(psa_ctx *c, uint32_t *gain4)
+{
+    uint32_t gc[3];
+    for (int ch = 0; ch < 3; ++ch) gc[ch] = psa_gain_median(c, ch);
+    if (!gc[1]) gc[1] = 65536u;
+    if (!gc[0]) gc[0] = gc[1];
+    if (!gc[2]) gc[2] = gc[1];
+    for (int ch = 0; ch < 3; ++ch) gc[ch] = psa_gain_limit(gc[ch]);
+    gain4[0] = gc[0];
+    gain4[1] = gain4[2] = gc[1];
+    gain4[3] = gc[2];
 }
 
 static void psa_noise_block_row(psa_ctx *c, int32_t by)
@@ -468,6 +604,7 @@ static void psa_convert_row(psa_ctx *c, int32_t q)
         if (v > 32767) v = 32767;
         dst[k] = (int16_t)v;
     }
+    psa_gain_row(c, q, r0, r1);
     if (c->noise_on && g->bw) {
         /* Noise sample per quad: L4 = 4 g1 - (sum of its 4 diagonal G2 neighbours), which
          * cancels linear gradients; var(L4) = 20 var(g) for white noise. */
@@ -524,7 +661,7 @@ static int psa_advance(psa_ctx *c, int32_t upto)
         uint32_t rows = (uint32_t)(last - c->next_q + 1);
         for (; c->next_q <= last; ++c->next_q) psa_convert_row(c, c->next_q);
         ps_prof_end(job, PS_STAGE_NORMALIZE, t0);
-        if (psa_poll(c, rows * (uint32_t)g->qw * PSA_W_CONVERT)) return PS_ERR_CANCELLED;
+        if (psa_poll(c, rows * (uint32_t)g->qw * (PSA_W_CONVERT + (PSA_W_GSUM >> 1)))) return PS_ERR_CANCELLED;
     }
     return PS_OK;
 }
@@ -652,7 +789,7 @@ static const uint32_t psa_rn_var_q8[] = {
     431799u, 672885u, 1108364u, 1703417u, 2691539u, 4079611u, 6446122u, 10471756u, 41310351u
 };
 
-static void psa_noise_iso(uint32_t iso, uint32_t *alpha_q16, uint32_t *beta_q8)
+void ps_noise_profile(uint32_t iso, uint32_t *alpha_q16, uint32_t *beta_q8)
 {
     enum { NRN = (int)(sizeof psa_rn_iso / sizeof psa_rn_iso[0]) };
     if (!iso) iso = 100;
@@ -695,13 +832,13 @@ static void psa_noise_fit(const int64_t *bx_, const int64_t *bv_, int32_t nbin, 
         ok = 1;
     } else if (n == 1) {
         uint32_t ia, ib;
-        psa_noise_iso(iso, &ia, &ib);
+        ps_noise_profile(iso, &ia, &ib);
         int64_t bq8 = sv * 16 - (((int64_t)ia * sx) >> 8);
         aq = ia;
         bq = bq8 > 0 ? (uint32_t)bq8 : 0u;
         ok = 1;
     }
-    if (!ok) psa_noise_iso(iso, &aq, &bq);
+    if (!ok) ps_noise_profile(iso, &aq, &bq);
     if (aq < 655u) aq = 655u;                             /* 0.01 */
     if (aq > 255u * 65536u) aq = 255u * 65536u;
     if (bq < 64u) bq = 64u;                               /* 0.25 DN^2 */
@@ -770,8 +907,9 @@ static int psa_noise_estimate(psa_ctx *c, const ps_frame_info *info, ps_state *s
         if (c->blk_var[k] != 0xffffffffu) { msum += c->blk_mean[k]; ++mcnt; }
     *mean_dn = mcnt ? (uint32_t)ps_udiv64(msum, mcnt) : 0u;
 
-    /* per-bin points (x = mean DN, v = bias-corrected low quantile of the block variances, Q4) */
-    int64_t bx_[PSA_NBINS], bv_[PSA_NBINS];
+    /* per-bin points (x = mean DN, v = bias-corrected low quantile of the block variances, Q4),
+     * in the arena to keep 1 KiB off the 8 KiB camera task stack (scripts/check_stack.sh) */
+    int64_t *bx_ = c->bin_x, *bv_ = c->bin_v;
     int32_t nbin = 0;
     for (int32_t b = 0; b < PSA_NBINS; ++b) {
         if (psa_poll(c, nb * PSA_W_BIN)) return PS_ERR_CANCELLED;
@@ -824,7 +962,7 @@ static int psa_noise_estimate(psa_ctx *c, const ps_frame_info *info, ps_state *s
      * RMS (RESULTS.md, gap G2) */
     psa_noise_fit(bx_, bv_, nbin, nbin >= 64 ? ~(uint64_t)0 : (((uint64_t)1 << nbin) - 1u), info->iso,
                   &st->align_noise);
-    psa_noise_iso(info->iso, &st->phys.alpha_q16, &st->phys.beta_q8);
+    ps_noise_profile(info->iso, &st->phys.alpha_q16, &st->phys.beta_q8);
     return PS_OK;
 }
 
@@ -913,10 +1051,22 @@ static uint32_t psa_sad(const psa_ctx *c, const int16_t *pt, int32_t fx0, int32_
     const int32_t P = g->P, W2 = g->W2;
     uint32_t sad = 0;
     int inside = fx0 >= 0 && fx0 + P <= g->qw;
+    const int32_t g14 = c->ggain >> 2;                  /* frame gain, Q14 */
     for (int32_t y = 0; y < P; ++y) {
         const int16_t *fr = psa_row(c, fy0 + y);
         const int16_t *r = pt + (size_t)(y + 2) * (size_t)W2 + 2;
-        if (inside) {
+        if (g14 != 16384) {
+            /* |S| <= 32767 and gain <= 2: the product fits in int32 */
+            if (inside) {
+                const int16_t *f = fr + fx0;
+                for (int32_t x = 0; x < P; ++x) sad += (uint32_t)ps_abs32(((f[x] * g14 + 8192) >> 14) - r[x]);
+            } else {
+                for (int32_t x = 0; x < P; ++x) {
+                    int32_t f = fr[ps_clamp32(fx0 + x, 0, g->qw - 1)];
+                    sad += (uint32_t)ps_abs32(((f * g14 + 8192) >> 14) - r[x]);
+                }
+            }
+        } else if (inside) {
             const int16_t *f = fr + fx0;
             for (int32_t x = 0; x < P; ++x) sad += (uint32_t)ps_abs32(f[x] - r[x]);
         } else {
@@ -983,6 +1133,7 @@ static void psa_warp(const psa_ctx *c, int32_t k, int32_t px0, int32_t py0, int3
         const int32_t *w = tw + (size_t)(y + 1) * (size_t)Q + 1;
         for (int32_t x = 0; x < P; ++x) {
             int32_t vf = ((256 - fy) * f0[x] + fy * f1[x] + 128) >> 8;
+            if (c->ggain != 65536) vf = (int32_t)(((int64_t)vf * c->ggain + 32768) >> 16);
             int32_t res = vf - w[x];
             int32_t gx = w[x + 1] - w[x - 1];
             int32_t gy = w[x + Q] - w[x - Q];
@@ -1145,90 +1296,129 @@ static int32_t psa_hist_median(const uint32_t *h, int32_t rt)
 
 /* ------------------------------------------------------------------ fit */
 
+/* Model value at node offset (X2, Y2) (raw px Q1 from the model centre), Q8. Slopes Q24:
+ * |slope| < 1/16 (2^20) and |X2|, |Y2| < 2^14, so the sum stays below 2^35 in int64. */
 PS_INLINE int32_t psa_model(const int32_t *A, int axis, int32_t X2, int32_t Y2)
 {
-    int64_t v = (int64_t)A[2 * axis] * X2 + (int64_t)A[2 * axis + 1] * Y2;
-    return A[4 + axis] + (int32_t)ps_rshr64(v, 9);
+    int64_t v = (int64_t)A[2 * axis] * X2 + (int64_t)A[2 * axis + 1] * Y2;   /* Q25 */
+    return A[4 + axis] + (int32_t)ps_rshr64(v, 17);
 }
 
-/* Solve the symmetric 3x3 system M p = r (M = m00 m01 m02 m11 m12 m22); out_k scaled 2^qo_k. */
-static int psa_solve3(const int64_t *M, const int64_t *r, const int32_t *qo, int32_t *out)
+/* round(n / d) for d > 0, either sign of n (one 64-bit divide). */
+static int64_t psa_sdiv_round(int64_t n, int64_t d)
 {
-    int32_t e[3];
-    const int64_t dg[3] = { M[0], M[3], M[5] };
-    for (int i = 0; i < 3; ++i) {
-        if (dg[i] <= 0) return 1;
-        int32_t b = psa_bits64((uint64_t)dg[i]);
-        e[i] = b > 19 ? (b - 19 + 1) >> 1 : 0;
-    }
-    int64_t m00 = M[0] >> (2 * e[0]), m01 = M[1] >> (e[0] + e[1]), m02 = M[2] >> (e[0] + e[2]);
-    int64_t m11 = M[3] >> (2 * e[1]), m12 = M[4] >> (e[1] + e[2]), m22 = M[5] >> (2 * e[2]);
-    int64_t rr[3];
-    uint64_t mr = 0;
-    for (int i = 0; i < 3; ++i) {
-        rr[i] = r[i] >> e[i];
-        if (psa_abs64(rr[i]) > mr) mr = psa_abs64(rr[i]);
-    }
-    int32_t er = psa_bits64(mr) - 21;
+    int64_t q = (int64_t)ps_udiv64(psa_abs64(n) + ((uint64_t)d >> 1), (uint64_t)d);
+    return n < 0 ? -q : q;
+}
+
+/* Solve the symmetric 2x2 system [a b; b c] (s0 s1) = (u0 u1), a, c > 0, with Jacobi
+ * equilibration to 30 bits (products stay in int64) and Cramer's rule; out_k = s_k * 2^qo.
+ * Refuses (returns 1) when 1 - rho^2 = det / (a c) < 1/4096. */
+static int psa_solve2(int64_t a, int64_t b, int64_t c, int64_t u0, int64_t u1, int32_t qo,
+                      int32_t *out)
+{
+    if (a <= 0 || c <= 0) return 1;
+    int32_t ba = psa_bits64((uint64_t)a), bc = psa_bits64((uint64_t)c);
+    int32_t ea = ba > 30 ? (ba - 30 + 1) >> 1 : 0, ec = bc > 30 ? (bc - 30 + 1) >> 1 : 0;
+    int64_t m00 = ps_rshr64(a, (unsigned)(2 * ea)), m11 = ps_rshr64(c, (unsigned)(2 * ec));
+    int64_t m01 = ps_rshr64(b, (unsigned)(ea + ec));
+    int64_t r0 = u0 >> ea, r1 = u1 >> ec;
+    uint64_t mr = psa_abs64(r0) > psa_abs64(r1) ? psa_abs64(r0) : psa_abs64(r1);
+    int32_t er = psa_bits64(mr) - 31;
     if (er < 0) er = 0;
-    for (int i = 0; i < 3; ++i) rr[i] >>= er;
-    int64_t c00 = m11 * m22 - m12 * m12, c01 = m02 * m12 - m01 * m22, c02 = m01 * m12 - m02 * m11;
-    int64_t c11 = m00 * m22 - m02 * m02, c12 = m01 * m02 - m00 * m12, c22 = m00 * m11 - m01 * m01;
-    int64_t det = m00 * c00 + m01 * c01 + m02 * c02;
-    if (det <= 0) return 1;
-    if (det < ((m00 * m11 * m22) >> 12)) return 1;      /* ill-conditioned */
-    int64_t num[3];
-    num[0] = c00 * rr[0] + c01 * rr[1] + c02 * rr[2];
-    num[1] = c01 * rr[0] + c11 * rr[1] + c12 * rr[2];
-    num[2] = c02 * rr[0] + c12 * rr[1] + c22 * rr[2];
-    for (int k = 0; k < 3; ++k) out[k] = psa_div_shift(num[k], det, er - e[k] + qo[k]);
+    r0 = ps_rshr64(r0, (unsigned)er);
+    r1 = ps_rshr64(r1, (unsigned)er);
+    int64_t det = m00 * m11 - m01 * m01;
+    if (det <= 0 || det < ((m00 * m11) >> 12)) return 1;     /* ill-conditioned */
+    out[0] = psa_div_shift(m11 * r0 - m01 * r1, det, er - ea + qo);
+    out[1] = psa_div_shift(m00 * r1 - m01 * r0, det, er - ec + qo);
     return 0;
 }
 
-/* Weighted fit of the model to nodes with w > 0. affine: 0/1. A out. Returns 0 on success. */
-static int psa_fit_once(psa_ctx *c, int affine, int32_t *A, uint32_t *used)
+int ps_affine_fit(const int32_t *rx, const int32_t *ry, const int32_t *dx, const int32_t *dy,
+                  const int32_t *w, int32_t n, int affine, int32_t *A, uint32_t *used)
 {
-    const psa_geom *g = &c->g;
-    int64_t sw = 0, swx = 0, swy = 0;
+    /* Bounds (int64): w <= 4096 (Q12), |X|, |Y| < 2^14 (raw Q1 within 8256 px), |d| < 2^17
+     * (Q8), n < 2^16 nodes (grid step >= 32): every sum below stays under 2^59. */
+    int64_t sw = 0, sdx = 0, sdy = 0, sX = 0, sY = 0;
     uint32_t cnt = 0;
-    for (int32_t k = 0; k < g->n; ++k) {
-        if (c->w[k] <= 0) continue;
-        sw += c->w[k];
-        swx += (int64_t)c->w[k] * c->mdx[k];
-        swy += (int64_t)c->w[k] * c->mdy[k];
+    for (int32_t k = 0; k < n; ++k) {
+        if (w[k] <= 0) continue;
+        sw += w[k];
+        sdx += (int64_t)w[k] * dx[k];
+        sdy += (int64_t)w[k] * dy[k];
+        sX += (int64_t)w[k] * rx[k];
+        sY += (int64_t)w[k] * ry[k];
         ++cnt;
     }
     *used = cnt;
-    if (!cnt || sw <= 0) return 1;
+    if (!cnt || sw <= 0) return -1;
+    /* rounded weighted means: node position (raw Q1) and displacement (Q8) */
+    const int64_t xb = psa_sdiv_round(sX, sw), yb = psa_sdiv_round(sY, sw);
+    const int64_t dbx = psa_sdiv_round(sdx, sw), dby = psa_sdiv_round(sdy, sw);
     if (affine && cnt >= 3) {
-        int64_t M[6] = { 0, 0, 0, 0, 0, 0 }, rx[3] = { 0, 0, 0 }, ry[3] = { 0, 0, 0 };
-        for (int32_t k = 0; k < g->n; ++k) {
-            int64_t w = c->w[k];
-            if (w <= 0) continue;
-            int64_t X = c->rx[k], Y = c->ry[k];
-            M[0] += w * X * X; M[1] += w * X * Y; M[2] += w * X;
-            M[3] += w * Y * Y; M[4] += w * Y; M[5] += w;
-            rx[0] += w * X * c->mdx[k]; rx[1] += w * Y * c->mdx[k]; rx[2] += w * c->mdx[k];
-            ry[0] += w * X * c->mdy[k]; ry[1] += w * Y * c->mdy[k]; ry[2] += w * c->mdy[k];
+        /* Umeyama-style demeaning (findings F4, F5): positions and displacements are centred
+         * on their weighted means, so the translation decouples from the slopes and only a
+         * 2x2 system is left. The means are rounded; the exact centred moments follow from
+         * the remainders e = sum w (v - vb) (|e| <= sw / 2):
+         * sum w (X - Xm)(D - Dm) = sum w (X - xb)(D - db) - eX eD / sw. */
+        const int64_t ex = sX - xb * sw, ey = sY - yb * sw;
+        const int64_t edx = sdx - dbx * sw, edy = sdy - dby * sw;
+        int64_t sxx = 0, sxy = 0, syy = 0, sxu = 0, syu = 0, sxv = 0, syv = 0;
+        for (int32_t k = 0; k < n; ++k) {
+            int64_t wk = w[k];
+            if (wk <= 0) continue;
+            int64_t X = rx[k] - xb, Y = ry[k] - yb, U = dx[k] - dbx, V = dy[k] - dby;
+            sxx += wk * X * X; sxy += wk * X * Y; syy += wk * Y * Y;
+            sxu += wk * X * U; syu += wk * Y * U;
+            sxv += wk * X * V; syv += wk * Y * V;
         }
-        const int32_t qo[3] = { 9, 9, 0 };
-        int32_t px[3], py[3];
-        if (!psa_solve3(M, rx, qo, px) && !psa_solve3(M, ry, qo, py)) {
+        sxx -= psa_sdiv_round(ex * ex, sw);
+        sxy -= psa_sdiv_round(ex * ey, sw);
+        syy -= psa_sdiv_round(ey * ey, sw);
+        sxu -= psa_sdiv_round(ex * edx, sw);
+        syu -= psa_sdiv_round(ey * edx, sw);
+        sxv -= psa_sdiv_round(ex * edy, sw);
+        syv -= psa_sdiv_round(ey * edy, sw);
+        /* slopes: Q8 / Q1 -> Q7, << 17 = Q24 */
+        int32_t sx[2], sy[2];
+        if (!psa_solve2(sxx, sxy, syy, sxu, syu, 17, sx) &&
+            !psa_solve2(sxx, sxy, syy, sxv, syv, 17, sy)) {
             /* sanity: slopes beyond 1/16 are not a rigid camera motion */
-            if (ps_abs32(px[0]) < 4096 && ps_abs32(px[1]) < 4096 &&
-                ps_abs32(py[0]) < 4096 && ps_abs32(py[1]) < 4096) {
-                A[0] = px[0]; A[1] = px[1]; A[2] = py[0]; A[3] = py[1];
-                A[4] = px[2]; A[5] = py[2];
-                return 0;
+            const int32_t lim = 1 << 20;
+            if (ps_abs32(sx[0]) < lim && ps_abs32(sx[1]) < lim &&
+                ps_abs32(sy[0]) < lim && ps_abs32(sy[1]) < lim) {
+                /* Scaled by multiplication: << on a negative int64_t is undefined in C11. */
+                const int64_t q17 = (int64_t)1 << 17;
+                /* t(centre) = Dm - S Xm in Q25: Dm = db + eD / sw (Q8 << 17), S Xm = S (xb, yb)
+                 * + S (eX, eY) / sw (Q24 * Q1); |S| < 2^20 and |e| < 2^27, so S e < 2^48. */
+                int64_t tx = (dbx * q17 + psa_sdiv_round(edx * q17, sw))
+                           - ((int64_t)sx[0] * xb + (int64_t)sx[1] * yb)
+                           - psa_sdiv_round((int64_t)sx[0] * ex + (int64_t)sx[1] * ey, sw);
+                int64_t ty = (dby * q17 + psa_sdiv_round(edy * q17, sw))
+                           - ((int64_t)sy[0] * xb + (int64_t)sy[1] * yb)
+                           - psa_sdiv_round((int64_t)sy[0] * ex + (int64_t)sy[1] * ey, sw);
+                tx = ps_rshr64(tx, 17);
+                ty = ps_rshr64(ty, 17);
+                if (psa_abs64(tx) < ((uint64_t)1 << 30) && psa_abs64(ty) < ((uint64_t)1 << 30)) {
+                    A[0] = sx[0]; A[1] = sx[1]; A[2] = sy[0]; A[3] = sy[1];
+                    A[4] = (int32_t)tx; A[5] = (int32_t)ty;
+                    return 0;
+                }
             }
         }
     }
     A[0] = A[1] = A[2] = A[3] = 0;
-    A[4] = (int32_t)ps_sdiv64(swx + (sw >> 1), sw);
-    A[5] = (int32_t)ps_sdiv64(swy + (sw >> 1), sw);
-    if (swx < 0) A[4] = -(int32_t)ps_sdiv64(-swx + (sw >> 1), sw);
-    if (swy < 0) A[5] = -(int32_t)ps_sdiv64(-swy + (sw >> 1), sw);
-    return 0;
+    A[4] = (int32_t)dbx;
+    A[5] = (int32_t)dby;
+    return 1;
+}
+
+/* Weighted fit of the model to nodes with w > 0. affine: 0/1. A out (slopes Q24). Returns
+ * 0 on success (affine or translation only), nonzero when no node has weight. */
+static int psa_fit_once(psa_ctx *c, int affine, int32_t *A, uint32_t *used)
+{
+    return ps_affine_fit(c->rx, c->ry, c->mdx, c->mdy, c->w, c->g.n, affine, A, used) < 0;
 }
 
 /* Robust start (a): component-wise median translation of the measured nodes. */
@@ -1449,7 +1639,10 @@ static void psa_fit_frame(psa_ctx *c, ps_field *f, ps_align_stats *stats, int32_
             f->dy_q8[k] = dy;
             f->confidence[k] = (uint16_t)ps_clamp32(c->fw[k], 0, 4096);
         }
-    for (int q = 0; q < 6; ++q) f->affine_q16[q] = A[q];
+    /* public model: slopes Q24 -> Q16 (reporting only; the nodes above use Q24) */
+    for (int q = 0; q < 4; ++q) f->affine_q16[q] = ps_rshr32(A[q], 8);
+    f->affine_q16[4] = A[4];
+    f->affine_q16[5] = A[5];
     f->spread_q8 = spread;
     f->residual_q8 = (uint16_t)(rms > 65535u ? 65535u : rms);
     f->valid = (uint8_t)(valid ? 1 : 0);
@@ -1543,6 +1736,7 @@ static int psa_frame_pass(psa_ctx *c, unsigned frame, int32_t pq_x, int32_t pq_y
             continue;
         }
         int32_t lo_ok = ps_max32(lo, 0) >= c->ring_y0;
+        c->ggain = psa_gain_running(c);
         for (int32_t i = 0; i < g->nx; ++i) {
             int32_t k = j * g->nx + i;
             if (!c->nodes[k].conf_tex) continue;
@@ -1560,7 +1754,8 @@ static int psa_frame_pass(psa_ctx *c, unsigned frame, int32_t pq_x, int32_t pq_y
         }
         psa_progress(c, unit * (uint32_t)g->ny + (uint32_t)(j + 1), units * (uint32_t)g->ny);
     }
-    return PS_OK;
+    /* the brightness histogram covers the whole frame, like the reference's */
+    return psa_advance(c, g->qh - 1);
 }
 
 int ps_align(ps_job *job)
@@ -1581,7 +1776,7 @@ int ps_align(ps_job *job)
     if (psa_geometry(p, info, &c->g)) return PS_ERR_ARGS;
     const psa_geom *g = &c->g;
     c->bsum = (int32_t)info->black[1] + (int32_t)info->black[2];
-    c->white = info->white ? (int32_t)info->white : 16383;
+    c->white = info->white ? (int32_t)info->white : (int32_t)PS_Z7II_WHITE;
 
     ps_arena *ar = job->arena;
     ps_state *st = (ps_state *)ps_arena_alloc(ar, sizeof(ps_state));
@@ -1614,6 +1809,8 @@ int ps_align(ps_job *job)
     PSA_GET(c->blk_var, uint32_t *, nb * 4u);
     PSA_GET(c->blk_mean, uint16_t *, nb * 2u);
     PSA_GET(c->blk_tmp, uint32_t *, nb * 4u);
+    PSA_GET(c->bin_x, int64_t *, (size_t)PSA_NBINS * 8u);
+    PSA_GET(c->bin_v, int64_t *, (size_t)PSA_NBINS * 8u);
     PSA_GET(c->mdx, int32_t *, n * 4u);
     PSA_GET(c->mdy, int32_t *, n * 4u);
     PSA_GET(c->mconf, int32_t *, n * 4u);
@@ -1623,6 +1820,17 @@ int ps_align(ps_job *job)
     PSA_GET(c->rx, int32_t *, n * 4u);
     PSA_GET(c->ry, int32_t *, n * 4u);
     PSA_GET(c->fw, int32_t *, n * 4u);
+    c->gbw = g->qw >> PSA_GB_SHIFT;
+    c->gbh = g->qh >> PSA_GB_SHIFT;
+    if (c->gbw > (g->bw >> 1) || c->gbh > (g->bh >> 1)) c->gbw = c->gbh = 0;   /* lists fit blk_tmp */
+    if (!c->gbh) c->gbw = 0;
+    {
+        size_t gbw = (size_t)(c->gbw ? c->gbw : 1), gnb = (size_t)(c->gbw * c->gbh ? c->gbw * c->gbh : 1);
+        PSA_GET(c->gacc, int32_t *, gbw * 12u);
+        PSA_GET(c->gclip, uint8_t *, gbw);
+        PSA_GET(c->gref, uint16_t *, gnb * 6u);
+        if (c->gref) ps_zero(c->gref, gnb * 6u);
+    }
     if (g->handheld) {
         size_t tsz = (size_t)g->tw * (size_t)g->th * 2u;
         PSA_GET(c->thumb_ref, int16_t *, tsz);
@@ -1639,6 +1847,9 @@ int ps_align(ps_job *job)
     if (c->blk_var) for (size_t k = 0; k < nb; ++k) c->blk_var[k] = 0xffffffffu;
     if (job->profile && ar->peak > job->profile->arena_peak) job->profile->arena_peak = ar->peak;
 
+    for (unsigned f = 0; f < PS_MAX_FRAMES; ++f)
+        for (int s = 0; s < 4; ++s) st->gain_q16[f][s] = 65536u;
+    st->gain_mask = 0;
     int rc = psa_reference_pass(c, ref, frames);
     if (rc) { ps_arena_release(ar, mark); return rc; }
 
@@ -1681,6 +1892,9 @@ int ps_align(ps_job *job)
         int32_t pq_x = 2 * pdx, pq_y = 2 * pdy;                       /* quad Q10 */
         rc = psa_frame_pass(c, f, pq_x, pq_y, unit, frames);
         if (rc) { ps_arena_release(ar, mark); return rc; }
+        psa_gain_frame(c, st->gain_q16[f]);
+        for (int s = 0; s < 4; ++s)
+            if (st->gain_q16[f][s] != 65536u) st->gain_mask |= 1u << f;
         psa_fit_frame(c, &job->field[f], &job->align_stats[f], pdx, pdy);
         if (job->field[f].valid) ++valid_frames;
         ++unit;

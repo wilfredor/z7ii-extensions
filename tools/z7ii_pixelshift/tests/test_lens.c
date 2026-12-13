@@ -608,6 +608,45 @@ static void test_shot(void)
         CHECK(n1 && n1 == ps_lens_opcode_list3(e14, 8256, 5504, R(8, 1), buf3, sizeof buf3) && !memcmp(buf2, buf3, n1),
               "no shot data: table only, as before");
     }
+    /* DistortionInfo byte 4 (PRIOR_ART.md F16; ExifTool DistortionCorrection: 1 On (Optional),
+     * 2 Off, 3 On (Required)). 3 behaves like 1; 2 drops every WarpRectilinear2, the table's
+     * too, and keeps the vignetting; an unknown value ignores the block (the table applies). */
+    {
+        uint8_t b3[PS_DNG_OPCODE_LIST3_MAX], c2[NI_BYTES];
+        memcpy(c2, b, NI_BYTES); c2[NI_DIST + 4] = 3;
+        CHECK(ps_lens_shot_parse(c2, NI_BYTES, &other) == 3u && !other.distortion_off,
+              "byte 4 = 3 (On, required): distortion used");
+        const uint32_t n1 = 4 + PS_LENS_VIGNETTE_BYTES + PS_LENS_WARP2_BYTES_1;
+        CHECK(ps_lens_opcode_list3_shot(0, &other, 8256, 5504, NONE, b3, sizeof b3) == n1 && !memcmp(b3, buf, n1),
+              "byte 4 = 3: same opcodes as 1");
+        c2[NI_DIST + 4] = 2;
+        CHECK(ps_lens_shot_parse(c2, NI_BYTES, &other) == 1u && other.distortion_off && !ps_lens_shot_warp(&other, kr),
+              "byte 4 = 2 (Off): no distortion, vignetting kept");
+        uint32_t n2 = ps_lens_opcode_list3_shot(0, &other, 8256, 5504, NONE, b3, sizeof b3);
+        CHECK(n2 == 4 + PS_LENS_VIGNETTE_BYTES && be32(b3) == 1 && be32(b3 + 4) == 3 && !memcmp(b3 + 4, buf + 4, n2 - 4),
+              "byte 4 = 2: FixVignetteRadial only (%u bytes)", n2);
+        if (e14) {
+            n2 = ps_lens_opcode_list3_shot(e14, &other, 8256, 5504, R(8, 1), b3, sizeof b3);
+            CHECK(n2 == 4 + PS_LENS_VIGNETTE_BYTES && be32(b3 + 4) == 3,
+                  "byte 4 = 2, lens with table distortion: no table warp either (%u bytes)", n2);
+        }
+        c2[NI_DIST + 4] = 4;
+        CHECK(ps_lens_shot_parse(c2, NI_BYTES, &other) == 1u && !other.distortion_off,
+              "byte 4 = 4 (undocumented): block ignored");
+        if (e14) {
+            n2 = ps_lens_opcode_list3_shot(e14, &other, 8256, 5504, R(8, 1), b3, sizeof b3);
+            CHECK(n2 == 4 + PS_LENS_VIGNETTE_BYTES + PS_LENS_WARP2_BYTES_1 && be64(b3 + 96) == e14->warp_kr[0][0],
+                  "byte 4 = 4: table distortion applies");
+        }
+        /* A repeated DistortionInfo: the last entry decides, Off included. */
+        memcpy(c2, b, NI_BYTES);
+        c2[NI_DIST + 4] = 2;
+        put16(c2 + 32, 5);           /* entry 6 -> a second DistortionInfo (the vignette block) */
+        put32le(c2 + 36, 84); put32le(c2 + 40, NI_DIST - 10);
+        CHECK(ps_lens_shot_parse(c2, NI_BYTES, &other) == 0 && other.distortion_off, "repeated Off entry");
+        c2[NI_DIST + 4] = 1;
+        CHECK(ps_lens_shot_parse(c2, NI_BYTES, &other) == 2u && !other.distortion_off, "repeated On entry");
+    }
     ps_dng_meta dm;
     memset(&dm, 0, sizeof dm);
     dm.width = 8256; dm.height = 5504;
@@ -616,6 +655,147 @@ static void test_shot(void)
     CHECK(!strcmp(dm.lens_model, "NIKKOR Z 24-70mm f/2.8 S") && dm.lens_serial && !dm.has_lens_spec &&
           dm.opcode_list3_bytes == 4 + PS_LENS_VIGNETTE_BYTES + PS_LENS_WARP2_BYTES_1 &&
           !memcmp(dm.opcode_list3, buf, dm.opcode_list3_bytes), "apply: unknown lens keeps its names, gets the shot's opcodes");
+}
+
+
+/* ------------------------------------------------- opcode validity (PRIOR_ART.md F13) */
+
+/* The DNG SDK rejects the whole file, optional flag or not, when an opcode it knows carries a
+ * non-finite term, a centre outside [0, 1], an invalid valid-radius range or a plane count
+ * other than 1 or 3 (dng_opcodes.cpp, dng_lens_correction.cpp). It also sizes the 16-bit
+ * FixVignetteRadial gain table from max(g(0), g(1)) only, so a gain that peaks between centre
+ * and corner would saturate. Checks every emitted list for both; returns the number of
+ * FixVignetteRadial gains whose maximum is not at an endpoint (sampled at 1001 points, with
+ * a relative tolerance of 1e-12). */
+static unsigned g_lists_checked;
+static unsigned validate_list(const uint8_t *b, uint32_t n, const char *what)
+{
+    unsigned interior = 0;
+    ++g_lists_checked;
+    CHECK(n >= 4 && be32(b) >= 1 && be32(b) <= 2, "%s: opcode count", what);
+    uint32_t off = 4;
+    for (uint32_t k = 0; n >= 4 && k < be32(b); ++k) {
+        CHECK(off + 16 <= n, "%s: opcode %u header", what, k);
+        if (off + 16 > n) break;
+        uint32_t id = be32(b + off), bytes = be32(b + off + 12);
+        const uint8_t *p = b + off + 16;
+        CHECK(off + 16 + bytes <= n, "%s: opcode %u inside the list", what, k);
+        if (off + 16 + bytes > n) break;
+        unsigned nd = 0, bad = 0;
+        if (id == 3 && bytes == 56) {
+            double kv[5];
+            for (int i = 0; i < 7; ++i) { double v = be_dbl(p + 8 * i); if (!isfinite(v)) ++bad; if (i < 5) kv[i] = v; }
+            nd = 7;
+            double cx = be_dbl(p + 40), cy = be_dbl(p + 48);
+            CHECK(cx >= 0 && cx <= 1 && cy >= 0 && cy <= 1, "%s: FVR centre %g %g", what, cx, cy);
+            double g0 = 1, g1 = 1 + kv[0] + kv[1] + kv[2] + kv[3] + kv[4], gmax = 0, gmin = 1e300;
+            for (int j = 0; j <= 1000; ++j) {
+                double x = j / 1000.0, g = 0;
+                for (int i = 4; i >= 0; --i) g = x * (kv[i] + g);
+                g += 1;
+                if (g > gmax) gmax = g;
+                if (g < gmin) gmin = g;
+            }
+            CHECK(gmin > 0, "%s: FVR gain %g <= 0", what, gmin);
+            double end = g0 > g1 ? g0 : g1;
+            if (gmax > end * (1 + 1e-12)) ++interior;
+        } else if (id == 14 && bytes >= 4) {
+            uint32_t planes = be32(p);
+            CHECK(planes == 1 || planes == 3, "%s: WR2 %u planes", what, planes);
+            CHECK(bytes == 4 + planes * 19 * 8 + 16 + 4, "%s: WR2 size %u", what, bytes);
+            if (bytes != 4 + planes * 19 * 8 + 16 + 4) break;
+            const uint8_t *q = p + 4;
+            for (uint32_t c = 0; c < planes; ++c, q += 19 * 8) {
+                for (int i = 0; i < 19; ++i) if (!isfinite(be_dbl(q + 8 * i))) ++bad;
+                nd += 19;
+                double lo = be_dbl(q + 17 * 8), hi = be_dbl(q + 18 * 8);
+                CHECK(lo >= 0 && lo < hi && hi <= 1, "%s: WR2 valid radius %g..%g", what, lo, hi);
+            }
+            for (int i = 0; i < 2; ++i) if (!isfinite(be_dbl(q + 8 * i))) ++bad;
+            nd += 2;
+            CHECK(be_dbl(q) >= 0 && be_dbl(q) <= 1 && be_dbl(q + 8) >= 0 && be_dbl(q + 8) <= 1, "%s: WR2 centre", what);
+            CHECK(be32(q + 16) <= 1, "%s: WR2 reciprocal flag", what);
+        } else {
+            CHECK(0, "%s: opcode %u id %u, %u bytes", what, k, id, bytes);
+        }
+        CHECK(nd && !bad, "%s: opcode %u: %u of %u doubles not finite", what, id, bad, nd);
+        off += 16 + bytes;
+    }
+    CHECK(off == n, "%s: list length %u, parsed %u", what, n, off);
+    return interior;
+}
+
+static unsigned validate_entry(const ps_lens_entry *e, const char *what)
+{
+    static const uint32_t sizes[2][2] = {{8256, 5504}, {16512, 11008}};
+    uint8_t buf[PS_DNG_OPCODE_LIST3_MAX];
+    char tag[160];
+    unsigned interior = 0;
+    for (int s = 0; s < 2; ++s)
+        for (uint32_t v = 0; v <= e->vig_count; ++v) {
+            ps_urational f = v < e->vig_count ? R(e->vig[v].fnumber_n, e->vig[v].fnumber_d) : NONE;
+            uint32_t n = ps_lens_opcode_list3(e, sizes[s][0], sizes[s][1], f, buf, sizeof buf);
+            if (!n) continue;
+            snprintf(tag, sizeof tag, "%s %s %ux%u f/%g", what, e->model, sizes[s][0], sizes[s][1],
+                     f.d ? (double)f.n / f.d : 0.0);
+            interior += validate_list(buf, n, tag);
+        }
+    return interior;
+}
+
+static uint64_t fz_state = 0x2545f4914f6cdd1dull;
+static uint32_t fz_next(void)
+{
+    fz_state ^= fz_state << 13; fz_state ^= fz_state >> 7; fz_state ^= fz_state << 17;
+    return (uint32_t)(fz_state >> 32);
+}
+static int32_t fz_range(int32_t lo, int32_t hi) { return lo + (int32_t)(fz_next() % (uint32_t)(hi - lo + 1)); }
+
+static void test_opcode_validity(void)
+{
+    unsigned interior = 0;
+    g_lists_checked = 0;
+    for (uint32_t i = 0; i < ps_lens_count(); ++i) interior += validate_entry(ps_lens_at(i), "table");
+#if defined(Z7PS_HAVE_LENS_FIXTURE)
+    for (uint32_t i = 0; i < PS_LENS_FIXTURE_DB_COUNT; ++i) interior += validate_entry(&ps_lens_fixture_db[i], "fixture");
+#endif
+    CHECK(interior == 0, "table/fixture: %u vignetting gains peak inside the frame", interior);
+    unsigned tables = g_lists_checked;
+
+    /* The two CC0 Z 7II NEFs' own coefficients (numerators over 2^20 as ExifTool reads them; the scale e of Z72_0027 for both). */
+    static const int32_t V31[3] = {105883, -61110, 436975}, D31[3] = {23257, -26388, 50231};
+    uint8_t nb[NI_BYTES], buf[PS_DNG_OPCODE_LIST3_MAX];
+    ps_lens_shot shot;
+    const int32_t *vv[2] = {NI_V27, V31}, *dd[2] = {NI_D27, D31};
+    for (int i = 0; i < 2; ++i) {
+        make_nefinfo(nb, vv[i], dd[i], NI_E27);
+        CHECK(ps_lens_shot_parse(nb, NI_BYTES, &shot) == 3u, "CC0 shot %d parsed", i);
+        uint32_t n = ps_lens_opcode_list3_shot(0, &shot, 8256, 5504, NONE, buf, sizeof buf);
+        CHECK(validate_list(buf, n, i ? "Z72_0031 shot" : "Z72_0027 shot") == 0, "CC0 shot %d: gain peaks inside", i);
+    }
+
+    /* Every NEFInfo block the parser accepts gives finite, in-range opcodes: random
+     * coefficients over and beyond the parser's limits (|v| up to 2, |d| up to 1/2, e up to
+     * 0.6, R 5..45 mm). Gains peaking inside the frame are counted, not rejected: the parser
+     * accepts them (the SDK then saturates its table there instead of refusing the file). */
+    unsigned accepted = 0, fuzz_interior = 0, cases = 20000;
+    for (unsigned t = 0; t < cases; ++t) {
+        int32_t v[3], d[3];
+        for (int i = 0; i < 3; ++i) { v[i] = fz_range(-(2 << 20), 2 << 20); d[i] = fz_range(-(1 << 19), 1 << 19); }
+        make_nefinfo(nb, v, d, fz_range(-1000, 629146));
+        uint32_t rn = (uint32_t)fz_range(5 * 4096, 45 * 4096);
+        put_rat(nb + NI_DIST + 8, (int32_t)rn, 4096);
+        put_rat(nb + NI_VIG + 8, (int32_t)rn, 4096);
+        if (!ps_lens_shot_parse(nb, NI_BYTES, &shot)) continue;
+        ++accepted;
+        uint32_t n = ps_lens_opcode_list3_shot(0, &shot, 16512, 11008, NONE, buf, sizeof buf);
+        CHECK(n > 0, "fuzz %u: accepted block, no opcode", t);
+        if (n) fuzz_interior += validate_list(buf, n, "fuzz");
+    }
+    CHECK(accepted > cases / 20, "fuzz: only %u of %u blocks accepted", accepted, cases);
+    printf("opcode validity: %u table/fixture lists, 2 CC0 shots, %u of %u random NEFInfo blocks accepted, "
+           "all finite and in range; vignetting maximum inside the frame: table 0, CC0 0, random %u\n",
+           tables, accepted, cases, fuzz_interior);
 }
 
 typedef struct mem_out { uint8_t *buf; size_t cap, len; } mem_out;
@@ -794,6 +974,7 @@ int main(void)
     test_fit();
     test_apply();
     test_shot();
+    test_opcode_validity();
     test_viltrox_vignetting();
 #if defined(Z7PS_HAVE_LENS_FIXTURE)
     test_fixture();

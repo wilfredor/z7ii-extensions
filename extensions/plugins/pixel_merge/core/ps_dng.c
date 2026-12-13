@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: MIT */
+/* This product includes DNG technology under license by Adobe. */
 /*
  * ps_dng.c: streaming DNG (classic little-endian TIFF) writer for ps_core output.
  *
@@ -83,12 +84,16 @@ static uint8_t *dng_entry(dng_ctx *c, uint32_t tag, uint32_t type, uint32_t coun
     if (c->err) return 0;
     if (tag <= c->prev_tag || !count) { c->err = 1; return 0; }
     c->prev_tag = tag;
-    uint32_t bytes = dng_type_size(type) * count;
+    uint64_t bytes = (uint64_t)dng_type_size(type) * count;
     uint32_t idx = c->entries++;
     uint32_t data = 0;
     if (bytes > 4u) {
+        /* 64-bit sums: strip arrays of a tall image with few rows per strip would wrap the
+         * 32-bit data cursor and make the header smaller than what the write pass writes. */
+        uint64_t end = (uint64_t)c->data_off + c->data_bytes + ((bytes + 3u) & ~(uint64_t)3u);
+        if (end > 0xffffffffull) { c->err = 1; return 0; }
         data = c->data_off + c->data_bytes;
-        c->data_bytes += (bytes + 3u) & ~3u;
+        c->data_bytes = (uint32_t)(end - c->data_off);
     }
     if (!c->buf) return 0;
     uint8_t *e = c->buf + c->ifd_off + 2u + 12u * idx;
@@ -182,11 +187,16 @@ static void dng_ent_matrix(dng_ctx *c, uint32_t tag, const ps_srational *m)
     dng_ent_rat(c, tag, DNG_SRATIONAL, 9, nd);
 }
 
-/* LensSpecification / LensInfo: 4 RATIONAL, 0/0 kept (Exif: unknown value). */
+/* LensSpecification / LensInfo: 4 RATIONAL. A zero value (0/d, as some lenses record an
+ * unknown f-number) is written as 0/0, the Exif and DNG "unknown" form: the DNG SDK warns
+ * "Zero entry in LensInfo tag--should be undefined" for 0/1 (PRIOR_ART.md F10). */
 static void dng_ent_lens_spec(dng_ctx *c, uint32_t tag, const ps_dng_meta *m)
 {
     uint32_t nd[8];
-    for (unsigned i = 0; i < 4u; ++i) { nd[2u * i] = m->lens_spec[i].n; nd[2u * i + 1u] = m->lens_spec[i].d; }
+    for (unsigned i = 0; i < 4u; ++i) {
+        nd[2u * i] = m->lens_spec[i].n;
+        nd[2u * i + 1u] = m->lens_spec[i].n ? m->lens_spec[i].d : 0u;
+    }
     dng_ent_rat(c, tag, DNG_RATIONAL, 4, nd);
 }
 
@@ -226,6 +236,10 @@ static void dng_ifd0(dng_ctx *c, const ps_dng_meta *m, const dng_geom *g)
                             : (m->model ? m->model : "Unknown camera"));
     v[0] = v[1] = v[2] = 0;
     dng_ent_u(c, 50714, DNG_SHORT, 3, v);                     /* BlackLevel per sample */
+    /* The sink maps the raw clip level to 65535 and ps_merge writes exactly 65535 where every
+     * sample of a channel was clipped (unclipped samples stay below it), so WhiteLevel 65535
+     * marks clipped highlights as clipped. The raw response is linear within 0.3 % up to the
+     * clip level (RESULTS.md, "Clip level"), hence LinearResponseLimit 1 below. */
     v[0] = v[1] = v[2] = 65535;
     dng_ent_u(c, 50717, DNG_SHORT, 3, v);                     /* WhiteLevel per sample */
     nd[0] = 1; nd[1] = 1; nd[2] = 1; nd[3] = 1;

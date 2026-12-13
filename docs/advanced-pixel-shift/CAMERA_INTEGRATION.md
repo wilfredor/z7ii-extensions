@@ -35,7 +35,7 @@ Two rows were added to the merge **Output format** page, after the four legacy f
     (instead of `100%`).
 - Robustness checks, each with its own result label (all formats unless noted):
   - **memory pre-flight** (advanced formats): before any card access, the smallest arena
-    must fit pool 0 (see "Memory"), else `MERGE_MEMORY_ERROR`, "Not enough memory". The
+    must fit pool 0 or pool 1 (see "Memory"), else `MERGE_MEMORY_ERROR`, "Not enough memory". The
     legacy formats also map their `MERGE_MEMORY_ERROR` to this label;
   - **mismatched series**: `merge_prepare` reads ISO, exposure time, aperture, focal length
     and lens model from the Exif IFD of every frame and refuses the set with
@@ -152,7 +152,8 @@ them: `merge_sources`, `merge_read_lossless`, `merge_codes`, `merge_huffman`, `m
 
 ### Frame info and initial guess
 - Geometry comes from `nef_file.h`: 8288 × 5520, active area at 16/8, 8256 × 5504.
-- `white` = 16383. `black[4]` are frame 0's MakerNote values. `merge_prepare` already
+- `white` = 16383 (`ADV_WHITE` = `PS_Z7II_WHITE`, the measured clip level of both 14-bit
+  modes; RESULTS.md, "Clip level"). `black[4]` are frame 0's MakerNote values. `merge_prepare` already
   requires every frame to have the same R / mean G / B black levels, and now the same ISO,
   exposure time, aperture, focal length and lens model, so frame 0's ISO and exposure are
   valid for every `ps_frame_info`.
@@ -196,6 +197,27 @@ Error mapping:
 | `PS_ERR_WRITE` | `MERGE_OUTPUT_ERROR` |
 | `PS_ERR_ALIGN` | `MERGE_ALIGN_ERROR` (no file created) |
 | anything else | `MERGE_LAYOUT_ERROR` |
+
+### Card faults and power loss
+- The frames are opened read-only (`card_open`, mode 0). The only read/write open is
+  `nx_open` of the module's own `.TMP` (NEFX preview); create, rename and delete only name
+  `X:\Synthesis\PSnnnnnn.*`. No case of the fault tests made a write-capable access to
+  `\DCIM\` or changed a source NEF.
+- A failed or cancelled merge deletes its `.TMP`. After a card removal or a power loss the
+  delete cannot run, so a `.TMP` stays (up to the full output size: 272 MB at ×1, 1.09 GB at
+  ×2; not shown in playback). `merge_output_paths` now deletes such a file when it finds a
+  `.TMP` without its final name, and reuses the name. Only this worker writes these names
+  and only one merge runs at a time. Before, stale files stayed for good, and once the 100
+  names of a source number were taken, the merge of that series failed at once with "Merge
+  failed". A power loss between close and rename leaves a complete DNG as `.TMP`; it is
+  deleted the same way (the NEFs are unchanged, so the series can be merged again).
+- A full card is found only when a write fails, after the alignment; it shows "Merge failed"
+  and leaves no file. No known firmware call reports the free space beforehand.
+- A transient read error inside `merge_prepare` shows "Merge failed" instead of "Memory card
+  read error" (the layout reader cannot tell a failed read from an unknown layout); a
+  removed card shows "Memory card read error". A failed name probe of an existing
+  `PSnnnnnn` output makes the merge reuse that name; the rename then fails ("Merge failed")
+  and the earlier output is kept.
 
 ## Lens metadata
 
@@ -266,25 +288,31 @@ Values of the first core version, before the gap fixes, in brackets.
 
 | algorithm | scale | band 64 (auto) | 32 | 16 | 8 |
 |---|---|---|---|---|---|
-| fast | ×1 | 22.9 | 13.7 | 9.1 | 6.8 |
-| fast | ×2 | 33.2 | 19.1 | 12.1 | 8.5 |
-| adaptive | ×1 | 33.0 (29.3) | 20.7 (17.9) | 14.6 (12.1) | 11.5 (9.3) |
-| adaptive, `motion_pairs = 0` | ×1 | 30.0 | 18.3 | 12.4 | 9.5 |
-| adaptive | ×2 | 40.2 (37.4) | 24.6 (22.1) | 16.8 (14.5) | 12.8 (10.7) |
-| adaptive, `motion_pairs = 0` | ×2 | 37.8 | 22.4 | 14.7 | 10.8 |
-| handheld (not offered) | ×1 | 47.3 (41.9) | 35.0 (30.5) | 28.8 (24.8) | 25.7 (21.9) |
+| fast | ×1 | 23.0 | 13.8 | 9.2 | 6.9 |
+| fast | ×2 | 33.3 | 19.2 | 12.1 | 8.6 |
+| adaptive | ×1 | 33.1 (29.3) | 20.8 (17.9) | 14.6 (12.1) | 11.6 (9.3) |
+| adaptive, `motion_pairs = 0` | ×1 | 30.1 | 18.3 | 12.5 | 9.5 |
+| adaptive | ×2 | 40.3 (37.4) | 24.6 (22.1) | 16.8 (14.5) | 12.9 (10.7) |
+| adaptive, `motion_pairs = 0` | ×2 | 37.8 | 22.4 | 14.7 | 10.9 |
+| handheld (not offered) | ×1 | 47.3 (41.9) | 35.0 (30.5) | 28.9 (24.8) | 25.8 (21.9) |
 
-Exact bytes for adaptive ×1: 33,032,320 at band 64, 11,505,600 at band 8 and 9,450,112 at
+Exact bytes for adaptive ×1: 33,101,952 at band 64, 11,575,232 at band 8 and 9,519,744 at
 band 8 without pairs (checked in the glue harness). The dark-signal β fit does not change the
-table: it reuses the block scratch that `ps_align` already reserves.
+table: it reuses the block scratch that `ps_align` already reserves. The frame brightness
+equalisation (RESULTS.md, "Frame brightness") adds 68,608 bytes to every entry: the
+reference block means (6 bytes per 64 × 64 raw px block) and one block row of sums in the
+`ps_align` scratch, plus the gains in `ps_state` (before it: adaptive ×1 33,033,344,
+11,506,624 and 9,451,136 bytes).
 
 The local motion search (off in the camera) would add per band the tile offsets (2 × int16
 per 16×16 px tile) and one scratch byte per tile, no frame rows: +10.6 to +18.3 KB (for
 example adaptive ×1 33,032,320 → 33,050,624 bytes at band 64). With `local_motion = 0` the
 merge neither runs the search nor reserves those arrays.
 
-Stack (cortex-a9, `check_core.sh` flags plus `-fstack-usage`): `ps_merge` 848 B, `mg_band`
-384 B, `mg_tcost` 160 B; the deepest chain is the align path (see Checks run).
+Stack: every native task the module starts (`merge_worker`, `menu_watcher`, `lx_worker`) has
+the 8192-byte stack that `z72_native_task_start` sets (`sdk/core/native_task.h`).
+`tools/z7ii_pixelshift/scripts/check_stack.sh` bounds each task statically (module flags,
+`-fstack-usage`, call graph with every indirect call resolved; see Checks run).
 
 The same-site motion test (`ps_merge.c`, RESULTS.md gap G1) adds a second frame buffer
 (about 2–2.5 MB at these band heights; more for handheld, whose frame buffer is taller) plus
@@ -300,9 +328,17 @@ The glue adds:
 - the DNG header.
 
 ### What the camera has
-- **Unknown.** No upstream document gives the free heap in playback/menu state.
-  `DESIGN.md` notes that the heap is not queried by the merge and that the legacy merge peaks
-  at about 11 MB.
+- **Not measured on hardware.** No upstream document gives the free heap in playback/menu
+  state. `DESIGN.md` notes that the heap is not queried by the merge and that the legacy
+  merge peaks at about 11 MB.
+- **Emulated camera** (qemu-expeed `z7ii`, firmware C 1.70, r5 host; `EMULATION_Z7II.md`,
+  "Module boot test"): a 320-byte probe module run by the host's loader read, in live view
+  after boot, pool 0 = 15,993,336 bytes free (largest block 15,916,440) and pool 1 =
+  22,233,024 bytes free (largest block the same). The module itself lives in pool 0 (the
+  full build has 6,619,848 bytes of image and BSS), which leaves about 9.37 MB there: less
+  than the smallest adaptive ×4 arena (9,519,744 bytes) plus the 2 MiB reserve, so with the
+  pool 0 ladder alone the emulated camera shows "Not enough memory" for both advanced
+  formats. How close the emulated heap is to a real body's is not known.
 - Upstream code does query the pools. `movie_raw/record.c` (`reserve_prefetch_buffer`,
   output slots), `movie_raw/movie_raw_nef_stream.h` and
   `movie_slow_shutter/movie_slow_shutter_frames.h` all read `WORD(0xb1f7cbac + 20*pool)` and
@@ -318,22 +354,31 @@ The glue adds:
 - For band heights 64 (core auto), 32, 16 and 8, in that order, first with `motion_pairs = 1`
   and then, if none fits, again with `motion_pairs = 0`:
   1. compute `ps_job_memory`;
-  2. check pool 0 with the query above: the largest block must hold the request, and the free
-     bytes must exceed it by 2 MiB (`ADV_POOL_RESERVE`, the movie_slow_shutter value);
-  3. if both hold, try `nx_alloc` (pool 0, the same allocator as every legacy buffer).
+  2. check pool 0, then pool 1, with the query above: the largest block must hold the request,
+     and the free bytes must exceed it by 2 MiB (`ADV_POOL_RESERVE`, the movie_slow_shutter
+     value);
+  3. if both hold, allocate there with `0x1034fe31(bytes, pool)`, the allocator behind
+     `nx_alloc` (pool 0) that `movie_slow_shutter_frames.h` and `movie_raw/record.c` also use
+     for pool 1.
 - The first band height that both passes the check and allocates is used.
-- If the query itself is unavailable (`id <= 0` or a nonzero return), `nx_alloc` alone
-  decides.
+- If the query itself is unavailable (`id <= 0` or a nonzero return), the pool 0
+  allocation alone decides; pool 1 is then not tried.
+- Pool 0 is always tried first, so wherever the arena fitted pool 0 before, the band height
+  and the output are unchanged. The glue buffers (input, checkpoints, DNG header) stay in
+  pool 0.
 - If no band height fits, the merge fails cleanly with `MERGE_MEMORY_ERROR` before anything
   is written.
 - Pre-flight (`adv_preflight`, before any NEF is opened): `ps_job_memory` depends only on the
   frame geometry, which is fixed, so the smallest arena of the ladder (without motion pairs)
-  is known up front. The largest block must hold it, and the free bytes must hold it plus
-  the glue input buffer and lossless checkpoints for an all-lossless series (the DNG header,
-  a few KiB, is left to the later checks) plus `ADV_POOL_RESERVE`. That is the same
-  condition the ladder applies after the glue allocation, so the pre-flight only refuses
-  sets the ladder would refuse later, after reading every NEF header (harness: adaptive ×4
-  refused at 10 MiB both ways, merged at 12 MiB with 8-row bands).
+  is known up front. It passes when pool 0 holds the arena in its largest block and, in
+  its free bytes, the arena plus the glue input buffer and lossless checkpoints for an
+  all-lossless series (the DNG header, a few KiB, is left to the later checks) plus
+  `ADV_POOL_RESERVE`; or when pool 0 holds the glue that way and pool 1 the arena. That is
+  the same condition the ladder applies after the glue allocation, so the pre-flight only
+  refuses sets the ladder would refuse later, after reading every NEF header (harness:
+  adaptive ×4 refused at 10 MiB both ways, merged at 12 MiB with 8-row bands; with the
+  emulator's pools, about 9.37 MB in pool 0 and 22,233,024 bytes in pool 1, merged in pool 1
+  with 16-row bands, same pixels; pool 0 alone refused).
 - Smallest arenas, at band 8: 6.8 MB (fast ×1) and 10.8 MB (adaptive ×2 without motion
   pairs; 10.7 MB in the first core version). The legacy merge already runs with about
   11 MB.
@@ -355,19 +400,21 @@ change.
 
 | Check | Command | Result |
 |---|---|---|
-| Module build | `python3 extensions/build_modules.py --output OUT.bin` with Homebrew `llvm` and `lld` on `PATH` | OK, 0 warnings. 720,464-byte file (limit 4 MiB), BSS 5,898,696 (image + BSS under the 12 MiB limit). For scale: upstream 654,548 bytes; the core and glue first added about 43 KB, the gap fixes, β fit and local search about 6.5 KB, the lens metadata and its opcodes about 7 KB, the per-shot NEFInfo lens data 4,416 bytes plus 64 bytes of BSS, and the separate `z72_lens_exif` feature 4,372 bytes plus 14,680 bytes of BSS. |
+| Module build | `python3 extensions/build_modules.py --output OUT.bin` with Homebrew `llvm` and `lld` on `PATH` (Apple clang cannot build the upstream module, see the tool README "Module image check") | OK, 0 warnings. With clang 23.1.7: 729,484-byte file (limit 4 MiB), image + BSS 6,622,284 (limit 12 MiB), BSS 5,902,028. For scale: upstream 654,548 bytes; the core and glue first added about 43 KB, the gap fixes, β fit and local search about 6.5 KB, the lens metadata and its opcodes about 7 KB, the per-shot NEFInfo lens data 4,416 bytes plus 64 bytes of BSS, and the separate `z72_lens_exif` feature 4,372 bytes plus 14,680 bytes of BSS. |
+| Module image, loader rules and start-up labels | `tools/z7ii_pixelshift/scripts/module_image/run.sh` | header, CRC, 2,291 sorted in-image relocations, entry `z72_main`, every `z72_feature` word a module pointer; 11 corrupted copies refused; same structure as `releases/latest/Z72APP.BIN`. Loaded as the host does on emulated Cortex-A7 and Cortex-A9: label tables of all 41 features in 36 languages built without a NULL entry, identical on both cores. |
 | `ld.lld --no-undefined` | run by `tools/module.py` inside the build above | passes (the build fails otherwise) |
 | Undefined externals of the pixel_merge + core objects | same flags, `-fstack-usage`, then `llvm-nm -u` minus the symbols they define | only SDK symbols (`nx_*`, `pixel_nef_path`, `z72_*`) and `__aeabi_memcpy4`/`__aeabi_memclr8`, both defined in `sdk/core/runtime.c` and already used by the upstream `output.c`. No `__aeabi_*div*`, no soft-float helper, no `memcpy`/`memset`. |
 | VFP/NEON and `udiv`/`sdiv` instructions | `llvm-objdump -d` on the same objects | 0 in every object |
-| Core rules | `tools/z7ii_pixelshift/scripts/check_core.sh` | `check_core: OK (5 objects)`, core text 57,401 bytes (`ps_lens.o` 10,684 with its table and the per-shot conversion, `ps_dng.o` 2,945). The merge and alignment part grew from 39,935 bytes (first version) to 46,443 (gap fixes, β fit, local search code). |
+| Core rules | `tools/z7ii_pixelshift/scripts/check_core.sh` | `check_core: OK (5 objects)`, core text 65,029 bytes (`ps_lens.o` 10,722 with its table and the per-shot conversion, `ps_dng.o` 2,957). The merge and alignment part grew from 39,935 bytes (first version) to 46,443 (gap fixes, β fit, local search code), 49,592 (clip level) and 51,646 (frame brightness gain); the affine fit precision change brought it to 51,344, and the small fixes (LensInfo 0/0, DistortionCorrection Off, `ps_noise_profile` exported) to 51,342 (`ps_align.o` −2 bytes; outside it `ps_lens.o` +30 and `ps_dng.o` +12). |
 | Desktop tests | `ctest` in `tools/z7ii_pixelshift/build` | all pass, 0 warnings on a clean rebuild (see the tool README) |
 | Reader equivalence | `camera_glue_harness/run.sh` on `Z72_0027.NEF` (lossless) and `Z72_0031.NEF` (packed), 4 frames | 232 `adv_read_rows` calls (forward chunks, overlapping bands with halos, rows outside the strip, random jumps, frames interleaved) compared byte for byte with the desktop `nef_read_rows`: **0 mismatches** for both |
 | End-to-end vs desktop tool | harness `merge_write_image(MERGE_DNG_FAST/ADAPTIVE)` vs `z7ii-pixelshift merge --files N×4 --algorithm …`, FNV-1a 64 of the DNG pixel data (`COMPARE=1`) | identical: lossless fast ×1 `7c1092be1178b1cb`, lossless adaptive ×1 `5dcf83c0cbd1e5ab`, packed fast ×1 `819e782fb91664b1`, packed adaptive ×1 `81e2a6a3301cc419`. `fast` hashes have not changed since the first version (which also matched lossless fast ×2 with 16 frames, per-call open path, `27e6ebf1932533a4`); the `adaptive` hashes changed with the gap fixes and with the β fit (the β of the real frames changed), never with the local search (identical frames: no tile is searched), the lens metadata or the per-shot lens data. Camera and desktop headers differ only in the Software string; the lens tags, OpcodeList3 included, are compared by `lens_tags.py` and identical for both samples. With the Viltrox 14 mm copy of `Z72_0031.NEF` (f/8): same pixel hashes, header 2,156 / 2,160 bytes, OpcodeList3 = FixVignetteRadial (flags 1, 56 parameter bytes) + WarpRectilinear2 (flags 1, 176 parameter bytes), 268 bytes, byte-identical to the desktop tool's. With a Viltrox 35 mm copy (f/1.2): same pixel hashes, header 1,964 / 1,968 bytes, OpcodeList3 = FixVignetteRadial only, 76 bytes, byte-identical to the desktop tool's. DNGBackwardVersion 1.3.0.0. |
 | Band ladder | harness with pool 0 reporting a given free size (`HARNESS_POOL_FREE`, MiB; arenas in 10^6 bytes) | fast: 16 / 12 / 9 MB → band 32 / 16 / 8, 5 MB → `MERGE_MEMORY_ERROR` (0x10e), nothing written. Adaptive ×1 (packed, 4 frames): 16 MiB → band 16 with pairs (14.6 MB arena), 14 and 13 MiB → band 8 with pairs (11,505,600 bytes), 12 MiB → band 8 without pairs (9,450,112), 11 and 10 MiB → `MERGE_MEMORY_ERROR`; pixel hash the same in every successful case (identical frames, so the motion test never fires). In the first core version adaptive band 8 needed 9.3 MB, which would still have fitted at 11 MiB. |
 | Alignment status | `camera_glue_harness/run.sh` step 4 (`COMPARE=1`, 4 frames, both NEFs): frame 0 = the NEF, other frames = `SYN_00.NEF` of `z7ii-pixelshift synth --scene chart` (another scene) | None aligned: `status=0x112` (`MERGE_ALIGN_ERROR`), `used=1/4`, nothing written, no file created; desktop `merge` exit 3. Last frame from the chart: `status=0`, `used=3/4`, pixel hash camera == desktop: packed fast `788219f7c827ccf4`, packed adaptive `fa091a2668245535`, lossless fast `2e3058a518690cbf`, lossless adaptive `1a620a72fe97d096` (the lossless run mixes lossless and packed frames). Full-set hashes unchanged. |
-| Robustness | `camera_glue_harness/run.sh` step 5 (`ROBUST_CHECK=1`, default), 4 frames, both NEFs, with `COMPARE=1` | 21 cases OK per NEF. Pool 4 MiB (fast, adaptive) and 10 MiB (adaptive): `status=0x10e`, `opens=0 reads=0`. Pool 12 MiB: `status=0`, band 8, pixel hash unchanged; pool 1 GiB: hash unchanged. Last frame a copy with ISO, exposure time, aperture, focal length or lens model changed (`exif_patch.py`): `status=0x113`, written 0, for fast, adaptive and legacy DNG. Missing frame file: `status=0x10c`. Every successful advanced run reports `ca=4` (`MERGE_CA_NOT_USED`). Full-set and alignment-status hashes unchanged. Module objects: all features except `movie_open_gate` (its `-Werror` failure predates this) compile with the module flags; `ld.lld --no-undefined` then reports only `__aeabi_memcpy` from `sdk/core/subject_af_peer.c` and `pixel_shift/capture.c`, the same at HEAD with this toolchain; with a stand-in for that symbol the link passes, BSS +1,152 bytes. |
+| Robustness | `camera_glue_harness/run.sh` step 5 (`ROBUST_CHECK=1`, default), 4 frames, both NEFs, with `COMPARE=1` | 21 cases OK per NEF. Pool 4 MiB (fast, adaptive) and 10 MiB (adaptive): `status=0x10e`, `opens=0 reads=0`. Pool 12 MiB: `status=0`, band 8, pixel hash unchanged; pool 1 GiB: hash unchanged. Last frame a copy with ISO, exposure time, aperture, focal length or lens model changed (`exif_patch.py`): `status=0x113`, written 0, for fast, adaptive and legacy DNG. Missing frame file: `status=0x10c`. Every successful advanced run reports `ca=4` (`MERGE_CA_NOT_USED`). Full-set and alignment-status hashes unchanged. The `movie_open_gate` compile errors and the `__aeabi_memcpy` link error once seen here came from Apple clang 17 (they occur at upstream `3fa532f` too); with upstream LLVM clang the whole module builds and links (Module build row). |
 | Cancel | harness cancel at 10 % (alignment) and 50 % (merge) | `MERGE_CANCELLED` (0x110). At 10 %: no file created. At 50 %: `.TMP` deleted. |
-| Stack | `-fstack-usage` | `merge_write_image` 2,688 B (unchanged from upstream), `merge_write_advanced` 112 B, `ps_merge` 848 B, `mg_band` 384 B, `mg_veto` 168 B, `psa_noise_estimate` 1,184 B (two 64-entry int64 arrays for the consensus noise fit), `psa_frame_pass` 592 B, `ps_align` 440 B. Deepest chain: `merge_write_image` → `merge_write_advanced` → `ps_align` → `psa_noise_estimate` → `psa_noise_fit` → `psa_noise_iso`, about 4.5 KB; the merge path with the reader about 4.4 KB (estimated from the per-function figures). Legacy (`merge_align` path) about 3.7 KB, plus the native file calls in both. The native task stack size is not known. |
+| Card and power faults | `tools/z7ii_pixelshift/scripts/card_fault_harness/run.sh` with `FULL=1` (`faults.py` on `card_sim`), both NEFs | 216 scenarios, 0 failures, no hang: fast/adaptive ×4 packed, fast ×4 lossless, fast ×8 packed, legacy DNG/TIF/JPEG ×4. Error, short transfer, card removal and power loss at frame reads (prepare, alignment, merge pass, last band), `Synthesis` lookup, name probe, create, DNG header with opcode list, first/middle/last strip, close and rename; card full with 0 B, inside and at the end of the header, header + 1, mid-strips, 1 byte short (all `MERGE_OUTPUT_ERROR`, no file left) and exact fit (saved, identical); cancel at 22 stop polls of fast ×4 from the first to the last of 8,051 and at 4 polls in each other configuration (`MERGE_CANCELLED`, nothing left; one poll after the last: saved). Every saved output is byte-identical to the fault-free one, no `\DCIM\` path was opened for writing and both source NEFs kept their SHA-256. After a removal or power loss the `.TMP` stays and the next merge deletes it and saves under the same name; before the stale-name fix it stayed and the next merge used the next name, and with all 100 names taken the merge failed (`0x10f`). With an earlier `PS000002.DNG` whose name probe fails, the merge ends with `0x10f` and the earlier file is unchanged. |
+| Stack | `tools/z7ii_pixelshift/scripts/check_stack.sh` (all module units, module flags, `-fstack-usage` + call graph from disassembly and IR; recursion, dynamic frames and stack realignment checked; firmware calls charged 2,048 B each, 1,024 B margin) and `emu/stack_hwm.sh` (painted stack on emulated Cortex-A9/A7) | Task stack 8,192 B (`native_task.h`). `merge_worker`: 2,160 B of module stack at the deepest card read (`merge_worker` 24 → `merge_write_image` 368 → `merge_write_advanced` 112 → `ps_align` 544 → `psa_frame_pass` 608 → `psa_advance` 136 → `ps_read` 32 → `adv_read_rows` 48 → `adv_decode` 112 → `merge_read_lossless` 96 → `nx_read` 32 → `nx_read_current` 48), worst 4,208 of 7,168 B allowed; `menu_watcher` 8 B; `lx_worker` 320 B. No recursion, no dynamic frame. Before the stack fixes (RESULTS.md, "Task stack budget") the same card read was 4,400 B deep: `merge_write_image` held 2,616 B (metadata and TIFF header locals, 64-byte stack realignment) and `psa_noise_estimate` 1,184 B. Emulator, `ps_core` only: `ps_align` 1,340 B measured / 1,376 B static, `ps_merge` 1,544 / 1,544 B, the same for fast and adaptive, ×1 and ×2, 4 to 32 frames. The firmware's own stack use under the module calls is not known. |
 
 The end-to-end inputs are the same NEF repeated 4 or 16 times, because no real pixel-shift
 series is available. These runs check that the camera glue reads, sizes, streams and
@@ -380,8 +427,10 @@ finishes exactly like the desktop tool. They say nothing about image quality.
   - the labels, including the alignment status, memory, card read and series labels, the
     reworded "Leaving this screen cancels" line (longer than the old one in all three
     languages) and the `used/N` second line;
-  - task stack headroom;
-  - the pool 0 query in menu/playback state and the heap actually free there;
+  - task stack headroom inside the firmware calls (the module part is bounded by
+    `check_stack.sh`; each firmware call is assumed to need at most 2,048 B);
+  - the pool 0 and pool 1 queries in menu/playback state and the heap actually free there
+    (measured only in the emulator, see "What the camera has");
   - the behaviour of `nx_alloc` near exhaustion.
 - **Run time on the camera.** The core has not been timed on the Cortex-A9/A7 master cores.
   - Host figures (Apple silicon, one thread): 4–11 s for 4 frames ×1, and 33–77 s for 16

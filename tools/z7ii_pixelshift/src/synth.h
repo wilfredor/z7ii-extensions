@@ -24,9 +24,25 @@ typedef struct synth_params {
     uint32_t seed;
     double truth_bl_sigma_out;    /* > 0: also render truth->rgb_bl, B further blurred by a
                                    * Gaussian of this sigma in OUTPUT px (eval: 0.30)        */
+    double exposure;              /* scene radiance factor before the sensor; 0 or 1 = none.
+                                   * Above 1 the bright parts exceed the raw clip level
+                                   * (white 16383) and clip there, as on the camera; the
+                                   * truth clips at 65535 in the same places              */
+    double gain_jitter;           /* per-frame brightness drift (flicker, exposure error): frame
+                                   * n > 0 collects gain_n times the light of frame 0, gain_n
+                                   * uniform in [1 - J, 1 + J] (e.g. 0.03); 0 = none       */
+    double gain_jitter_colour;    /* extra per-frame, per-channel factor, uniform in
+                                   * [1 - Jc, 1 + Jc] (colour shift of the light); 0 = none  */
+    double offset_jitter_dn;      /* per-frame offset added after the noise, uniform in
+                                   * [-O, +O] DN, frames n > 0 (black drift); 0 = none       */
 } synth_params;
 
 void synth_default(synth_params *p);
+
+/* Brightness of frame n relative to frame 0 (the default reference): gain per channel
+ * R, G, B and offset in DN, as drawn by synth_generate from gain_jitter, gain_jitter_colour,
+ * offset_jitter_dn and seed. Frame 0 is always gain 1, offset 0. */
+void synth_frame_photometry(const synth_params *p, unsigned n, double gain[3], double *offset_dn);
 
 /* Ground-truth image on the output grid at `scale`: linear camera RGB, ps_sink contract
  * (black 0, white 65535), interleaved u16, out_w x out_h (= width*scale x height*scale). */

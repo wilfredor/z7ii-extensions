@@ -96,7 +96,7 @@ NEF frames ──read_rows──► ps_align (pass 1) ──fields──► ps_m
        β is not capped: a cap at 4·β_p cost up to 0.19 dB of static PSNR on the synthetic
        image scenes, because a tighter noise term rejects more static samples (RESULTS.md,
        "Merge noise cap"). The synthetic scenes and the CC0 Z 7II NEFs stay under the cap.
-     - **Noise profile** (`psa_noise_iso`), the Z 7II at the reference ISO in 14-bit DN
+     - **Noise profile** (`ps_noise_profile`, also the ISO model of the desktop `reference`), the Z 7II at the reference ISO in 14-bit DN
        (black 1008, white 16383): α_p = max(ISO, 64) / 228 DN/DN (unity gain at ISO 228)
        and β_p = (read noise in DN)² per 1/3-stop setting, ISO 32–102400 (for example
        1.77 DN at ISO 100, 4.69 at 320, 2.41 at 400 after the dual-gain step, 8.22 at 1600).
@@ -112,8 +112,25 @@ NEF frames ──read_rows──► ps_align (pass 1) ──fields──► ps_m
        set. Replace the table if that use is not acceptable. These are measurements of one
        body, not a calibration of the camera at hand. The previous fallback (α = 0.5 and
        β = 9 DN² at ISO 100, β growing with ISO²) had no source and was about 60 times too
-       high in β at ISO 1600 (PRIOR_ART.md F7).
+       high in β at ISO 1600 (PRIOR_ART.md F7). A smaller set of physical facts was
+       tried in its place: per conversion-gain mode rn² = F² + (E·ISO/228)², anchored at
+       ISO 64 and 320 (low gain) and 400 and 6400 (high gain). It misses the measured read
+       noise by up to −24 % (variance −42 %) between ISO 500 and 5000, and the starved case
+       of `tests/test_noise_cap.c` aligned 0.729 px worst instead of 0.445 px, so the table
+       stays.
      - Physical clamps of the fitted values (α 0.01–255, β ≥ 0.25 DN²).
+   - **Frame brightness (PRIOR_ART.md F2, RESULTS.md "Frame brightness").** Every frame
+     pass streams its frame to the last row and sums, per block of 32 × 32 quads and colour
+     (R, G1 + G2, B), every quad of every second quad row; the reference pass keeps the block
+     means (u16, 6 bytes per block). A block is usable when the reference mean is ≥ 128 DN,
+     the frame mean ≥ 64 DN and neither frame has a clipped sample in it. Per usable block
+     the ratio reference / frame (Q14, `ps_udiv32`) goes into the block scratch, which is
+     free during frame passes; the frame gain per colour is the median (`psa_select`), Q16
+     in `ps_state.gain_q16`. Fewer than 32 usable blocks: the green gain, or 1. Limits
+     0.5–2; within 0.2 % of 1 the gain is exactly 1, so a burst without drift keeps its
+     output. Median of blocks rather than histogram quantiles: aliased detail and moving
+     content shift a per-site histogram (up to 1.4 % without drift) but only give outlying
+     block ratios.
 4. **Coarse search.** Handheld mode only. Build 1/4-resolution green thumbnails of the
    reference and of each frame, then run block matching per coarse tile around the node. The
    median gives a robust global initial offset.
@@ -126,11 +143,22 @@ NEF frames ──read_rows──► ps_align (pass 1) ──fields──► ps_m
      |Δ| < 1/256 quad px.
    - Node confidence comes from the texture (λmin) and from the final residual normalised by
      the noise model.
+   - The SAD search and the ICA residual multiply the frame's green by a **running green
+     gain**: the median of the frame's block ratios streamed so far (the blocks lie above the
+     nodes being searched), once 32 blocks are known and only when it is more than 0.5 %
+     from 1. Normalising brightness per ICA patch (gain and offset, DIS-style) was tried and
+     rejected: it also absorbs moving content.
    - Frames are streamed through a ring of green-quad rows that is just tall enough for the
      node patches plus the search window.
 6. **Fit.**
    - Fit the accepted nodes by IRLS (Tukey weights) to a translation (`field_model` 0) or an
      affine model (1). Outliers such as moving objects get weight 0.
+   - Each weighted least-squares step (`ps_affine_fit`) centres node positions and
+     displacements on their weighted means, so the translation decouples and a 2 × 2 system
+     is solved (Cramer, Jacobi equilibration to 30 bits). Slopes are Q24 inside `ps_align`
+     (Q16 in `ps_field.affine_q16`), the translation is moved back to the frame centre and
+     rounded to Q8. A fit is refused, leaving the weighted mean translation, when
+     1 − ρ² of the weighted node positions is below 1/4096 or a slope exceeds 1/16.
    - `field_model` 2 adds the per-node residuals:
      - median-filtered over 3×3 nodes;
      - clamped to ±2 px;
@@ -177,6 +205,10 @@ The merge streams **output bands** of `band_rows` rows. For each band:
      sample. This replaces the per-sample 2×2 inverse and exp of the reference algorithm.
 3. **Per non-reference frame.**
    - Read the frame rows the band needs, using the field bounds plus the window halo.
+   - **Brightness gain.** If pass 1 gave the frame a gain other than 1 (`ps_state.gain_mask`),
+     scale its rows per CFA colour: v' = black + ((v − black)·g_Q16 + 2^15) >> 16. Samples
+     at the clip level stay there and scaled values above it become the clip level, so the
+     clip scan, robustness, veto and accumulation below see an equalised frame. Offset (black) drift is not modelled.
    - **Robustness** (adaptive and handheld): sample the frame's per-quad guide at the warped
      position (bilinear).
      - Per channel, d = local 3×3 mean of the reference minus that of the warped frame.
@@ -263,6 +295,10 @@ The merge streams **output bands** of `band_rows` rows. For each band:
      own samples then fill the area smoothly instead of leaving noise or ghosts.
 5. **Normalise.** out_c = num_c/den_c − 1024, via a 1/den reciprocal table with clz
    normalisation (no runtime divide). Then scale by 65535/(white − black_c) and clamp.
+   - Clipped highlights (white = 16383, measured; RESULTS.md, "Clip level"): clipped
+     samples stay in at the clip level. Where a channel's window held a clipped sample and
+     the merged value is within 1 DN of clip, the output is exactly 65535, the DNG
+     WhiteLevel. The robustness distance and the motion veto leave clipped channels out.
    - The coverage mask (Σ R/(N − 1)) goes to `emit_mask` when present.
 
 ### Algorithms (`ps_params_default`)
@@ -289,6 +325,8 @@ band 64 27.94 → 31.50 MB (28.66 MB with `motion_pairs = 0`), band 8 8.85 → 1
 ## Desktop tool (`tools/z7ii_pixelshift`)
 
 - `z7ii-pixelshift merge --input DIR --output OUT.dng --algorithm legacy|reference|adaptive|fast|handheld --scale 1|2 --motion-compensation auto|on|off [--local-motion] --benchmark [--bench-json F] [--mask M.pgm] [--tiff T.tif]` (`--local-motion` sets `ps_params.local_motion = 1`; `eval` and `bench` take it too)
+- `merge` refuses a series whose frames differ from the first in ISO, exposure time,
+  f-number, focal length or lens model (the same fields the camera glue checks).
 - `z7ii-pixelshift synth --output DIR --frames N [--scene chart|image --image NEF] [--pattern pixelshift|handheld] [--iso N] [--motion] [--jitter PX] [--small]`: writes a burst of NEFs from the Z 7II template (or an in-memory evaluation).
 - `z7ii-pixelshift eval ...`: generates a synthetic burst in memory, runs all algorithms, and reports alignment error and PSNR/SSIM/false colour/ghosting against the ground truth, as CSV/JSON.
 - `z7ii-pixelshift bench ...`: per-stage timing, peak memory, allocation count, bytes read and written, MP/s, as CSV/JSON.

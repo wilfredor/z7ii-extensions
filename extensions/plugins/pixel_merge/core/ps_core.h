@@ -39,6 +39,13 @@ extern "C" {
 
 enum { PS_MAX_FRAMES = 32 };
 
+/* Raw clip level of the Z 7II in 14-bit NEFs (both the lossless and the packed mode, every
+ * ISO): 16383, the ADC maximum. Measured on public Z 7II NEFs with clipped highlights, ISO 31
+ * to 102400, all four CFA sites; the response is linear within 0.3 % up to it
+ * (docs/advanced-pixel-shift/RESULTS.md, "Clip level"). ps_frame_info.white is this value,
+ * and the merge treats samples at or above it as clipped. */
+enum { PS_Z7II_WHITE = 16383 };
+
 enum ps_status {
     PS_OK = 0,
     PS_ERR_ARGS = 1,
@@ -80,7 +87,7 @@ typedef struct ps_frame_info {
     uint32_t raw_width, raw_height;      /* 8288 x 5520 on the Z 7II                     */
     uint32_t left, top, width, height;   /* active area: 16, 8, 8256, 5504               */
     uint16_t black[4];                   /* per CFA site R, G1, G2, B                    */
-    uint16_t white;                      /* 16383 for 14-bit                             */
+    uint16_t white;                      /* clip level: PS_Z7II_WHITE (16383) for 14-bit */
     uint32_t wb_q10[4];                  /* as-shot multipliers R, G1, G2, B, Q10        */
     uint32_t iso;                        /* ISO speed                                    */
     uint32_t exposure_num, exposure_den; /* shutter time as a rational                   */

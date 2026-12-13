@@ -51,6 +51,20 @@
  *     (ps_params.local_motion, default 0) after the held-out check in RESULTS.md: it gained
  *     only on the synthetic chart at 8 frames and lost 0.1-0.43 dB on held-out image scenes.
  *
+ *   - (gap F1) clipped highlights. Samples at or above the frame's white level (16383 on the
+ *     Z 7II, measured) stay in the accumulation; where every sample of a channel was clipped
+ *     the output is exactly 65535 (see MG_CLIPPED). The robustness distance (MG_NZ_CLIPPED,
+ *     MG_WCLIP) and the veto leave clipped channels and samples out: a clipped value bounds
+ *     the scene but does not measure it, and clipped edges read as motion (2-stop
+ *     over-exposed chart, 4 frames, adaptive: 31.5 -> 38.5 dB; RESULTS.md, "Clip level").
+ *     Bands without a clipped sample run the unchanged code.
+ *
+ *   - (gap F2) frame brightness. A frame whose pass-1 gain (ps_state.gain_q16, per CFA site,
+ *     Q16) is not 1 has its rows scaled after the read: v' = black + (v - black)*g, clipped
+ *     samples kept at white and results above white set to white, so the clip scan,
+ *     robustness, veto and accumulation see an equalised frame (3 % drift, 4 frames,
+ *     adaptive: 48.1 -> 50.4 dB; RESULTS.md, "Frame brightness"). Unit gains skip it.
+ *
  * Freestanding rules: integer only, no runtime '/' or '%', no libc, memory from the arena.
  */
 #include "ps_internal.h"
@@ -71,6 +85,13 @@ enum {
     MG_INVALID = -32768,
     MG_NONE = 255,                 /* no same-site partner                                  */
     MG_GS = 8,                     /* int16 per guide quad: R2 G2 B2 sG sR sB g1-g2 g1-g2' */
+    /* Noise term (mg_ref_stats) of a reference channel with a clipped sample in its 3x3
+     * quads. It exceeds every squared difference of means (at most 30750^2 < 2^30), so
+     * mg_robust leaves that channel out of the distance: a clipped sample bounds the value
+     * but does not measure it, and clipped edges otherwise read as motion. */
+    MG_NZ_CLIPPED = 0x3fffffff,
+    MG_WCLIP = 32767,              /* warped guide value with a clipped source sample: mg_robust
+                                    * leaves that channel out (values are at most 2 * 15375) */
     MG_FRAME_HALO = 20,            /* extra raw rows per frame read (window+bilinear+stats) */
     MG_LOCAL_R = 24,               /* local motion search radius, raw px (vertically limited
                                     * to the rows the frame buffer already holds)            */
@@ -90,9 +111,28 @@ enum {
     MG_W_ACC2 = 144,               /* per output pixel of mg_accum, 2x2 window              */
     MG_W_EMIT = 192,               /* per output pixel of mg_emit                           */
     MG_W_ZERO = 32,                /* per output pixel when the num/den rows are cleared    */
+    MG_W_SCAN = 4,                 /* per raw sample of the clip scan (mg_any_clip)         */
+    MG_W_GAIN = 12,                /* per raw sample of the brightness scaling (mg_gain)    */
     MG_W_TILE = 1 << 21,           /* per tile searched by mg_local                         */
     MG_W_LUT = 1 << 22,            /* per kernel class built by mg_build_lut                */
 };
+
+/* Accumulator bounds (mg_accum, mg_fold), checked at build time: kernel weights are at most
+ * 32768 (Q15, ps_exp2_neg_q12), a 3x3 window gives one channel at most 5 samples (G: A + D),
+ * samples are at most PS_Z7II_WHITE (ps_job_prepare) and black >= 0, so one window adds at
+ * most 5 * 32768 * (PS_Z7II_WHITE + MG_OFFSET) >> 5 to a numerator word (the reference
+ * shifts by 5, other frames multiply by rw <= 256 and shift by 13). PS_MAX_FRAMES frames must
+ * stay below 2^32; the per-window sum before the shift (4 samples of one site) too; the
+ * denominators below bit 31 (MG_CLIPPED). */
+#define MG_BOUND_W 32768ull
+#define MG_BOUND_V ((unsigned long long)PS_Z7II_WHITE + MG_OFFSET)
+_Static_assert((unsigned long long)PS_MAX_FRAMES * ((5ull * MG_BOUND_W * MG_BOUND_V) >> 5) < (1ull << 32),
+               "merge numerator accumulator overflows at PS_MAX_FRAMES frames");
+_Static_assert(4ull * MG_BOUND_W * MG_BOUND_V < (1ull << 32), "per-window numerator overflows");
+_Static_assert((unsigned long long)PS_MAX_FRAMES * 5ull * MG_BOUND_W * 257ull / 256ull < (1ull << 31),
+               "merge denominator reaches MG_CLIPPED");
+#undef MG_BOUND_W
+#undef MG_BOUND_V
 
 /* cos(k*pi/16), k = 0..31, Q15 (32767 for 1.0). sin(k*pi/16) = cos((k - 8)*pi/16). */
 static const int32_t mg_cos32[32] = {
@@ -263,6 +303,12 @@ typedef struct mg_ctx {
 
     int64_t lk[8];              /* lambda1 thresholds (Q24) for D levels 1..7, -1 = never */
     uint32_t scale_q16[3];
+    int64_t clip_q8[3];         /* merged value (black subtracted, Q8) taken as clipped    */
+    int32_t clip_g[4];          /* clip level in guide units: 2R, G1, G2, 2B (black off)   */
+    int ref_clip;               /* the reference rows of the band hold a clipped sample   */
+    int frm_clip;               /* the same for the current frame buffer                  */
+    int band_clip;              /* some MG_CLIPPED mark was set in this band              */
+    const ps_state *st;         /* frame gains (ps_state.gain_q16), 0 = none              */
     uint32_t alpha_q16, beta_q8;
     int32_t dmin[PS_MAX_FRAMES], dmax[PS_MAX_FRAMES];
     uint32_t s1_q12, s2_q12, t_q12;
@@ -514,6 +560,21 @@ static void mg_ref_stats(mg_ctx *c)
                 uint64_t hv = m > e ? m - e : 0u;
                 c->hfv[(size_t)sy * pl->sw + sx] = hv > 0x3fffffffull ? 0x3fffffffu : (uint32_t)hv;
             }
+            /* reference channels with a clipped sample in the 3x3 quads (see MG_NZ_CLIPPED) */
+            uint32_t clipped = 0;
+            if (c->ref_clip) {
+                for (int32_t yy = 0; yy < 3; ++yy)
+                    for (int32_t xx = 0; xx < 3; ++xx) {
+                        const int16_t *q = g0 + (size_t)(yy * gw + xx) * MG_GS;
+                        int32_t g1 = (q[1] + q[6]) >> 1, g2 = (q[1] - q[6]) >> 1;
+                        if (q[0] >= c->clip_g[0]) clipped |= 1u;
+                        if (g1 >= c->clip_g[1] || g2 >= c->clip_g[2]) clipped |= 2u;
+                        if (q[2] >= c->clip_g[3]) clipped |= 4u;
+                    }
+                /* clipped greens also cap the unresolved-detail term (g1 - g2), so the R and
+                 * B differences can no longer be judged against it */
+                if (clipped & 2u) clipped = 7u;
+            }
             for (unsigned ch = 0; ch < 3u; ++ch) {
                 int32_t s1 = 0;
                 uint64_t s2 = 0;
@@ -535,6 +596,7 @@ static void mg_ref_stats(mg_ctx *c)
                 uint64_t nz = (nv * 58254u) >> 24;          /* 2*nv/9, Q2 DN^2 */
                 c->mu[si + ch] = (int16_t)mu2;
                 c->nz[si + ch] = nz > 0x3fffffffull ? 0x3fffffffu : (uint32_t)nz;
+                if (clipped & (1u << ch)) c->nz[si + ch] = (uint32_t)MG_NZ_CLIPPED;
                 c->var[si + ch] = var2 > 0x3fffffffull ? 0x3fffffffu : (uint32_t)var2;
             }
         }
@@ -705,6 +767,8 @@ static void mg_warp(mg_ctx *c, unsigned n)
     const uint32_t W = pl->W;
     const uint32_t vspan = (uint32_t)(c->hi - c->lo) >= 4u ? (uint32_t)(c->hi - c->lo) - 4u : 0u;
     const int okrows = c->hi - c->lo >= 4;
+    const int fclip = c->frm_clip;
+    const uint32_t cl = c->job->info[n].white;
     for (int32_t gy = 0; gy < c->nqrb + 4; ++gy) {
         if (mg_poll(c, pl->gw * MG_W_WARP)) return;
         int32_t qy = c->qy0 - 2 + gy;
@@ -746,6 +810,13 @@ static void mg_warp(mg_ctx *c, unsigned n)
             w[0] = (int16_t)((int32_t)(((sr << 1) + 32768u) >> 16) - 2 * b0);
             w[1] = (int16_t)((int32_t)((sg + 32768u) >> 16) - b12);
             w[2] = (int16_t)((int32_t)(((sb << 1) + 32768u) >> 16) - 2 * b3);
+            if (fclip) {
+                if (p0[0] >= cl || p0[2] >= cl || p2[0] >= cl || p2[2] >= cl) w[0] = (int16_t)MG_WCLIP;
+                if (p0[1] >= cl || p1[0] >= cl || p0[3] >= cl || p1[2] >= cl || p2[1] >= cl ||
+                    p3[0] >= cl || p2[3] >= cl || p3[2] >= cl)
+                    w[1] = (int16_t)MG_WCLIP;
+                if (p1[1] >= cl || p1[3] >= cl || p3[1] >= cl || p3[3] >= cl) w[2] = (int16_t)MG_WCLIP;
+            }
         }
     }
 }
@@ -756,6 +827,7 @@ typedef struct mg_view {
     int32_t y0, lo, hi;          /* buffer row 0 = raw row y0; valid raw rows [lo, hi)    */
     const uint16_t *black;
     const ps_field *f;           /* 0 = reference (zero displacement)                     */
+    int clip;                    /* the valid rows hold a clipped sample                  */
 } mg_view;
 
 /* Global translation of two fields differs by an integer vector with an even sum (within
@@ -798,6 +870,8 @@ static void mg_veto(mg_ctx *c, const mg_view *va, const mg_view *vb)
 {
     const mg_plan *pl = &c->pl;
     const uint16_t *brf = c->job->info[c->ref].black;
+    const uint32_t clip = c->job->info[c->ref].white;
+    const int vclip = c->ref_clip || va->clip || vb->clip;   /* clip tests needed */
     const int32_t W = (int32_t)pl->W, gw = (int32_t)pl->gw;
     const int32_t gh = c->nqrb + 4;
     ps_zero(c->vz, (size_t)gw * (size_t)gh * 2u);
@@ -830,6 +904,10 @@ static void mg_veto(mg_ctx *c, const mg_view *va, const mg_view *vb)
                 if (u < 1 || u > W - 2) continue;
                 const uint16_t *rc0 = r0 + (size_t)yo * pl->W;
                 const uint16_t *rup = rc0 - pl->W, *rdn = rc0 + pl->W;
+                /* a clipped reference green hides the gradient that sets the jitter allowance */
+                if (vclip && (rc0[u] >= clip || rup[u - 1] >= clip || rup[u + 1] >= clip || rdn[u - 1] >= clip ||
+                    rdn[u + 1] >= clip))
+                    continue;
                 int32_t gr = (int32_t)rc0[u] - (int32_t)brf[1 + gi];
                 int32_t ms = 0;
                 {
@@ -846,10 +924,12 @@ static void mg_veto(mg_ctx *c, const mg_view *va, const mg_view *vb)
                 int32_t sbx = sax + ix, sby = say + iy;
                 if (sax < 0 || sax > W - 1 || say < va->lo || say >= va->hi) continue;
                 if (sbx < 0 || sbx > W - 1 || sby < vb->lo || sby >= vb->hi) continue;
-                int32_t a = (int32_t)va->buf[(size_t)(say - va->y0) * pl->W + (uint32_t)sax] -
-                            (int32_t)va->black[1 + (say & 1)];
-                int32_t b = (int32_t)vb->buf[(size_t)(sby - vb->y0) * pl->W + (uint32_t)sbx] -
-                            (int32_t)vb->black[1 + (sby & 1)];
+                uint32_t ra = va->buf[(size_t)(say - va->y0) * pl->W + (uint32_t)sax];
+                uint32_t rb = vb->buf[(size_t)(sby - vb->y0) * pl->W + (uint32_t)sbx];
+                /* a clipped sample bounds the value but does not measure it: not tested */
+                if (vclip && (ra >= clip || rb >= clip)) continue;
+                int32_t a = (int32_t)ra - (int32_t)va->black[1 + (say & 1)];
+                int32_t b = (int32_t)rb - (int32_t)vb->black[1 + (sby & 1)];
                 uint32_t xdn = gr > 0 ? (uint32_t)gr : 0u;
                 uint64_t den = 2u * ((((uint64_t)c->alpha_q16 * xdn) >> 8) + c->beta_q8) +
                                (uint64_t)((int64_t)ms * ms) * 41u;            /* Q8 DN^2 */
@@ -892,6 +972,7 @@ static void mg_robust(mg_ctx *c, unsigned n, const ps_field *f)
     int has_nodes = f->nodes_x && f->nodes_y && f->dx_q8 && f->dy_q8 && f->step;
     uint32_t step = f->step ? f->step : 1u;
     int32_t nx = (int32_t)f->nodes_x, ny = (int32_t)f->nodes_y;
+    const int fclip = c->frm_clip;
 
     for (int32_t sy = 0; sy < c->nqrb + 2; ++sy) {
         if (mg_poll(c, pl->sw * MG_W_ROBUST)) return;
@@ -938,6 +1019,16 @@ static void mg_robust(mg_ctx *c, unsigned n, const ps_field *f)
                 rp[sx] = 0;
                 continue;
             }
+            uint32_t wclip = 0;                 /* channels with a clipped warped source */
+            if (fclip) {
+                for (int32_t yy = 0; yy < 3; ++yy)
+                    for (int32_t xx = 0; xx < 3; ++xx) {
+                        const int16_t *wk = w0 + yy * gw3 + xx * 3;
+                        wclip |= (uint32_t)(wk[0] == MG_WCLIP) | (uint32_t)(wk[1] == MG_WCLIP) << 1 |
+                                 (uint32_t)(wk[2] == MG_WCLIP) << 2;
+                    }
+                if (wclip & 2u) wclip = 7u;      /* as in mg_ref_stats */
+            }
             int32_t sums[3] = { s0, s1, s2 };
             uint32_t sq[3] = { q0, q1, q2 };
             uint64_t dist = 0;
@@ -949,7 +1040,7 @@ static void mg_robust(mg_ctx *c, unsigned n, const ps_field *f)
                 uint32_t ad = (uint32_t)ps_abs32(murow[sx * 3u + ch] - muw);
                 uint32_t d2 = ad * ad;
                 uint32_t nzv = nzrow[sx * 3u + ch];
-                if (d2 <= nzv) continue;
+                if (d2 <= nzv || (wclip >> ch & 1u)) continue;
                 /* sigma^2 = max(var_ref, var_warped) + noise term (Q2) */
                 int64_t v9 = ((int64_t)sq[ch] << 4) * 9 - (int64_t)sums[ch] * sums[ch];
                 uint32_t vw = v9 > 0 ? (uint32_t)(((uint64_t)v9 * 53024288u) >> 32) : 0u;
@@ -1186,9 +1277,61 @@ PS_INLINE void mg_fold(uint32_t *a, unsigned s00, uint32_t tA, uint32_t tB, uint
     }
 }
 
+/* Clipped samples. A raw sample at or above the frame's white level is clipped: 16383 on the
+ * Z 7II, measured (docs/advanced-pixel-shift/RESULTS.md, "Clip level"). Where a window holds
+ * a clipped sample of a channel, that channel's den word gets MG_CLIPPED (bit 31; the den
+ * sums stay below 2^23). mg_emit then writes exactly 65535, the sink's white and the DNG
+ * WhiteLevel, where the merged value is within 1 DN of the clip level: there every sample
+ * that reached the channel was clipped, up to samples that carry no weight or sit within
+ * 1 DN of it ("every frame clipped there", the clipped-sample rule of darktable's merge-HDR
+ * job). Without this the fixed-point normalisation left fully clipped highlights at
+ * 65533-65534, just below WhiteLevel, where converters treat them as valid colour.
+ * Clipped samples are not left out where unclipped ones exist: in an equal-exposure burst the
+ * unclipped samples there come from neighbouring scene points, and leaving the clipped ones
+ * out darkened clipped areas next to edges (2-stop over-exposed chart, 4 frames: fast PSNR
+ * 46.4 -> 22.5 dB; RESULTS.md, "Clip level"). A clipped sample stays in at the clip level, a
+ * lower bound of the true value. Bands whose rows hold no clipped sample take the unchanged
+ * fast path (mg_any_clip). */
+#define MG_CLIPPED 0x80000000u
+
+/* Marks the channels that have a clipped sample in the win x win window at p0 (rows p0,
+ * p0 + W, ...); s00 is the CFA site of p0[0]. */
+static void mg_clip_mark(uint32_t *a, const uint16_t *p0, uint32_t W, unsigned win, unsigned s00,
+                         uint32_t clip)
+{
+    for (unsigned r = 0; r < win; ++r) {
+        const uint16_t *row = p0 + (size_t)r * W;
+        for (unsigned k = 0; k < win; ++k) {
+            if (row[k] < clip) continue;
+            unsigned site = s00 ^ (((r & 1u) << 1) | (k & 1u));
+            a[3u + (site == 0u ? 0u : (site == 3u ? 2u : 1u))] |= MG_CLIPPED;
+        }
+    }
+}
+
+/* Nonzero when any of the n samples is >= clip (1 <= clip <= 65535): v + 65536 - clip carries
+ * into bit 16 exactly then. One add and one or per sample, no branch. */
+static int mg_any_clip(mg_ctx *c, const uint16_t *p, size_t n, uint32_t clip)
+{
+    const uint32_t add = 65536u - clip;
+    uint32_t acc = 0;
+    while (n) {
+        size_t m = n < 4096u ? n : 4096u;
+        if (mg_poll(c, (uint32_t)m * MG_W_SCAN)) return 0;
+        size_t i = 0;
+        for (; i + 8u <= m; i += 8u)
+            acc |= (p[i] + add) | (p[i + 1] + add) | (p[i + 2] + add) | (p[i + 3] + add) |
+                   (p[i + 4] + add) | (p[i + 5] + add) | (p[i + 6] + add) | (p[i + 7] + add);
+        for (; i < m; ++i) acc |= p[i] + add;
+        p += m;
+        n -= m;
+    }
+    return (int)((acc >> 16) & 1u);
+}
+
 #define MG_W(x) (is_ref ? ((x) < MG_REF_FLOOR ? (uint32_t)MG_REF_FLOOR : (uint32_t)(x)) : (uint32_t)(x))
 
-PS_INLINE void mg_accum(mg_ctx *c, unsigned n, const int is_ref, const int win3)
+PS_INLINE void mg_accum(mg_ctx *c, unsigned n, const int is_ref, const int win3, const int chk)
 {
     const mg_plan *pl = &c->pl;
     const uint32_t W = pl->W, sh = pl->sh, out_w = pl->out_w, nqc = pl->nqc;
@@ -1213,6 +1356,7 @@ PS_INLINE void mg_accum(mg_ctx *c, unsigned n, const int is_ref, const int win3)
     const uint32_t step = 256u >> sh;
     const int use_fb = is_ref && pl->fallback;
     const uint32_t thr = c->thr;
+    const uint32_t clip = c->job->info[n].white;   /* clip level, see MG_CLIPPED */
 
     for (uint32_t i = 0; i < c->bh; ++i) {
         if (mg_poll(c, out_w * (win3 ? (uint32_t)MG_W_ACC3 : (uint32_t)MG_W_ACC2))) return;
@@ -1287,6 +1431,11 @@ PS_INLINE void mg_accum(mg_ctx *c, unsigned n, const int is_ref, const int win3)
                     uint32_t w12 = MG_W(w[16 * MG_LUT_N + 32]);
                     uint32_t w20 = MG_W(w[32 * MG_LUT_N]), w21 = MG_W(w[32 * MG_LUT_N + 16]);
                     uint32_t w22 = MG_W(w[32 * MG_LUT_N + 32]);
+                    if (chk && ((p0[0] >= clip) | (p0[1] >= clip) | (p0[2] >= clip) | (p1[0] >= clip) |
+                                (p1[1] >= clip) | (p1[2] >= clip) | (p2[0] >= clip) | (p2[1] >= clip) |
+                                (p2[2] >= clip))) {
+                        mg_clip_mark(arow_acc + (size_t)j * 6u, p0, W, 3u, s00, clip);
+                    }
                     nA = w00 * p0[0] + w02 * p0[2] + w20 * p2[0] + w22 * p2[2];
                     dA = w00 + w02 + w20 + w22;
                     nB = w01 * p0[1] + w21 * p2[1];
@@ -1298,6 +1447,9 @@ PS_INLINE void mg_accum(mg_ctx *c, unsigned n, const int is_ref, const int win3)
                 } else {
                     uint32_t w00 = MG_W(w[0]), w01 = MG_W(w[16]);
                     uint32_t w10 = MG_W(w[16 * MG_LUT_N]), w11 = MG_W(w[16 * MG_LUT_N + 16]);
+                    if (chk && ((p0[0] >= clip) | (p0[1] >= clip) | (p1[0] >= clip) | (p1[1] >= clip))) {
+                        mg_clip_mark(arow_acc + (size_t)j * 6u, p0, W, 2u, s00, clip);
+                    }
                     nA = w00 * p0[0]; dA = w00;
                     nB = w01 * p0[1]; dB = w01;
                     nC = w10 * p1[0]; dC = w10;
@@ -1329,12 +1481,55 @@ PS_INLINE void mg_accum(mg_ctx *c, unsigned n, const int is_ref, const int win3)
 
 #undef MG_W
 
-static void mg_accum_frame3(mg_ctx *c, unsigned n) { mg_accum(c, n, 0, 1); }
-static void mg_accum_frame2(mg_ctx *c, unsigned n) { mg_accum(c, n, 0, 0); }
-static void mg_accum_ref3(mg_ctx *c, unsigned n) { mg_accum(c, n, 1, 1); }
-static void mg_accum_ref2(mg_ctx *c, unsigned n) { mg_accum(c, n, 1, 0); }
+/* With clip tests (one generic copy): used for a frame and band only when the rows read for
+ * the band hold a clipped sample, so the specialised copies below keep their speed. */
+static void mg_accum_clip(mg_ctx *c, unsigned n, int is_ref, int win3) { mg_accum(c, n, is_ref, win3, 1); }
+
+static void mg_accum_frame3(mg_ctx *c, unsigned n) { mg_accum(c, n, 0, 1, 0); }
+static void mg_accum_frame2(mg_ctx *c, unsigned n) { mg_accum(c, n, 0, 0, 0); }
+static void mg_accum_ref3(mg_ctx *c, unsigned n) { mg_accum(c, n, 1, 1, 0); }
+static void mg_accum_ref2(mg_ctx *c, unsigned n) { mg_accum(c, n, 1, 0, 0); }
+
+/* Accumulate frame n (the reference when is_ref), testing clipped samples where needed. */
+static void mg_accum_any(mg_ctx *c, unsigned n, int is_ref)
+{
+    int win3 = c->pl.win == 3u;
+    if (is_ref ? c->ref_clip : c->frm_clip) {
+        mg_accum_clip(c, n, is_ref, win3);
+    } else if (is_ref) {
+        if (win3) mg_accum_ref3(c, n);
+        else mg_accum_ref2(c, n);
+    } else {
+        if (win3) mg_accum_frame3(c, n);
+        else mg_accum_frame2(c, n);
+    }
+}
 
 /* ------------------------------------------------------- normalise, emit */
+
+/* One output row from the accumulator; chk: the band holds MG_CLIPPED marks. */
+PS_INLINE void mg_emit_row(const mg_ctx *c, const uint32_t *a, uint16_t *o, uint32_t out_w, const int chk)
+{
+    for (uint32_t j = 0; j < out_w; ++j, a += 6, o += 3) {
+        for (unsigned ch = 0; ch < 3u; ++ch) {
+            const uint32_t dw = a[3 + ch];
+            const uint32_t den = chk ? dw & ~MG_CLIPPED : dw;
+            uint32_t v = 0;
+            if (den) {
+                unsigned n;
+                uint32_t y = mg_recip(c->rcp, den, &n);
+                int64_t q = (int64_t)(((uint64_t)a[ch] * y) >> (49u - n));   /* num Q10 / den Q15 */
+                q -= (int64_t)MG_OFFSET << 8;
+                if (q > 0) {
+                    uint64_t s = ((uint64_t)q * c->scale_q16[ch]) >> 24;
+                    v = s > 65535u ? 65535u : (uint32_t)s;
+                    if (chk && dw != den && q >= c->clip_q8[ch]) v = 65535u;   /* see MG_CLIPPED */
+                }
+            }
+            o[ch] = (uint16_t)v;
+        }
+    }
+}
 
 static int mg_emit(mg_ctx *c)
 {
@@ -1348,23 +1543,8 @@ static int mg_emit(mg_ctx *c)
             if (mg_poll(c, out_w * MG_W_EMIT)) return PS_ERR_CANCELLED;
             const uint32_t *a = c->acc + (size_t)(r0 + i) * out_w * 6u;
             uint16_t *o = c->out + (size_t)i * out_w * 3u;
-            for (uint32_t j = 0; j < out_w; ++j, a += 6, o += 3) {
-                for (unsigned ch = 0; ch < 3u; ++ch) {
-                    uint32_t den = a[3 + ch];
-                    uint32_t v = 0;
-                    if (den) {
-                        unsigned n;
-                        uint32_t y = mg_recip(c->rcp, den, &n);
-                        int64_t q = (int64_t)(((uint64_t)a[ch] * y) >> (49u - n));   /* num Q10 / den Q15 */
-                        q -= (int64_t)MG_OFFSET << 8;
-                        if (q > 0) {
-                            uint64_t s = ((uint64_t)q * c->scale_q16[ch]) >> 24;
-                            v = s > 65535u ? 65535u : (uint32_t)s;
-                        }
-                    }
-                    o[ch] = (uint16_t)v;
-                }
-            }
+            if (c->band_clip) mg_emit_row(c, a, o, out_w, 1);
+            else mg_emit_row(c, a, o, out_w, 0);
             if (job->sink.emit_mask) {
                 uint32_t oi = c->oy0 + r0 + i;
                 int32_t qr = (int32_t)((pl->T + (oi >> sh)) >> 1) - c->qy0;
@@ -1405,6 +1585,38 @@ PS_INLINE int mg_cancelled(const ps_job *job)
     } while (0)
 
 static int mg_band(mg_ctx *c);
+
+/* Brightness equalisation (finding F2): scale `rows` raw rows of frame n in buf (first raw row
+ * y0, full raw width) to the reference brightness with the frame's per-site gains from
+ * ps_align: v' = black + (v - black) * gain. Clipped samples stay at the clip level, and a
+ * scaled value at or above it becomes the clip level (the reference would have clipped
+ * there too), so the clip handling of the merge applies unchanged. Frames with unit gains
+ * (every frame of a series without brightness drift) are left untouched. */
+static void mg_gain(mg_ctx *c, unsigned n, uint16_t *buf, int32_t y0, uint32_t rows)
+{
+    const ps_state *st = c->st;
+    if (!st || !((st->gain_mask >> n) & 1u)) return;
+    const ps_frame_info *fi = &c->job->info[n];
+    const int32_t white = (int32_t)fi->white;
+    const uint32_t W = c->pl.W;
+    for (uint32_t r = 0; r < rows; ++r) {
+        if (mg_poll(c, W * MG_W_GAIN)) return;
+        uint16_t *row = buf + (size_t)r * W;
+        const unsigned s0 = ((unsigned)(y0 + (int32_t)r) & 1u) << 1;   /* CFA site of column 0 */
+        for (unsigned e = 0; e < 2u; ++e) {
+            const int32_t g = (int32_t)st->gain_q16[n][s0 + e];
+            const int32_t b = (int32_t)fi->black[s0 + e];
+            if (g == 65536) continue;
+            for (uint32_t x = e; x < W; x += 2u) {
+                int32_t v = row[x];
+                if (v >= white) continue;
+                /* |v - b| < 2^14 and g <= 2^17: the product fits in int32 */
+                v = b + (((v - b) * g + 32768) >> 16);
+                row[x] = (uint16_t)(v < 0 ? 0 : (v > white ? white : v));
+            }
+        }
+    }
+}
 
 int ps_merge(ps_job *job)
 {
@@ -1479,6 +1691,7 @@ int ps_merge(ps_job *job)
 
     /* noise model: params, else the estimate from ps_align, else an ISO table */
     ps_state *st = ps_job_state(job);
+    c->st = st;
     if (st && (st->noise.alpha_q16 || st->noise.beta_q8)) {
         c->alpha_q16 = st->noise.alpha_q16;
         c->beta_q8 = st->noise.beta_q8;
@@ -1506,6 +1719,13 @@ int ps_merge(ps_job *job)
     c->scale_q16[1] = ps_udiv32(65535u << 16,
                                 (uint32_t)ri->white - (((uint32_t)ri->black[1] + ri->black[2]) >> 1));
     c->scale_q16[2] = ps_udiv32(65535u << 16, (uint32_t)ri->white - ri->black[3]);
+    c->clip_q8[0] = ((int64_t)ri->white - ri->black[0] - 1) * 256;
+    c->clip_q8[1] = ((int64_t)ri->white - (((uint32_t)ri->black[1] + ri->black[2]) >> 1) - 1) * 256;
+    c->clip_q8[2] = ((int64_t)ri->white - ri->black[3] - 1) * 256;
+    c->clip_g[0] = 2 * ((int32_t)ri->white - ri->black[0]);
+    c->clip_g[1] = (int32_t)ri->white - ri->black[1];
+    c->clip_g[2] = (int32_t)ri->white - ri->black[2];
+    c->clip_g[3] = 2 * ((int32_t)ri->white - ri->black[3]);
 
     size_t mark = ps_arena_mark(job->arena);
     const mg_plan *pl = &c->pl;
@@ -1599,6 +1819,8 @@ static int mg_band(mg_ctx *c)
     rc = ps_read(job, c->ref, c->refy0, (unsigned)(2 * (c->nqrb + 4)), c->refbuf);
     if (rc) return rc;
     uint32_t t0 = ps_prof_begin(job);
+    c->ref_clip = mg_any_clip(c, c->refbuf, (size_t)(2 * (c->nqrb + 4)) * pl->W, job->info[c->ref].white);
+    c->band_clip = c->ref_clip;
     mg_ref_guide(c);
     if (pl->robust) mg_ref_stats(c);
     ps_prof_end(job, PS_STAGE_NORMALIZE, t0);
@@ -1632,6 +1854,7 @@ static int mg_band(mg_ctx *c)
             if (rows > pl->frm_rows) rows = pl->frm_rows;
             rc = ps_read(job, fn, fy0, rows, bufs[k]);
             if (rc) return rc;
+            mg_gain(c, fn, bufs[k], fy0, rows);
             vw[k].buf = bufs[k];
             vw[k].y0 = fy0;
             vw[k].lo = fy0 < 0 ? 0 : fy0;
@@ -1639,6 +1862,10 @@ static int mg_band(mg_ctx *c)
             if (vw[k].hi > (int32_t)pl->H) vw[k].hi = (int32_t)pl->H;
             vw[k].black = job->info[fn].black;
             vw[k].f = &job->field[fn];
+            vw[k].clip = vw[k].hi > vw[k].lo &&
+                         mg_any_clip(c, bufs[k] + (size_t)(vw[k].lo - fy0) * pl->W,
+                                     (size_t)(vw[k].hi - vw[k].lo) * pl->W, job->info[fn].white);
+            if (c->stop) return PS_ERR_CANCELLED;
         }
         t0 = ps_prof_begin(job);
         if (pair) {
@@ -1652,6 +1879,7 @@ static int mg_band(mg_ctx *c)
             if (vr.hi > (int32_t)pl->H) vr.hi = (int32_t)pl->H;
             vr.black = job->info[c->ref].black;
             vr.f = 0;
+            vr.clip = c->ref_clip;
             mg_veto(c, &vr, &vw[0]);
             for (size_t i = 0; i < (size_t)pl->sw * pl->shh; ++i) c->vcnt[i] = (uint8_t)(c->vcnt[i] + c->veto[i]);
         } else if (c->veto) {
@@ -1667,6 +1895,8 @@ static int mg_band(mg_ctx *c)
             c->fy0 = vw[k].y0;
             c->lo = vw[k].lo;
             c->hi = vw[k].hi;
+            c->frm_clip = vw[k].clip;
+            c->band_clip |= vw[k].clip;
 
             t0 = ps_prof_begin(job);
             mg_grid(c, f);                       /* field interpolation + warp: applying the alignment */
@@ -1684,8 +1914,7 @@ static int mg_band(mg_ctx *c)
             ps_prof_end(job, PS_STAGE_ROBUST, t0);
 
             t0 = ps_prof_begin(job);
-            if (pl->win == 3u) mg_accum_frame3(c, fn);
-            else mg_accum_frame2(c, fn);
+            mg_accum_any(c, fn, 0);
             ps_prof_end(job, PS_STAGE_ACCUMULATE, t0);
             if (c->stop) return PS_ERR_CANCELLED;
         }
@@ -1695,8 +1924,7 @@ static int mg_band(mg_ctx *c)
 
     if (mg_cancelled(job)) return PS_ERR_CANCELLED;
     t0 = ps_prof_begin(job);
-    if (pl->win == 3u) mg_accum_ref3(c, c->ref);
-    else mg_accum_ref2(c, c->ref);
+    mg_accum_any(c, c->ref, 1);
     ps_prof_end(job, PS_STAGE_ACCUMULATE, t0);
     if (c->stop) return PS_ERR_CANCELLED;
 

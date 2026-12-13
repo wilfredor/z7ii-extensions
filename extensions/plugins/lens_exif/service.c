@@ -72,6 +72,9 @@ static const struct z72_photo_capture_events lx_photo_events={
     .notices={[Z72_PHOTO_IMAGE_NOTICE]={lx_image_before,lx_image_after}}
 };
 
+/* Polled by the rewrite right before each write: power-off or another feature taking capture. */
+static int lx_stop(void) { return z72_photo_powering_off() || z72_photo_capture_owned(0); }
+
 static void lx_process(u32 id)
 {
     char path[96];
@@ -83,7 +86,7 @@ static void lx_process(u32 id)
         }
         lx_sleep(40);
     }
-    enum lens_exif_result result=lens_exif_rewrite(path);
+    enum lens_exif_result result=lens_exif_rewrite(path,lx_stop);
     __atomic_add_fetch(&lx_results[result],1,__ATOMIC_RELAXED);
 }
 

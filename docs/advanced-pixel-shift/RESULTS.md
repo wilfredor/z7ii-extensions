@@ -20,6 +20,10 @@ below:
 | Dark-block noise constant β | `ps_align.c` | on | model correct in dark areas; PSNR −0.19 to +0.24 dB |
 | Alignment noise cap (Z 7II noise profile from published measurements) | `ps_align.c` | on | none on the synthetic matrix (360 runs identical); the K-3 III real-data cases go from 0/3 to 3/3 aligned |
 | Merge noise cap (slope α of the merge model ≤ 4 × the profile) | `ps_align.c` | on | none on the synthetic matrix (360 runs identical); on the K-3 III frames α 14.5–18.3 → 14.0, mask in static areas unchanged (≥ 254.9) |
+| Clip handling (measured clip level 16383, exact white where every sample clipped, clipped samples out of the motion tests) | `ps_merge.c` | on | unclipped scenes bit-identical; 2 stops over-exposed, 4 frames: fully clipped output 65533–65534 → 65535, `adaptive` 31.47 → 38.52 dB |
+| Frame brightness equalisation (per-frame, per-channel gain from block means; applied in both passes) | `ps_align.c`, `ps_merge.c` | on | without drift 31 of 68 eval runs bit-identical, the rest −0.01 to +0.03 dB; 3 % drift, 4 frames: `adaptive` 48.14 → 50.35 dB (50.37 without drift), coverage 176 → 246 of 255 |
+| Affine fit precision (demeaned on the weighted node centroid, slopes Q24 inside `ps_align`) | `ps_align.c` | on | `fast` bit-identical; `adaptive`/`handheld` grid error 0.0578 → 0.0572 px (mean of 39 runs), worst grid point 0.2663 → 0.2621 px; solver corner error against a double oracle at most 0.072 → 0.003 px |
+| DistortionCorrection Off (NikonNEFInfo DistortionInfo byte 4 = 2) writes no WarpRectilinear2 | `ps_lens.c` | on | none on the CC0 NEFs (byte 4 = 1); tested on synthetic blocks |
 | Local motion search (tile offsets) | `ps_merge.c` | **off** (`ps_params.local_motion = 0`; desktop `--local-motion`) | +1.4 dB on the chart at 8 frames, but not at 16 frames and −0.1 to −0.4 dB on the image scenes; the camera glue never enables it |
 
 **How to read the tables.** Sections 2–5 show `adaptive` and `handheld` after G1–G3 and
@@ -1120,7 +1124,9 @@ shots).
 Frames aligned out of 3 per mode, nodes accepted per frame, and the centre displacement of
 the core against the wrapper's own SSD measurement (`expected` = the count the test checks),
 with the alignment noise cap ([Alignment noise cap](#alignment-noise-cap); the counts before
-it are in brackets where they differ):
+it are in brackets where they differ). The node counts are those of that change; later
+changes moved some of them without changing an aligned count ([Affine fit precision](#affine-fit-precision),
+[Small fixes](#small-fixes)); a run writes the current ones to `results.tsv`):
 
 | case | wrap | fast | adaptive | handheld | shifts |
 |---|---|---|---|---|---|
@@ -1330,8 +1336,596 @@ Measured with `emu/yield_gap.sh`: cortex-a9 image on `virt` cortex-a7, `-icount 
   band (141 yields). A cancel seen at yield 2 must return `PS_ERR_CANCELLED` with no
   further yield and no row emitted. The old code fails this check.
 
+## Clip level
+
+Finding F1 of PRIOR_ART.md: rawspeed gives the Z 7II a 14-bit white level of 15520 and
+LibRaw's generic rule 15311, while the code used 16383. If the sensor clipped near 15520,
+blown areas would end below the DNG WhiteLevel and turn magenta after white balance.
+
+### Measurement
+
+Public Z 7II NEFs with blown highlights from Imaging Resource's Z 7II gallery and lab shots
+(`old.imaging-resource.com/PRODS/nikon-z7-ii/`; the site allows downloads for local, private,
+non-commercial use). They were downloaded for this measurement only, are not in the
+repository and were deleted afterwards. Per-CFA-site histograms of the raw values, black
+1008 in every file:
+
+| file | mode (MakerNote 0x93) | ISO | samples at 16383 (R, G1, G2, B or total) |
+|---|---|---:|---|
+| `Y-JG-Z7-II-24-200-1439.NEF` (gallery, 3 s) | lossless | 160 | 4,468, 7,808, 7,813, 3,987 |
+| `Y-JG-Z7-II-24-200-1857-24MM-F4.NEF` (gallery) | lossless | 64 | 1, 126, 119, 8 |
+| `Z7IIhSLI000032NR0.NEF` (still life) | lossless | 31 | 36,141 |
+| `Z7IIhSLI000064NR0.NEF` | lossless | 64 | 11,639 |
+| `Z7IIhSLI000100NR0.NEF` | lossless | 100 | 11,648 |
+| `Z7IIhSLI000400NR0.NEF` | lossless | 400 | 11,765 |
+| `Z7IIhSLI001600NR0.NEF` | lossless | 1600 | 11,727 |
+| `Z7IIhSLI006400NR0.NEF` | lossless | 6400 | 12,067 |
+| `Z7IIhSLI025600NR0.NEF` | lossless | 25600 | 10,346 |
+| `Z7IIhSLI102400NR0.NEF` | packed 14-bit | 102400 | 12,444 |
+
+- Every file clips at **16383**, the 14-bit ADC maximum, on all four CFA sites, in both the
+  lossless and the packed mode. Values just below 16383 are sparse: a hard clip, not a
+  soft shoulder. The 318 NEFs of the gallery are all lossless; the only packed file found is
+  the ISO 102400 lab shot.
+- Linearity: the ISO 31 (0.4 s) and ISO 64 (1/5 s) still lifes of the same scene, compared
+  per raw level after a fitted gain of 1.9883, agree within ±13 DN up to raw 13000 and
+  within −17 to −38 DN (at most 0.3 %) up to raw 16007; above that the brighter frame clips.
+- So rawspeed's 15520 and LibRaw's 15311 are conservative, and 16383 is right
+  (`PS_Z7II_WHITE` in `core/ps_core.h`, used by `ADV_WHITE` and as the `ps_align` default).
+  The DNG keeps WhiteLevel 65535 and LinearResponseLimit 1.
+
+### Merge
+
+What was still wrong: the fixed-point normalisation left fully clipped channels at
+65533–65534, just under WhiteLevel, so converters did not treat them as clipped, and clipped
+edges read as motion in the robust modes. `ps_merge` now:
+
+- marks, per output pixel and channel, a window that held a clipped sample, and writes
+  exactly 65535 where the merged value is within 1 DN of the clip level (every sample that
+  reached the channel was clipped: the merge-HDR rule of darktable, reimplemented);
+- leaves clipped reference channels, clipped warped samples and clipped same-site samples
+  out of the robustness distance and the motion veto (a clipped value bounds the scene but
+  does not measure it). Where green is clipped the whole quad is left out, because the
+  unresolved-detail term (g1 − g2) is then capped too;
+- runs the unchanged code in bands without a clipped sample (one branch-free scan per band
+  and frame).
+
+Leaving clipped samples out of the average where unclipped ones exist (the literal
+merge-HDR policy) was measured and rejected: in an equal-exposure burst the unclipped
+samples in a clipped area come from neighbouring, darker scene points. Small chart, 4
+frames, ISO 100, `--exposure 4` (2 stops over):
+
+| variant | fast | adaptive |
+|---|---:|---:|
+| core before | 46.35 | 31.47 |
+| clipped samples left out where any unclipped one exists | 22.52 | 21.08 |
+| same, decided per frame by the window majority | 22.76 | 22.73 |
+| saturate where clipped weight exceeds half | 30.56 | 30.37 |
+| **kept: clipped samples at the clip level, exact white, clip-aware robustness** | **46.35** | **38.52** |
+
+Small chart, old core against this one, PSNR in dB (fast / adaptive; `handheld` equals
+`adaptive` within 0.01 dB in every row):
+
+| configuration | before | after |
+|---|---|---|
+| 4 frames ISO 100 | 51.72 / 50.37 | 51.72 / 50.37 |
+| 4 frames ISO 1600 | 41.14 / 43.03 | 41.14 / 43.03 |
+| 16 frames ISO 100 | 50.77 / 50.30 | 50.77 / 50.30 |
+| 8 frames ISO 100, motion (motion part) | 39.98 / 47.69 (33.32 / 43.07) | identical |
+| 4 frames ISO 100, `--exposure 2` | 48.08 / 45.32 | 48.08 / 45.45 |
+| 4 frames ISO 100, `--exposure 3` | 46.75 / 31.14 | 46.75 / 46.76 |
+| 4 frames ISO 100, `--exposure 4` | 46.35 / 31.47 | 46.35 / 38.52 |
+| 16 frames ISO 400, `--exposure 4` | 42.16 / 32.42 | 42.16 / 38.91 |
+| 8 frames ISO 100, motion, `--exposure 3` (motion part) | 30.52 / 30.86 (23.77 / 33.62) | 30.52 / 39.81 (23.77 / 33.62) |
+
+- Without clipping every output is bit-identical: emulator `HASH` lines (all three runs),
+  camera glue harness full-set and alignment-status hashes for `Z72_0027.NEF` and
+  `Z72_0031.NEF`, and the real-data regression (7 cases, every aligned count and node count
+  as in [Real-data alignment regression](#real-data-alignment-regression)). Neither CC0
+  Z 7II sample reaches 16383.
+- `tests/test_clip.c` (ctest `test_clip`): 2 stops over, 384 × 264, 4 frames. Where the scene is
+  above 1.1 × clip within 2 output px, all 33,967 channels are exactly 65535 in every mode
+  and the 3,853 fully clipped pixels are neutral after the as-shot white balance (old core:
+  0 and 0 for `fast`; lowest value 65534). No 65535 appears without clipping. The distance
+  of `adaptive` to `fast` is −1.67 dB over-exposed and −1.85 dB at exposure 1 (old core:
+  −13.20 dB).
+- Cost on the emulator burst (no clipped sample): merge +0.9 % to +2.6 % on cortex-a7
+  (tool README).
+- At `--exposure 4`, `adaptive` is still 7.8 dB below `fast` on the eval chart (38.52
+  against 46.35), while at `--exposure 3` the two are equal (46.76, 46.75); the cause of the
+  remaining gap was not isolated.
+
+## Frame brightness
+
+Finding F2 of PRIOR_ART.md: the merge compared and summed raw values, so a frame that
+collected a different amount of light than the reference (mains or LED flicker under the
+electronic shutter, an exposure or aperture error, a cloud) was compared and averaged at the
+wrong level.
+
+### The failure, measured
+
+`synth`/`eval` gained `--gain-jitter F` (frame n > 0 collects a gain uniform in 1 ± F times
+the light of frame 0, before the photon noise), `--gain-jitter-colour F` (an extra gain per
+channel) and `--offset-jitter DN` (an offset after the noise); frame 0 and the truth are
+unchanged. Small chart, 4 frames, ISO 100, seed 1, core before this change (PSNR in dB, `cover`
+= mean coverage mask, 255 = every frame trusted everywhere):
+
+| drift | fast | adaptive | adaptive cover |
+|---|---:|---:|---:|
+| none | 51.72 | 50.37 | 246.4 |
+| 0.5 % | 51.51 | 50.23 | 241.3 |
+| 1 % | 50.99 | 49.96 | 228.0 |
+| 2 % | 49.42 | 49.13 | 198.0 |
+| 3 % | 47.66 | 48.14 | 176.3 |
+| 5 % | 44.54 | 46.23 | 149.1 |
+
+The estimate of F2 holds: from about 1 % the robustness test rejects static samples and the
+merge falls back to the reference frame (coverage −70 of 255 at 3 %), and `fast`, which has
+no robustness test, averages frames at different levels (−4 dB at 3 %). Every frame still
+aligned, but the node search was biased too: grid RMS 0.0859 → 0.1561 px on the image
+scene at 3 %, 0.2151 px at 5 %.
+
+### What the core does
+
+- **Estimate (`ps_align`).** While each frame streams through pass 1, every quad of every
+  second quad row is summed per block of 32 × 32 quads (64 × 64 raw px) and colour (R,
+  G1 + G2, B). The reference pass keeps the block means (6 bytes per block); a frame pass
+  takes, per usable block, the ratio reference mean / frame mean. A block is usable when its
+  reference mean is at least 128 DN, its frame mean at least 64 DN and neither holds a
+  clipped sample. The gain of a colour is the median of these ratios (`psa_select`, one
+  `ps_udiv32` per block and colour, Q14 then Q16). A colour with fewer than 32 usable blocks
+  takes the green gain, or 1; gains are limited to 0.5–2, and a gain within 0.2 % of 1 is
+  taken as exactly 1. The frame pass now always streams its frame to the last row, so the
+  blocks cover the same area as the reference's.
+- **Why block means and not histograms.** A first version compared histogram quantiles per
+  colour (RawTherapee's approach). Without any drift it measured gains of 0.986 to 1.008 on
+  the chart: at a 1 px sensor offset fine detail (bars, star, zone plate) aliases into
+  different values on each CFA site, which changes the per-site histogram. Blocks with such
+  detail or with moving content give outlying ratios, and the median ignores them. Without
+  drift the block estimate is within 0.3 % of 1 on every scene tried (chart and both image
+  scenes, ISO 100–3200, motion, handheld pattern); with 3 % drift it is within 0.06 % of the
+  applied gain on the chart.
+- **Merge (`ps_merge`).** Each frame's raw rows are scaled after the read, before the clip
+  scan, the robustness test, the same-site veto and the accumulation:
+  v' = black + (v − black) · gain. Clipped samples stay at the clip level, and a scaled value
+  at or above it becomes the clip level, so the clip handling of "Clip level" applies
+  unchanged. Frames with unit gains are not touched.
+- **Alignment (`ps_align`).** The node search (integer SAD and the ICA residual) multiplies
+  the frame's green by a running green gain: the median of the blocks streamed so far, used
+  once 32 blocks are known and only if it is more than 0.5 % from 1. A threshold of 0.2 % or
+  fewer blocks moved nodes in the chart's motion area without drift (motion part of 16
+  frames, ISO 1600, −1.1 dB with 4 blocks).
+- **Tried and rejected: brightness normalisation per ICA patch.** Removing the least-squares
+  fit a + b·w of the residual per patch (offset and gain, b limited to ±1/4) made the
+  alignment insensitive to drift but changed results without drift: the per-patch gain also
+  absorbs moving content, so moving nodes were accepted (handheld pattern, motion part −1.1
+  dB; image scene −0.5 dB). The offset alone (mean removal of DIS) changed the no-drift
+  results by up to −0.2 dB and corrected the drift less than the running gain.
+- **Not handled: offset drift.** The estimate models a gain only. With `--offset-jitter 20`
+  (±20 DN, no gain drift) the equalisation reads part of the offset as a gain: −0.0 to −0.19 dB
+  against the core without it (`fast`, 4 frames), static part of the image scene
+  61.95 → 61.50 dB. The core without equalisation already loses up to 0.5 dB there.
+  The Z 7II black level is a constant 1008 in every NEF read so far; whether it drifts within a
+  series is not known.
+
+Cost: `ps_job_memory` +68,608 bytes on the Z 7II geometry (CAMERA_INTEGRATION.md, "Memory");
+core text 63,229 → 65,293 bytes (`check_core.sh`); stack unchanged (`-fstack-usage`). Emulator: align +4.3 % to +7.7 % without
+drift (block sums), merge unchanged; with drift the merge scales the frame rows (+2.8 % to
++6.9 % on the emulator burst) and the node search uses the gain path (tool README).
+
+### Measured
+
+Small chart (`c`), image scenes from `Z72_0031.NEF` (`i31`) and `Z72_0027.NEF` (`i27`),
+`--small`; `f` frames, ISO, `m` = moving objects, `x4` = `--exposure 4`, `hh` = handheld
+pattern (`handheld` mode, the others `fast` / `adaptive`). PSNR in dB of the whole image, in
+brackets the static part / motion part where there is motion.
+
+No drift, seed 1, core before → after (equal to 0.01 dB unless shown):
+
+| run | fast | adaptive / handheld |
+|---|---|---|
+| c f4 ISO 100 | 51.72 | 50.37 |
+| c f4 ISO 1600 | 41.14 | 43.03 |
+| c f16 ISO 100 | 50.77 | 50.30 |
+| c f8 ISO 100 m | 39.98 | 47.69 (motion 43.06 → 43.07) |
+| c f16 ISO 1600 m | 35.64 | 41.86 → 41.88 (motion 38.55 → 38.60) |
+| c f4 ISO 100 x4 | 46.35 | 38.52 |
+| i31 f8 ISO 100 m | 44.24 | 54.05 |
+| i27 f8 ISO 1600 m | 42.51 | 49.20 |
+| hh f8 ISO 100 m | | 37.70 → 37.71 (motion 36.18 → 36.21) |
+
+On these 17 runs and on the same 17 at seeds 2, 3 and 4 (68 runs), 31 are bit-identical in
+every metric. In the others a gain left its dead zone: a frame gain beyond 0.2 % (16 runs
+also differ with the running gain switched off) or the running gain of the node search beyond
+0.5 %. Whole-image PSNR moves by −0.008 to +0.027 dB, the static part by −0.021 to +0.026 dB,
+the motion part by −0.025 to +0.094 dB, grid RMS by −0.0116 to +0.0031 px. A 1 % running
+threshold left 46 of 68 identical; the 0.5 % threshold was kept. The
+emulator burst and the camera glue harness are bit-identical (below).
+
+3 % drift, core before → after; the value without drift in the last column:
+
+| run | fast | adaptive / handheld | cover | no drift |
+|---|---|---|---|---|
+| c f4 ISO 100 | 47.66 → 51.69 | 48.14 → 50.35 | 176 → 246 | 51.72 / 50.37 |
+| c f4 ISO 1600 | 40.62 → 41.10 | 42.49 → 43.00 | 232 → 246 | 41.14 / 43.03 |
+| c f16 ISO 100 | 47.55 → 50.77 | 47.84 → 50.28 | 177 → 246 | 50.77 / 50.30 |
+| c f8 ISO 100 m | 39.81 → 39.97 | 47.09 → 47.69 (49.41 → 50.69 / 42.99 → 43.08) | 155 → 220 | 39.98 / 47.69 |
+| c f16 ISO 1600 m | 35.50 → 35.64 | 40.99 → 41.57 (42.79 → 43.33 / 37.30 → 37.91) | 211 → 223 | 35.64 / 41.88 |
+| c f4 ISO 100 x4 | 42.40 → 46.33 | 37.81 → 38.51 | 191 → 251 | 46.35 / 38.52 |
+| i31 f8 ISO 100 m | 44.04 → 44.25 | 53.19 → 54.05 (59.83 → 62.33 / 46.52 → 47.10) | 157 → 221 | 44.24 / 54.05 |
+| i27 f8 ISO 1600 m | 42.42 → 42.50 | 49.00 → 49.18 (51.79 → 52.37 / 43.95 → 43.84) | 221 → 236 | 42.51 / 49.20 |
+| hh f8 ISO 100 m | | 37.50 → 37.64 (38.08 → 38.20 / 35.83 → 36.01) | 171 → 233 | 37.71 |
+
+Grid RMS of the core field with 3 % drift, before → after: image scene 0.1561 → 0.0928 px
+(0.0859 without drift), chart with motion 0.0959 → 0.0758 (0.0655), handheld 0.0944 → 0.0619
+(0.0617).
+
+Over drift levels (seed 1, same 17 runs), core after minus core before, whole-image PSNR:
+
+| drift | fast | adaptive / handheld |
+|---|---|---|
+| 0.5 % | +0.00 to +0.17 | −0.37 to +0.11 |
+| 1 % | +0.02 to +0.71 | −0.10 to +0.40 |
+| 2 % | +0.03 to +2.28 | −0.67 to +1.23 |
+| 3 % | +0.08 to +4.03 | +0.14 to +2.44 |
+| 5 % | +0.23 to +7.17 | +0.39 to +4.97 |
+| 3 % + 1 % per channel | +0.07 to +3.98 | +0.10 to +2.76 |
+| 3 %, seeds 2–4 | +0.07 to +4.88 | +0.21 to +3.65 |
+
+The only losses are in the motion part of the chart at 16 frames, ISO 1600 (0.5 %: motion
+part 38.73 → 37.87, 2 %: 38.94 → 37.18; the static part gains). That number is unstable on
+its own: with no drift at all it moves between 37.4 and 39.0 dB with small changes of the
+node search (the variants above), and the core before this change scores higher there with
+2 % drift (38.94) than without (38.55). The static part and the coverage gain in every run.
+
+`tests/test_gain.c` (ctest `test_gain`): 1024 × 704, 4 frames, ISO 100, seed 2, 3 % drift
+plus 1 % per channel. The gains in `ps_state` are within 0.21 % of the inverse of the applied
+ones (the 0.21 % is a 1.0021 channel taken as 1 by the 0.2 % dead zone); PSNR 52.13 → 52.14 dB
+(`fast`) and 50.44 → 50.44 dB (`adaptive`) against the same burst without drift, coverage
+246.4 → 246.1; without drift every gain is exactly 1.
+
+- Hashes: every emulator `HASH` line (all three runs), the camera glue harness hashes
+  (`Z72_0027.NEF` fast/adaptive `7c1092be1178b1cb`/`5dcf83c0cbd1e5ab`, alignment-status
+  `2e3058a518690cbf`/`1a620a72fe97d096`; `Z72_0031.NEF` `819e782fb91664b1`/`81e2a6a3301cc419`,
+  `788219f7c827ccf4`/`fa091a2668245535`) and the real-data regression are unchanged.
+- Real data: `scripts/realdata_regression.sh` (7 cases, 3 modes) gives the same aligned
+  frames, accepted nodes and centre shifts as before, to the last digit. The frame gains it now reports (`--align-report`):
+  1 on every channel for K-1, K-3 III with motion compensation (dark and dark50) and two of
+  the three Sony frames; Sony frame 2 0.9975–0.9977 on all channels (a 0.25 % brightness
+  step, the size expected from exposure-time quantisation, not checked); K-3 III without
+  motion compensation 1.0043–1.0059 on red or blue of frames 1–2 with green 1. The latter
+  are colour-only gains of about 0.5 % in single frames, plausibly the sensor-shift CFA
+  sampling of a scene with colour detail rather than a real exposure change; the merge
+  applies them. Whether the K-3 III merge output improves or degrades by it is not measured
+  (no ground truth).
+
+## Affine fit precision
+
+PRIOR_ART.md findings F4 (Q16 slopes) and F5 (fit centred on the frame, not on the nodes).
+
+**Change** (`ps_align.c`, `ps_affine_fit`, used by the IRLS of `psa_fit_frame`). Node positions
+and displacements are centred on their weighted means before the normal equations are
+accumulated (Umeyama-style). The means are rounded to raw Q1 and Q8; the exact centred moments
+follow from the integer remainders (sum w (X - Xm)(D - Dm) = sum w (X - xb)(D - db) - eX eD / sw).
+The translation then decouples and only a 2 × 2 system is left, solved by Cramer's rule after
+Jacobi equilibration to 30 bits (the 3 × 3 solve equilibrated to 19–20 bits because of its
+triple products, and quantised the right-hand side to 21 bits across slopes and translation).
+Slopes come out in Q24 and stay Q24 inside `ps_align` (node values, IRLS residuals, scores);
+`ps_field.affine_q16` keeps Q16 for reporting. The translation is moved back to the model
+centre in int64 and rounded once to Q8. Refusal rule unchanged in form (1 − ρ² < 1/4096 of the
+weighted node positions, slopes beyond 1/16), now on the centred system. Bounds: w ≤ 4096,
+|X| < 2^14, |d| < 2^17, n < 2^16 keep every sum under 2^59; |S| < 2^20 in Q24. About
+15 software 64-bit divides per fit call, no float, no statics.
+
+**Solver test** (`tests/test_affine_fit.c`, ctest `test_affine_fit`, desktop only): random
+weighted node sets on the full 8256 × 5504 frame against a long-double least-squares oracle on
+the same integer data; the figure is the displacement difference at the four frame corners.
+Truth slopes up to ±1/32, translations up to ±120 px; 0.05 px noise except on the grids.
+30,000 cases per kind (`test_affine_fit 30000`; ctest runs 3,000):
+
+| node set | old fit: translation-only (unexpected) | old corner error p99 / max (px) | new: translation-only (unexpected) | new corner error p99 / max (px) |
+|---|---|---|---|---|
+| whole-frame grid (step 128/256/512) | 0 (0) | 0.060 / 0.072 | 0 (0) | 0.0027 / 0.0029 |
+| cluster (grid in a 128–2048 px sub-rectangle) | 5,924 (5,924) | 1.15 / 14.4 | 0 (0) | 0.0027 / 0.0030 |
+| sparse (3–40 nodes in a random rectangle) | 733 (714) | 1.66 / 45.1 | 14 (0) | 0.0027 / 0.0030 |
+| tilted band (64–512 px wide, random angle) | 1,678 (1,678) | 2.21 / 13.5 | 0 (0) | 0.0027 / 0.0030 |
+
+"Unexpected" counts fallbacks on node sets the oracle finds well conditioned (1 − ρ² ≥ 1/1024)
+with slopes below 0.9 × the 1/16 limit; the 14 remaining fallbacks are near-limit slopes from
+three or four noisy nodes. The new error is the Q8 rounding of the translation (at most
+0.0028 px) plus less than 0.0003 px from the slopes. The old figures come from the same test
+linked against a copy of the previous fit.
+
+**Synthetic matrix** (`eval --small`, seeds 1–3, chart and both image scenes, pixel-shift and
+handheld (±3 px) patterns, 4/8/16 frames, ISO 100 and 1600, static and motion: 69 runs).
+`fast` (translation model) is bit-identical in all 30 runs. `adaptive`/`handheld`, 39 runs
+(the eval truth is a uniform translation, so this measures spurious slopes only):
+
+| metric (px) | before | after | change per run |
+|---|---|---|---|
+| grid error RMS (9 × 9 points), mean | 0.0578 | 0.0572 | −0.0041 to +0.0017 (25 better, 11 worse) |
+| grid error max, mean | 0.2663 | 0.2621 | −0.0862 to +0.0021 |
+| centre error RMS, mean | 0.0325 | 0.0324 | −0.0030 to +0.0071 |
+| PSNR (dB), mean | 47.14 | 47.15 | −0.07 to +0.33; static −0.03 to +0.02 |
+
+The motion part moves by −0.17 to +0.78 dB (single runs; mean +0.06 dB). `test_core_align`
+(rotation truth, `affine` case): frame RMS 0.0057 / 0.0066 → 0.0048 / 0.0041 px; the other
+cases move within ±0.0008 px RMS.
+
+**Real data** (`scripts/realdata_regression.sh`, LibRaw build, 7 cases): OK, every aligned
+count unchanged, centre shifts within 0.03 px of the previous run. Node counts change in the
+robust modes: on `k3_mc` (`handheld`) frame 1 goes from 753 to 629 accepted nodes while its
+fit RMS halves (0.145 → 0.074 px); its vertical slope a11 is now 8 (Q16), as on frames 2 and 3
+(9 and 8), where the old fit stopped at 0. `adaptive` frame 1 RMS 0.172 → 0.148 px.
+
+**Camera and emulator.** `check_core.sh` OK, core text 65,293 → 64,989 bytes (`ps_align.o`
+25,366 → 25,064). Worst stack chain of the fit on cortex-a9 (`-fstack-usage`):
+`psa_fit_frame` 256 + `psa_irls` 80 + `ps_affine_fit` 256 + `psa_solve2` 72 bytes, against
+256 + 376 + 152 before. `emu/run.sh`: bit-identical to the host on the three runs; `fast`
+hashes unchanged; `adaptive` RGB `f9e5924aeea1f91c` → `e63ed7fb8f9c270e` (4 frames) and
+`9b438cabfd945aae` → `70f8ccce779c4cd1` (16 frames), fields `f4363ca7c5fe963e` →
+`19980237f7a65e47` and `ee3b3637d9031642` → `58611df84092dbed`, masks unchanged; measured centre
+displacements move by at most 1/256 px. Align instructions 37.1 → 37.0 M and 178.2 → 177.4 M
+(cortex-a7), merge unchanged. `camera_glue_harness` (`COMPARE=1`, both CC0 NEFs): 0 FAIL, all
+hashes unchanged.
+
+## Small fixes
+
+PRIOR_ART.md findings F3/F7 (reference part), F6, F9, F10, F11, F13, F14, F15, F16 and two
+real-data observations. The merge output of the core is unchanged: emulator, harness and
+real-data aligned counts as before.
+
+**Changes.**
+
+- DNG patent notice (F9) in `core/ps_dng.{c,h}`, the desktop DNG sources, `--license` and
+  the tool README.
+- LensInfo and LensSpecification write a zero numerator as 0/0 (F10).
+- DistortionInfo byte 4 = 2 (DistortionCorrection Off) writes no WarpRectilinear2, from the
+  shot or the table; 1 and 3 use the coefficients, other values make the block ignored
+  (F16, LENS_METADATA.md). Both CC0 NEFs carry 1.
+- The desktop `reference` takes its ISO prior from the core's cited profile
+  (`ps_noise_profile`, formerly the static `psa_noise_iso`) instead of β = 9·(ISO/100)² DN²
+  (F7).
+- Desktop hardening (F14, F15): exact packed strip size in `nef_io.c`; `wrap` white from
+  LibRaw `linear_max` (Nikon excepted); relative pivot test in `lenscal.c`.
+- Desktop `merge` checks the series like the camera glue: ISO, exposure time, f-number,
+  focal length and lens model of every frame against the first.
+- `ps_lens_shot` keeps its two DistortionInfo flags at offsets 0 and 1: with the new flag
+  after `has_distortion` at offset 1, clang merged the two byte stores into one 16-bit store
+  at an odd address, which made the emulated guest (MMU off) take an alignment fault.
+
+**Tests** (ctest now 25): `test_core_common` (LensInfo 0/0), `test_lens` (byte 4 = 1, 2, 3,
+4, repeats; every emitted opcode list valid: 180 table and fixture lists, the CC0 shots,
+11,880 accepted of 20,000 random blocks; interior vignetting maxima: 0, 0 and 1,488),
+`test_lenscal` (a fit scaled by 1e-152 solves, a 1e-9 collinear fit is refused, other output
+identical), `test_nef_io` (strip size ±16 refused, ISO mismatch refused),
+`test_noise_cap` and `test_ica_oscillation` (new, no network or raw files).
+
+**Noise caps without network** (`tests/test_noise_cap.c`, about 1 s). Profile values at
+ISO 64–102400 equal the cited ones, 360 takes the variance of 320 (dual-gain step). ISO 100
+chart: no cap, fit α 0.541, worst frame 0.031 px. ISO 3200 noise declared as ISO 100: merge
+α 17.38 → 1.75 (4 × 0.438), alignment not capped, 3/3 aligned, 0.031 px. A blurred (PSF 5),
+dark (exposure 0.1) burst with ISO 3200 noise: declared ISO 3200 gives `PS_ERR_ALIGN`;
+declared ISO 100, both caps act and 3/3 align, worst 0.445 px.
+
+**ICA oscillation** (F11). Crossed gratings of 4.2, 4.4, 4.8 and 5.6 px period at 0°, 30° and
+60° in the centre (512 × 352 px) of a chart burst: 108 of 108 frames aligned in `fast`,
+`adaptive` and `handheld`, worst centre error 0.109 px. With an instrumented core, 2 of 3,299
+ICA runs showed sign reversals and the half-step rule changed no frame, so the ICA is not
+changed. With the gratings over the whole frame, frames are accepted far off (worst 4.6,
+8.2 and 53 px in 4, 7 and 11 of 12 cases): the SAD search locks onto another period and
+nothing compares the result with the nominal offset. This is open.
+
+**Desktop reference prior** (`eval --small`, 8 frames, seeds 1–2, ISO 100/1600/6400, chart
+and image, static and motion). ISO 1600 and 6400: +0.01 to +0.05 dB. ISO 100: chart
+±0.01 dB, image −0.03 dB, static part of the image motion scene −0.38 dB (59.44 → 59.06).
+The smoke floors of `reference` pass.
+
+**Real data with the new `wrap` white.** The level gain changes on A7R III (1.0000 →
+1.0689, white 15360), K-1 (1.0041) and K-3 III (1.0005). `realdata_regression.sh`: OK, 7
+cases, aligned counts unchanged, centre shifts within 0.004 px of the previous run, 14 of
+84 node counts change by 1–10.
+
+**Sony static mask (not changed).** `adaptive` on the wrapped A7R III series, inside the
+source area: mask 236.3, 78.1 % of 32 px blocks below 250. Two scratch variants of the
+robust weighting: V1 `rob_s1 = rob_s2` gives 254.63 (0.5 % below 250), V2 without the "field
+node rejected → s1" rule gives 254.51 (1.6 %). On the synthetic motion matrix (seeds 1–3,
+chart and `Z72_0027` scenes, ISO 100 and 1600, pixel-shift and handheld patterns, 8 and 16
+frames, `adaptive` and `handheld`: 96 runs) both cost motion PSNR: V1 −0.40 dB mean,
+−2.02 dB worst; V2 −0.40 dB mean, −2.02 dB worst, for +0.09 dB static (best +0.29); total
+PSNR −0.22 / −0.21 dB mean. Neither is kept: s1 on rejected nodes is what rejects moving
+untextured areas.
+
+**K-1 frame 2 in `adaptive` (not changed).** The drifting K-1 series (not a pixel-shift
+pattern) accepts frame 2 at (+2.14, −2.77) px against the wrapper's (+1.89, −4.22). Of
+216 nodes, 135 pass the texture test, 38 of those end on the ±4 quad px search bound (not
+measured), 97 are measured and 19 accepted, fit RMS 0.29 px; frame 3 has 109 of 134 on the
+bound, 5 accepted, and is refused. A gate on the
+accepted share would refuse frame 2, but this is the only case seen, and the wrapper's shift
+comes from the central 2048 × 2048 px of a scene with moving clouds and water, so it is not a
+ground truth. No change.
+
+**F6 PDAF rows**: documented only (PRIOR_ART.md F6), row excess at most 0.46 % on both CC0
+NEFs.
+
+**Profile reduction (not kept).** The 34-entry PhotonsToPhotos table was compared with a
+two-segment physical model, rn² = F² + (E·ISO/228)² per conversion-gain mode, anchored at
+ISO 64, 320, 400 and 6400. It misses the cited read noise by −10 to −24 % between ISO 100 and
+5000 and turns the starved case of `test_noise_cap` from 0.445 to 0.729 px worst, so the
+table stays (DESIGN.md "Noise profile").
+
+**Camera and emulator.** `check_core.sh` OK, core text 64,989 → 65,029 bytes (`ps_lens.o`
++30, `ps_dng.o` +12, `ps_align.o` −2). `emu/run.sh`: bit-identical to the host on the three
+runs, every HASH line equal to the previous run. `camera_glue_harness` (`COMPARE=1`, both
+CC0 NEFs): 25 checks OK each, all hashes unchanged. Synthetic subset (seed 2, 8 frames,
+chart and image, ISO 100 and 1600, both patterns, `fast`/`adaptive`/`handheld`): every
+metric identical to the previous core.
+
+## Task stack budget
+
+PRIOR_ART.md finding F17. Every native task the module starts has an 8192-byte stack
+(`z72_native_task_start`, `extensions/sdk/core/native_task.h`): `merge_worker` and
+`menu_watcher` (`pixel_merge/job.c`), `lx_worker` (`lens_exif/service.c`). The integration
+document called the size unknown and estimated the deepest chain from per-function figures
+only. The merge output is unchanged.
+
+**Static bound.** `scripts/check_stack.sh` builds all 150 module units with the module flags
+plus `-fstack-usage` and as optimised IR; `scripts/stack_graph.py` builds the call graph
+(direct and tail calls and `__aeabi_*` helpers from the disassembly, calls through constant
+firmware addresses and indirect-call types from the IR), resolves every indirect call on a
+task path through reviewed overrides, and fails on recursion, dynamic frames, unresolved
+calls or a chain over budget: module chain ≤ 8192 − 1024 (margin for the task trampoline,
+context saves and exceptions), and module chain at a firmware call + 2048 ≤ 8192 − 1024.
+The 2048 bytes per firmware call are an assumption: the firmware's own stack use is not
+known. `-fstack-usage` does not count the bytes a frame skips when it realigns the stack
+for an over-aligned local; the script adds them (`merge_write_image` +56 B before the fix,
+`merge_read_tags` +56 B). `scripts/check_stack_selftest.sh` checks the analyser on fixtures.
+
+| task (cortex-a9) | before | after |
+|---|---:|---:|
+| `merge_worker`, deepest module chain | 4,600 B (`ps_align` → `psa_noise_estimate` → `psa_noise_fit` → `psa_div_shift`) | 2,160 B (card read below `psa_frame_pass`) |
+| `merge_worker`, module stack at the deepest firmware call | 4,488 B (tick count in `adv_ticks_us`, called from `psa_noise_estimate`); card read 4,400 B | 2,160 B (card read, `nx_read_current`) |
+| `merge_worker`, worst with the 2,048 B firmware reserve | 6,536 of 7,168 B | 4,208 of 7,168 B |
+| `menu_watcher` | 8 B (+ 2,048) | unchanged |
+| `lx_worker` | 320 B (+ 2,048) | 328 B (+ 2,048) after the power-off poll of the card fault test (`lens_exif_rewrite` +8 B) |
+
+No recursion and no dynamic frame on any task path (166 functions and 27 firmware addresses
+reachable from `merge_worker`, 24 and 12 from `lx_worker`).
+
+**Changes.**
+
+- `ps_align.c`: the two 64-entry `int64_t` noise-fit point arrays of `psa_noise_estimate`
+  (1 KiB of its 1,184-byte frame) are arena scratch (`psa_ctx.bin_x`, `bin_v`, counted in
+  `psa_scratch_bytes`). `arena_need` +1,152 bytes, `arena_peak` unchanged (the merge, not the
+  alignment scratch, sets the peak); core text 65,029 → 65,053 bytes (`ps_align.o` +24).
+- `output.c`: `merge_write_image` keeps the first frame's `struct merge_metadata` (1,109
+  bytes) and the legacy TIFF header (1 KiB, `_Alignas(64)`, which also made the frame realign
+  the stack) in module statics. Its frame went from 2,560 + 56 to 368 bytes; it runs only on
+  the merge worker, one call at a time, like the existing `merge_extra` and
+  `merge_series_scratch`. Module file −128 bytes, BSS +2,176 bytes.
+
+**Emulator high-water mark.** `emu/stack_hwm.sh` paints 64 KiB below the stack pointer
+before each core entry of the `emu/` burst and reads back the deepest written word. `fast`
+and `adaptive`, scale 1 and 2, 4, 8, 16 and 32 frames, cortex-a9 image on `-M vexpress-a9`
+and cortex-a7 image on `-M virt` (32 runs, all `PS_OK`):
+
+| entry | before: measured / static | after: measured (a9 / a7) / static |
+|---|---:|---:|
+| `ps_job_prepare` | 32 / 32 B | 32 / 32 / 32 B |
+| `ps_align` | 1,808 / 1,840 B | 1,340 / 1,376 / 1,376 B |
+| `ps_merge` | 1,544 / 1,544 B | 1,544 / 1,544 / 1,544 B |
+
+The value is the same in all 16 cases of a run: no frame size depends on the frame count,
+scale or algorithm, and the deepest chains are on paths every case takes. Measured never
+exceeds the static bound, which supports the frame sizes and call graph the static check
+uses for the core. The camera glue (card reads through the firmware) cannot run in the
+emulator; its part is static only. The camera-width burst of `emu/yield_gap.sh` (8256 ×
+640, default grid, cortex-a9 image on the cortex-a7 `virt` machine, which has a timer, so the
+tick callbacks run too: `fast` ×4, `adaptive` ×8, `fast` ×16 at scale 2, `adaptive` ×16 at
+scale 2) printed `ps_job_prepare` 32, `ps_align` 1,376 and `ps_merge` 1,544 B in every case,
+equal to the static bound; its hashes and yield intervals are those of a normal run.
+
+**Checks.** `check_core.sh` OK. `ctest` 25/25, 0 warnings. `emu/run.sh`: bit-identical to
+the host on the three runs, every RGB, mask and field hash unchanged (only `arena_need`
+moved). `camera_glue_harness/run.sh` (`COMPARE=1`, both CC0 NEFs): output identical to the
+previous tree apart from the arena figure, all checks OK; legacy TIFF, DNG and JPEG from
+`Z72_0031.NEF` (harness modes `tif`, `dng`, `jpeg`): header bytes and pixel hashes
+identical to the previous tree. Real-data regression (`scripts/realdata_regression.sh`, 7 cases on CC0 Sony A7R III and
+Pentax K-3 III / K-1 sets): `realdata: OK`, log and `results.tsv` identical to the previous
+build. Synthetic subset (`eval --small --seed 2`, 4/8/16/32 frames, chart and image scenes,
+ISO 100 and 1600, pixel-shift and handheld patterns, `fast`, `adaptive`, `handheld`: 96
+rows): every metric identical to the previous build (timing columns excluded).
+
+## Sanitizers and fuzzing
+
+Host-only memory-safety and undefined-behaviour checks of the camera glue, the core, the
+desktop reader and the lens_exif plugin (tool README, "Sanitizers and fuzzing"). Nothing was
+built for or loaded onto a camera. Run on 2026-12-13 on an M1 (Apple clang 17 for the
+sanitizer builds, Homebrew clang 23 with libFuzzer for the fuzz targets).
+
+**Sanitizer runs.**
+
+| run | result |
+|---|---|
+| ctest, `address,undefined` | 26/26 pass; before the fixes 4 UBSan reports, all in `ps_affine_fit` (below) |
+| ctest, `integer,implicit-conversion,undefined` | only intended modular arithmetic (hashes and random generators, 128-bit helpers in `core/ps_lens.c`, bit buffers in `nef_io.c`, tick difference, angle index); `smoke_eval_16_motion` hits its 300 s timeout under this instrumentation on a loaded machine, it passes in the other builds |
+| camera glue harness, `COMPARE=1 FRAMES=4`, both CC0 NEFs | every check OK (read test 0 mismatches, robustness, series, alignment status); pixel hashes equal the reference ones (`819e782fb91664b1`, `81e2a6a3301cc419`, `7c1092be1178b1cb`, `5dcf83c0cbd1e5ab`) |
+| lens_exif harness (its default ASan + UBSan build), both CC0 NEFs | 124 checks OK, 0 failures |
+| real-data regression, ASan + UBSan binary | 7 cases OK, per-frame figures identical to the Release run |
+
+**Fuzz targets** (libFuzzer + ASan + UBSan, seeds from the two CC0 NEFs; a first round of
+50 min per target, then 25 min per target with the fixes and the grown corpora):
+
+| target | executions | coverage (edges) | findings |
+|---|---|---|---|
+| `fuzz_camera_nef` (2 processes, one with `FZ_DIFF=1`) | 1.6 M + 4.0 M, then 2.5 M | 1,211 → 1,272 | none; camera and desktop rows never differed |
+| `fuzz_nef_io` | 0.28 M + 3.3 M, then 4.9 M | 643 → 758 | 1 (white balance, below) |
+| `fuzz_lens_exif` | 0.79 M, then 1.6 M | 222 → 226 | none |
+| `fuzz_lens_shot` | 20.3 M, then 18.8 M | 250 | none |
+| `fuzz_dng` | 0.85 M, then 0.43 M | 509 → 513 | none (the cursor wrap below was found by review of the size arithmetic) |
+
+Source coverage of the camera corpus: `merge_read_tags` 98 %, `merge_ca_read` 96 %,
+`merge_read_layout` 94 %, `merge_read_note` 91 %, `adv_read_rows` 98 %; `nefx_expand_note`
+only 38 % (the seeds' MakerNote rarely passes its first checks).
+
+**Defects and fixes.**
+
+- `core/ps_align.c` `ps_affine_fit`: `dbx << 17` and `edx << 17` on negative `int64_t`
+  (undefined in C11). Now multiplied by 2^17. The cortex-a9 code of `ps_align.c` is
+  byte-identical before and after, so no output changed.
+- `core/ps_dng.c` `dng_entry`: the out-of-line data cursor was 32-bit. With 2^29 strips
+  (for example 1 × 2^29 pixels, one row per strip) the two strip arrays wrapped it,
+  `ps_dng_header_bytes` returned 604 bytes and `ps_dng_begin` wrote far past the scratch
+  buffer (ASan heap-buffer-overflow in `dng_ent_strips`). Not reachable from the camera or
+  the tool (fixed 8256 × 5504 or 16512 × 11008, 64 rows per strip). The cursor is now
+  summed in 64 bits and an entry past 4 GiB refuses the header (`tests/test_fuzz_regress.c`).
+- `src/nef_io.c`: MakerNote 0x0c white balance levels far apart (for example R
+  0xffffffff/1) overflowed the double-to-`uint32_t` Q10 conversion (UBSan
+  float-cast-overflow), giving a nonsense AsShotNeutral. The reader now applies the camera
+  glue's range (each level within 1/8–8, red and blue at most 4 × green) and refuses the file
+  otherwise, as `merge_read_note` does (`test_wb_range` in `tests/test_nef_io.c`).
+
+Output: emulator hashes (cortex-a7, cortex-a9, vexpress-a9) bit-identical to the host and
+equal to the README values, harness hashes unchanged, real-data aligned counts and shifts
+unchanged, ctest 26/26 in Release, `check_core.sh` OK (`ps_dng.o` 2,957 → 3,001 bytes).
+
+## Camera safety test battery
+
+Card and power faults, module image and start-up labels, emulated camera boot and static
+analysis, run with the stack and sanitizer passes above; full description, how to run each
+test, residual risks and the recommended first use on a camera: SAFETY.md. Results after
+integrating every fix (2026-12-13):
+
+| test | result |
+|---|---|
+| card and power faults, `FULL=1` | 216 merge scenarios, 0 failures, no hang, no write-capable access to `\DCIM\`, source NEFs unchanged; `lens_exif` power-loss and fuzz modes 0 failures |
+| module image (`scripts/module_image/run.sh`) | 729,484-byte file, image + BSS 6,622,284; loader rules, 11 corrupted copies refused; start-up labels of 41 features × 36 languages on Cortex-A7 and A9, hash `f3254885` |
+| lens_exif harness / rewrite fuzz | 0 failures / 500 cases, 0 failures |
+| static analysis gate | passes |
+| `check_stack.sh` | `merge_worker` 4,208 of 7,168 B, `lx_worker` 328 B (the new power-off poll) |
+| camera glue, emulator, ctest (29/29, also under ASan + UBSan) | every hash unchanged |
+| real-data regression, synthetic subset (96 rows) | identical to the run before the battery |
+
+Changes to the camera code from this battery: the stale `.TMP` cleanup in
+`merge_output_paths`, the arena fallback to pool 1 (`advanced.h`), and in `lens_exif` the
+power-off poll before each write, the sector-boundary guard and the size check before the
+append. None changes a merged pixel.
+
 ## What is not verified
 
+- Brightness equalisation was measured only on synthetic drift (a gain per frame and
+  channel). Rolling-shutter flicker that changes along the rows of one frame, offset (black)
+  drift and colour shifts that depend on brightness are not modelled; a gain per frame
+  averages them. No real Z 7II series with flicker was available.
+- Clipping was measured on single NEFs (gallery and lab shots), not on a pixel-shift series,
+  and the clip-aware merge only on synthetic over-exposed bursts. The opt-in local motion
+  search does not test clipping in its block search. Imaging Resource's lab shots carry no
+  12-bit or High Efficiency files; those modes stay rejected.
+- The affine fit precision was checked on the solver (random node sets) and on synthetic
+  translations; the eval matrix has no rotation, so the gain on rotated or tilted real series
+  is measured only by `test_core_align` and on the K-3 III slopes. Node sets that the old
+  solver refused (clustered or banded texture) are now fitted as affine and extrapolated to
+  the frame corners; IRLS and the 1/16 slope limit are the only guards there.
 - The cost of the extra yields on the camera. Each one is `merge_sleep(1)`, whose tick length
   is not measured. A merge now yields about every 16 M instructions (up to 49,423 times for
   16 frames at scale 2). If one tick is long, `MG_POLL_WORK`/`PSA_POLL_WORK` can be raised:
@@ -1356,8 +1950,9 @@ Measured with `emu/yield_gap.sh`: cortex-a9 image on `virt` cortex-a7, `-icount 
 - Ghosting on real moving content is checked only on K-1 (clouds, river, bare branches, a
   drifting series that is not a pixel-shift pattern). The K-3 and Sony series are static, so
   no real pixel-shift series with moving foliage was available. On static real scenes with
-  little texture the robustness rejects samples through `rob_s1` (Sony static mask 234 of 255,
-  [Merge noise cap](#merge-noise-cap)); this is not changed.
+  little texture the robustness rejects samples through `rob_s1` (Sony static mask 236 of 255,
+  [Merge noise cap](#merge-noise-cap)); the two variants that remove it cost 0.4 dB of motion
+  PSNR on the synthetic matrix ([Small fixes](#small-fixes)), so this is not changed.
 - β comes from the darkest blocks. It is an upper bound: right where the
   frame has flat dark areas, not resolvable (floor 0.25 DN²) where the darkest areas are
   hundreds of DN above black, and still too high where the darkest areas are textured
@@ -1374,6 +1969,11 @@ Measured with `emu/yield_gap.sh`: cortex-a9 image on `virt` cortex-a7, `-icount 
   and in the sections on the changes were taken on a shared, loaded machine, where differences under
   about 2× between core modes in one run are within the observed noise.
 - `reference` alignment error is measured only at the image centre.
+- Periodic texture over the whole frame can be accepted at a wrong period (up to 53 px in
+  `handheld` on crossed gratings); there is no plausibility check against the nominal offset
+  ([Small fixes](#small-fixes)).
+- DistortionCorrection Off (byte 4 = 2) and 3 were tested only on synthetic NEFInfo blocks;
+  no NEF with those values was available.
 - The local motion search was tuned and measured on the same two synthetic
   scenes, one seed. Its cost on the camera is unknown: the emulator burst is static, so no tile
   moves there and its instruction count does not include the search on moving content. It finds
@@ -1452,3 +2052,50 @@ sections 2–4 (no configuration loses more than 0.3 dB, alignment and MTF50 not
     unchanged; synthetic matrix identical; a β cap was rejected (static PSNR up to −0.19 dB).
     `merge --align-report` gains `fit_alpha`, `fit_beta` and `noise_capped` ("Merge noise
     cap").
+13. (2026-12-13) Clip level: measured at 16383 on public Z 7II NEFs (PRIOR_ART.md F1 closed).
+    The merge writes exactly 65535 where every sample clipped and keeps clipped samples out
+    of the motion tests; `synth`/`eval --exposure`, `tests/test_clip.c`. All hashes on
+    unclipped input unchanged ("Clip level").
+14. (2026-12-13) Frame brightness (PRIOR_ART.md F2 closed): per-frame, per-channel gains from
+    the median ratio of 64 × 64 px block means, applied to the frame rows in the merge and,
+    through a running green gain, in the node search; `synth`/`eval --gain-jitter`,
+    `--gain-jitter-colour`, `--offset-jitter`, `eval` coverage column, `--align-report` gains,
+    `tests/test_gain.c`. 3 % drift: `adaptive` +0.1 to +2.4 dB, `fast` +0.1 to +4.0 dB; no
+    drift: emulator and harness hashes unchanged ("Frame brightness").
+15. (2026-12-13) Affine fit precision (PRIOR_ART.md F4, F5 closed): `ps_affine_fit` demeans
+    positions and displacements on their weighted means and solves a 2 × 2 system with
+    slopes in Q24; `tests/test_affine_fit.c` (double oracle). Solver corner error at most
+    0.003 px (before up to 0.072 px on grids and 45 px on sparse sets), no unexpected
+    translation-only fallback; `fast` unchanged, emulator `adaptive` hashes changed ("Affine
+    fit precision").
+16. (2026-12-13, merge output unchanged) Small fixes (PRIOR_ART.md F9, F10, F11, F13, F14,
+    F15, F16 closed, F7 reference part, F6 documented): DNG patent notice, LensInfo 0/0,
+    DistortionCorrection Off drops the warp, the desktop `reference` uses the cited profile,
+    exact packed strip size, `wrap` white from `linear_max`, relative pivot in `lenscal`,
+    series check in the desktop `merge`; new tests `test_noise_cap` and
+    `test_ica_oscillation`. Emulator, harness and synthetic hashes unchanged; Sony mask, K-1
+    frame and profile reduction investigated and not changed ("Small fixes").
+17. (2026-12-13, merge output unchanged) Task stack budget (PRIOR_ART.md F17 closed):
+    `scripts/check_stack.sh` (static bound of the three 8 KiB native tasks, opt-in ctest
+    `-DZ7PS_STACK=ON`), `emu/stack_hwm.sh` (painted stack in the emulator); noise-fit points
+    in the arena, `merge_write_image` metadata and TIFF header in module statics. Deepest
+    card read of the merge worker 4,400 → 2,160 B of module stack ("Task stack budget").
+18. (2026-12-13, output unchanged) Sanitizer builds and libFuzzer targets for the camera glue
+    reader, `ps_lens_shot_parse`, `nef_io.c`, lens_exif and `ps_dng.c`: signed shift in
+    `ps_affine_fit` replaced by a multiplication (same cortex-a9 code), 64-bit data cursor
+    in `ps_dng.c`, white balance range check in `nef_io.c`; `tests/test_fuzz_regress.c`,
+    `test_wb_range`. All hashes unchanged ("Sanitizers and fuzzing").
+19. (2026-12-13, output unchanged) Static analysis (clang-tidy, cppcheck; gate
+    `scripts/static_analysis.sh`, STATIC_ANALYSIS.md): white level above 16383 refused in
+    `ps_job_prepare` with accumulator bounds as static assertions (`test_accum_bound`),
+    `wrap --order` range check, PGM size limit, `synth.c` allocation check.
+20. (2026-12-13, output unchanged) Card and power fault harness
+    (`scripts/card_fault_harness`): stale `.TMP` files deleted and their names reused;
+    `lens_exif` polls power-off before each write and refuses a pointer across a sector
+    boundary.
+21. (2026-12-13, output unchanged) Module image and start-up label check
+    (`scripts/module_image`), lens_exif rewrite fuzz; `lens_exif` refuses an Exif IFD whose
+    rewrite would not fit before appending anything.
+22. (2026-12-13, output unchanged) Emulated camera boot test (`emu/boot`), host loader fuzz
+    (`scripts/host_loader_fuzz`, default ctest); arena falls back to pool 1 when pool 0 is too
+    small (measured in the emulated camera). Battery summary and first use: SAFETY.md.

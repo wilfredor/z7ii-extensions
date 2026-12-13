@@ -5,7 +5,8 @@
  * operation numbers from the Arm "Semihosting for AArch32 and AArch64" specification:
  * SYS_WRITE0 = 0x04, SYS_EXIT = 0x18, ADP_Stopped_ApplicationExit = 0x20026).
  * Timing from the ARMv7 Generic Timer (CNTPCT/CNTFRQ) when ID_PFR1 reports one (Cortex-A7);
- * Cortex-A9 has none and gets no timing. Not camera code.
+ * Cortex-A9 has none and gets no timing. Stack high-water mark of every core call from a
+ * painted stack (start.S emu_stack_paint / emu_stack_used). Not camera code.
  */
 #include <stddef.h>
 #include <stdint.h>
@@ -60,6 +61,10 @@ void *memcpy(void *d, const void *s, size_t n)
 
 extern uint8_t __heap_start[], __heap_end[];
 
+/* start.S: stack painting for the high-water mark (no stack use of their own). */
+uint32_t emu_stack_paint(void);
+uint32_t emu_stack_used(uint32_t top);
+
 void emu_exit(uint32_t code)
 {
     /* AArch32 SYS_EXIT takes the reason code itself; anything but ApplicationExit = failure. */
@@ -69,7 +74,7 @@ void emu_exit(uint32_t code)
 
 int emu_target_main(void)
 {
-    emu_plat p = {sh_puts, 0, 0};
+    emu_plat p = {sh_puts, 0, 0, emu_stack_paint, emu_stack_used};
     if (has_generic_timer()) {
         p.ticks = gt_ticks;
         p.ticks_per_s = gt_freq();

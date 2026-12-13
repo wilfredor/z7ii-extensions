@@ -28,11 +28,13 @@
 #      - unreadable frame (missing file) -> MERGE_FILE_ERROR (0x10c), written=0;
 #      - advanced output reports ca=4 (MERGE_CA_NOT_USED, plain "Saved" message).
 # Usage: run.sh NEF WORKDIR   (WORKDIR is created; nothing is written to the card or repo)
-# Env: FRAMES (default 4), HARNESS_POOL_FREE (simulate pool 0 free bytes),
+# Env: FRAMES (default 4), HARNESS_POOL_FREE / HARNESS_POOL1_FREE (simulate pool 0 / 1 free bytes),
 #      HARNESS_CANCEL_AT (cancel at this percent), HARNESS_HEADER_OUT (save the first written
 #      chunk, the DNG header, to this path), ALIGN_CHECK (0 = skip step 4), ROBUST_CHECK
-#      (0 = skip step 5).
-#      "$W/harness dng FRAMES NEF" runs the legacy DNG; "$W/harness ALG FRAMES NEF NEF_1 ..."
+#      (0 = skip step 5), HARNESS_CC / HARNESS_CFLAGS (compiler and flags of the harness,
+#      default cc -O2; for example HARNESS_CFLAGS="-O1 -g -fsanitize=address,undefined").
+#      "$W/harness dng|tif|jpeg FRAMES NEF" runs the legacy DNG, TIFF or JPEG writer
+#      (HARNESS_HEADER_OUT saves its header); "$W/harness ALG FRAMES NEF NEF_1 ..."
 #      reads frames 1.. from NEF_1 ... (the last one repeats).
 set -eu
 NEF="$1"; W="$2"; FRAMES="${FRAMES:-4}"
@@ -56,7 +58,7 @@ sub(W+'/inc/card_read.h','#define Z72_CARD_CALL(a,r,...) ((r (*)(__VA_ARGS__))(a
 sub(W+'/nef_file.c','#define CALL(a,r,...) ((r (*)(__VA_ARGS__))(a))','#define CALL(a,r,...) ((r (*)(__VA_ARGS__))harness_call(a))')
 PY
 C="$E/plugins/pixel_merge/core"
-cc -O2 -w -include "$W/harness.h" -I"$W/inc" -I"$E/sdk/core" -I"$E/sdk/abi" -I"$E/sdk" -I"$T/src" -I"$C" \
+${HARNESS_CC:-cc} ${HARNESS_CFLAGS:--O2} -w -include "$W/harness.h" -I"$W/inc" -I"$E/sdk/core" -I"$E/sdk/abi" -I"$E/sdk" -I"$T/src" -I"$C" \
    "$W/harness.c" "$W/nef_file.c" "$C/ps_common.c" "$C/ps_align.c" "$C/ps_merge.c" "$C/ps_dng.c" "$C/ps_lens.c" \
    "$T/src/nef_io.c" -lm -o "$W/harness"
 cc -O2 "$W/tailhash.c" -o "$W/tailhash"
@@ -100,6 +102,14 @@ if [ "${ROBUST_CHECK:-1}" = 1 ]; then
       "$(HARNESS_POOL_FREE=0xa00000 run adaptive 4 "$NEF")"
     check "robust adaptive x4, pool 12 MiB" "status=0 ca=4 used=4/4 *pixel_fnv=$base band_rows=8 *" \
       "$(HARNESS_POOL_FREE=0xc00000 run adaptive 4 "$NEF")"
+    # Pools as measured in the emulated camera (EMULATION_Z7II.md, "Memory pools"): pool 0
+    # has 15,993,336 free bytes with a 320-byte probe module, so about 9,373,000 once the
+    # full module (6,619,848 bytes of image and BSS) is loaded: below the smallest arena.
+    # Pool 1 (22,233,024 bytes) takes it with 16-row bands, same pixels.
+    check "robust adaptive x4, pool 0 9.37 MB only" "status=0x10e *opens=0 reads=0 *" \
+      "$(HARNESS_POOL_FREE=9373000 run adaptive 4 "$NEF")"
+    check "robust adaptive x4, pool 0 9.37 MB + pool 1 22.2 MB" "status=0 ca=4 used=4/4 *pixel_fnv=$base band_rows=16 *pool1=1 *" \
+      "$(HARNESS_POOL_FREE=9373000 HARNESS_POOL1_FREE=22233024 run adaptive 4 "$NEF")"
   fi
   same=(); for _ in $(seq $((FRAMES - 2))); do same+=("$NEF"); done
   for field in iso exposure aperture focal lens; do

@@ -183,7 +183,9 @@ int ps_job_prepare(ps_job *job)
      * quads so every quad is R G1 / G2 B. */
     if ((f0->left | f0->top | f0->width | f0->height) & 1u) return PS_ERR_ARGS;
     /* Levels. */
-    if (!f0->white) return PS_ERR_ARGS;
+    /* 14-bit data only: the merge accumulators are sized for samples up to PS_Z7II_WHITE with
+     * PS_MAX_FRAMES frames (ps_merge.c, static assertion next to MG_OFFSET). */
+    if (!f0->white || f0->white > PS_Z7II_WHITE) return PS_ERR_ARGS;
     for (unsigned c = 0; c < 4u; ++c)
         if (f0->black[c] >= f0->white) return PS_ERR_ARGS;
     /* Output size must fit (scale * width * 3 samples * 2 bytes per row in 32 bits). */

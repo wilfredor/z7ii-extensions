@@ -30,6 +30,8 @@ What this adds to z7ii-extensions:
 | [LENS_METADATA.md](LENS_METADATA.md) | Viltrox lens identification, `lens_exif`, DNG lens tags and opcodes |
 | [LENS_CALIBRATION.md](LENS_CALIBRATION.md) | Measuring lens vignetting, TCA and distortion on the Z 7II |
 | [EMULATION_Z7II.md](EMULATION_Z7II.md) | Emulator status and plan (qemu-expeed) |
+| [STATIC_ANALYSIS.md](STATIC_ANALYSIS.md) | Static analysis, sanitizers, fuzzing, integer ranges and stack |
+| [SAFETY.md](SAFETY.md) | Camera safety test battery: what is tested, results, residual risks, first use on a camera |
 | [../../tools/z7ii_pixelshift/README.md](../../tools/z7ii_pixelshift/README.md) | Desktop tool: build, commands, tests |
 
 Licences: the code is MIT. The lens table (`extensions/plugins/pixel_merge/core/ps_lens_db.h`)

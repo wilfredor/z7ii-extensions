@@ -62,6 +62,7 @@ rc=0
         -kernel "$W/gap.elf" > "$W/gap.txt" 2>&1 || rc=$?
 grep -q '^RESULT ok' "$W/gap.txt" || { echo "yield_gap.sh: run failed (qemu exit $rc)"; cat "$W/gap.txt"; exit 1; }
 grep '^HASH [a-z0-9_]* status' "$W/gap.txt" | awk '{ print "  " $2, $3, $4 }'
+grep '^STACK' "$W/gap.txt" | sed 's/^STACK /  stack /'   # high-water mark per core entry, bytes
 grep '^TIME' "$W/gap.txt" | awk -v h="$HEIGHT" '{
     for (i = 3; i <= NF; ++i) { split($i, kv, "="); v[kv[1]] = kv[2] }
     f = 1e9 / v["freq"] / 1e6

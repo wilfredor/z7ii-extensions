@@ -557,12 +557,27 @@ static int merge_output_paths(char final[MERGE_OUTPUT_PATH_SIZE],char temp[MERGE
             if (!nx_close(file)) return 0;
         } else if (card_open(file,temp)) {
             if (!nx_close(file)) return 0;
+            /* A .TMP without its final name was left by a power loss or a card removal
+             * during an earlier merge: only this worker writes these names and only one merge
+             * runs at a time. Delete it and reuse the name, so stale files neither fill the
+             * card nor use up the 100 names. The name is used only if the file is gone. */
+            CALL(0x105beb81u,z72_u32,const char *)(temp);
+            if (!card_open(file,temp)) return 1;
+            if (!nx_close(file)) return 0;
         } else return 1;
     }
     return 0;
 }
 
 #include "advanced.h"
+
+/* merge_write_image runs only on the merge worker (job.c), one call at a time. The first
+ * frame's metadata (1,112 bytes) and the TIFF header (1 KiB, 64-byte aligned, which also made
+ * the frame realign the stack) are module statics, not locals: the advanced path calls ps_core
+ * from this frame, and on the 8 KiB native task stack that saves about 2.2 KB under every
+ * card read of the merge (scripts/check_stack.sh). */
+static struct merge_metadata merge_first_metadata;
+static _Alignas(64) unsigned char merge_tiff_header_buffer[MERGE_HEADER_BYTES];
 
 unsigned merge_write_image(const z72_u32 *ids,unsigned count,int (*stop_requested)(void),
                                   unsigned *ca_status,unsigned *used,unsigned format,
@@ -578,9 +593,9 @@ unsigned merge_write_image(const z72_u32 *ids,unsigned count,int (*stop_requeste
     if (advanced && adv_preflight(count,format)) return MERGE_MEMORY_ERROR;
 
     struct merge_color color;
-    struct merge_metadata metadata;
+    struct merge_metadata *const metadata=&merge_first_metadata;
     struct merge_ca_profile profile;
-    unsigned status=merge_prepare(ids,count,&color,&metadata,&profile,stop_requested,progress);
+    unsigned status=merge_prepare(ids,count,&color,metadata,&profile,stop_requested,progress);
 
     if (status) return status;
     if (format==MERGE_NEFX) {
@@ -595,7 +610,7 @@ unsigned merge_write_image(const z72_u32 *ids,unsigned count,int (*stop_requeste
     if (advanced) {
         /* ps_core does not use the lateral CA profile: not reported as a missing correction. */
         *ca_status=MERGE_CA_NOT_USED;
-        return merge_write_advanced(count,format,&color,&metadata,temp,final,stop_requested,progress,
+        return merge_write_advanced(count,format,&color,metadata,temp,final,stop_requested,progress,
                                     used);
     }
     *used=count;
@@ -663,16 +678,16 @@ unsigned merge_write_image(const z72_u32 *ids,unsigned count,int (*stop_requeste
             status=nefx_write_header(file,&merge_sources[0],dirs,&nefx,input,count,scale,
                                      *ca_status==MERGE_CA_APPLIED,stop_requested);
         } else if (format==MERGE_DNG) {
-            adv_lens_names(&metadata);
-            merge_dng_header(input,scale,&color,&metadata);
+            adv_lens_names(metadata);
+            merge_dng_header(input,scale,&color,metadata);
             status=merge_write(file,input,MERGE_DNG_HEADER) ? 0 : MERGE_OUTPUT_ERROR;
         } else if (jpeg) {
-            merge_jpeg_header(jpeg,MERGE_WIDTH*scale,MERGE_HEIGHT*scale,color.orientation,&metadata);
+            merge_jpeg_header(jpeg,MERGE_WIDTH*scale,MERGE_HEIGHT*scale,color.orientation,metadata);
             status=merge_jpeg_flush(file,jpeg) ? 0 : MERGE_OUTPUT_ERROR;
         } else {
-            _Alignas(64) unsigned char header[MERGE_HEADER_BYTES];
-            merge_tiff_header(header,scale,color.orientation,&metadata);
-            status=merge_write(file,header,sizeof(header)) ? 0 : MERGE_OUTPUT_ERROR;
+            unsigned char *const header=merge_tiff_header_buffer;
+            merge_tiff_header(header,scale,color.orientation,metadata);
+            status=merge_write(file,header,MERGE_HEADER_BYTES) ? 0 : MERGE_OUTPUT_ERROR;
         }
 
         if (!status) {

@@ -35,6 +35,22 @@ static int same_geometry(const ps_frame_info *a, const ps_frame_info *b)
            a->top == b->top && a->width == b->width && a->height == b->height && a->white == b->white;
 }
 
+/* One series = one exposure through one lens, as the camera glue requires (metadata.h
+ * merge_series_fields: Exif ExposureTime, FNumber, ISO, FocalLength, LensModel identical in
+ * every frame): the merge would otherwise mix frames of different brightness, noise or
+ * geometry under frame 0's tags and noise model. Returns the name of the first differing
+ * field, or 0. */
+static const char *series_differs(const nef_meta *a, const nef_meta *b)
+{
+    if (a->exposure_time.n != b->exposure_time.n || a->exposure_time.d != b->exposure_time.d)
+        return "exposure time";
+    if (a->fnumber.n != b->fnumber.n || a->fnumber.d != b->fnumber.d) return "f-number";
+    if (a->info.iso != b->info.iso) return "ISO";
+    if (a->focal_length.n != b->focal_length.n || a->focal_length.d != b->focal_length.d) return "focal length";
+    if (strcmp(a->lens_model, b->lens_model)) return "lens";
+    return 0;
+}
+
 int burst_open_files(burst *b, char **paths, unsigned n, char *err, size_t err_len)
 {
     memset(b, 0, sizeof(*b));
@@ -50,6 +66,14 @@ int burst_open_files(burst *b, char **paths, unsigned n, char *err, size_t err_l
         b->info[i] = b->meta[i].info;
         if (i && !same_geometry(&b->info[0], &b->info[i])) {
             berr(err, err_len, "raw geometry differs from the first frame", paths[i]);
+            goto fail;
+        }
+        const char *field = i ? series_differs(&b->meta[0], &b->meta[i]) : 0;
+        if (field) {
+            char msg[160];
+            snprintf(msg, sizeof msg, "%s differs from the first frame; a series must be one exposure "
+                     "through one lens (same ISO, exposure time, f-number, focal length and lens)", field);
+            berr(err, err_len, msg, paths[i]);
             goto fail;
         }
         nominal_shift(i, n, &b->nominal_dx_q8[i], &b->nominal_dy_q8[i]);

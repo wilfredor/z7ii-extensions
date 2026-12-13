@@ -477,6 +477,47 @@ static void test_dng_one(const char *path, uint32_t W, uint32_t H, uint32_t stri
     free(rgb); free(scratch); free(o.buf); free(o2.buf);
 }
 
+
+/* Find a tag in the IFD at `ifd` of a little-endian TIFF in memory; returns the entry or 0. */
+static const uint8_t *dng_find(const uint8_t *b, uint32_t ifd, uint32_t tag)
+{
+    uint32_t n = rd16(b + ifd);
+    for (uint32_t i = 0; i < n; ++i)
+        if (rd16(b + ifd + 2 + 12 * i) == tag) return b + ifd + 2 + 12 * i;
+    return 0;
+}
+
+/* F10 (PRIOR_ART.md): a zero LensInfo / LensSpecification value is written as 0/0 (Exif and
+ * DNG "unknown"), every other value unchanged, in IFD0 50736 and Exif 0xA432 alike. */
+static void test_dng_lens_spec(void)
+{
+    ps_dng_meta m;
+    fill_meta(&m, 32, 16, 0);
+    m.lens_spec[0] = (ps_urational){240, 10};
+    m.lens_spec[1] = (ps_urational){700, 10};
+    m.lens_spec[2] = (ps_urational){0, 1};      /* unknown aperture at the short end */
+    m.lens_spec[3] = (ps_urational){0, 0};      /* already 0/0 */
+    m.has_lens_spec = 1;
+    uint32_t hb = ps_dng_header_bytes(&m);
+    uint8_t *buf = malloc(hb), *scratch = malloc(hb);
+    mem_out o = { buf, hb, 0, 0, 0, 0 };
+    ps_dng_writer w = { mem_write, &o, 0, 0, 0, 0 };
+    CHECK(hb && ps_dng_begin(&w, &m, scratch) == PS_OK && o.len == hb, "lens spec header");
+    static const uint32_t want[8] = { 240, 10, 700, 10, 0, 0, 0, 0 };
+    const uint8_t *e0 = dng_find(buf, 8, 50736), *ex = dng_find(buf, 8, 34665);
+    const uint8_t *e1 = ex ? dng_find(buf, rd32(ex + 8), 42034) : 0;
+    CHECK(e0 && e1, "LensInfo and LensSpecification present");
+    for (int k = 0; k < 2 && e0 && e1; ++k) {
+        const uint8_t *e = k ? e1 : e0;
+        CHECK(rd16(e + 2) == 5 && rd32(e + 4) == 4, "tag %u: 4 RATIONAL", rd16(e));
+        const uint8_t *v = buf + rd32(e + 8);
+        for (int i = 0; i < 8; ++i)
+            CHECK(rd32(v + 4 * i) == want[i], "tag %u value %d: %u, expected %u", rd16(e), i,
+                  rd32(v + 4 * i), want[i]);
+    }
+    free(buf); free(scratch);
+}
+
 static void test_dng(void)
 {
     const char *dir = getenv("Z7PS_WORK"), *home = getenv("HOME");
@@ -515,6 +556,7 @@ int main(void)
     test_fixed();
     test_job();
     test_dng();
+    test_dng_lens_spec();
     if (g_fail) { printf("test_core_common: %d FAILURES\n", g_fail); return 1; }
     printf("test_core_common: all passed\n");
     return 0;

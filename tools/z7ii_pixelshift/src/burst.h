@@ -32,7 +32,9 @@ void nominal_shift(unsigned index, unsigned frames, int32_t *dx_q8, int32_t *dy_
 
 /* Load every *.NEF in `dir` sorted by file name (grid order). 4, 8, 16 or 32 frames. */
 int burst_open_dir(burst *b, const char *dir, char *err, size_t err_len);
-/* Load an explicit list of files. */
+/* Load the given NEFs in order. Every frame must have the first frame's raw geometry and the
+ * same Exif ISO, exposure time, f-number, focal length and lens model (the camera glue's series
+ * check); otherwise the call fails with an error naming the file and the field. */
 int burst_open_files(burst *b, char **paths, unsigned n, char *err, size_t err_len);
 /* ps_source over the burst (file or memory). */
 ps_source burst_source(burst *b);

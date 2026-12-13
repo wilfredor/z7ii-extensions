@@ -21,7 +21,7 @@ int main(void)
     size_t size = (size_t)192 << 20;   /* same budget as the 256 MB guest minus image/stack */
     uint8_t *mem = aligned_alloc(64, size);
     if (!mem) { fprintf(stderr, "out of memory\n"); return 2; }
-    emu_plat p = {host_puts, host_ticks, 1000000000u};
+    emu_plat p = {host_puts, host_ticks, 1000000000u, 0, 0};
     int rc = emu_run_all(&p, mem, size);
     free(mem);
     return rc;

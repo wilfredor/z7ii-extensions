@@ -134,7 +134,18 @@ int wrap_load(const char *path, unsigned shot, wrap_src *s, char *err, size_t er
         if (c == 3 && m <= 0) m = lr->color.cam_mul[1];
         s->wb[k] = m > 0 ? m / g : 1.0;
     }
+    /* White: LibRaw's maximum, lowered to the per-channel linear_max where LibRaw has one above
+     * black (PRIOR_ART.md F14): for Sony ARW it is the level the file declares (sony.cpp),
+     * for Pentax PEF the one LibRaw reads from the file. Not for Nikon: there LibRaw derives
+     * linear_max as maximum / 1.07 (15311 on a Z 7II), while the measured clip is 16383
+     * (RESULTS.md, "Clip level"). */
     s->white = lr->color.maximum;
+    if (strncmp(lr->idata.make, "Nikon", 5) && strncmp(lr->idata.make, "NIKON", 5))
+        for (int c = 0; c < 4; ++c) {
+            long lm = (long)lr->color.linear_max[c];
+            if (lm > (long)s->black[0] && lm > (long)s->black[3] && (unsigned long)lm < s->white)
+                s->white = (uint32_t)lm;
+        }
     s->iso = (uint32_t)(lr->other.iso_speed + 0.5f);
     libraw_close(lr);
     if (s->white <= s->black[0] || s->white <= s->black[3]) {

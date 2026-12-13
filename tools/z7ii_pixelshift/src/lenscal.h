@@ -199,4 +199,9 @@ int lc_write_xml(FILE *out, const lc_xml *x);
 /* The lenses.json entry fields that point gen_lens_table.py at that file. */
 void lc_write_json_hint(FILE *out, const lc_xml *x, const char *xml_name);
 
+/* The normal-equation solver of the fits above (exposed for tests): a x = b, a symmetric
+ * n x n, a and b overwritten. Returns 0 on success, -1 when singular under the
+ * relative pivot test; *min_rel_pivot (may be 0) gets the smallest |pivot| / sqrt(a_ii a_jj). */
+int lc_solve_normal(int n, double *a, double *b, double *x, double *min_rel_pivot);
+
 #endif

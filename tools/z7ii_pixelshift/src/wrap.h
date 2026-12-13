@@ -20,7 +20,7 @@ typedef struct wrap_src {
     uint16_t *px;                 /* width x height samples                                */
     uint32_t width, height;       /* visible area, even                                    */
     uint16_t black[4];            /* R, G1, G2, B                                          */
-    uint32_t white;               /* LibRaw maximum (source white level)                   */
+    uint32_t white;               /* source white level: LibRaw maximum, or linear_max (F14) */
     double wb[4];                 /* as-shot multipliers R, G1, G2, B over green           */
     uint32_t iso;
     unsigned shot, shots;         /* shot index and raw image count of the file            */

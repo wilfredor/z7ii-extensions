@@ -35,6 +35,13 @@ typedef struct ps_state {
     uint32_t align_capped;/* 1 if the node weights used the capped align_noise        */
     uint32_t noise_capped;/* 1 if the cap lowered alpha of the merge model             */
     uint32_t snr_q8;      /* reference SNR estimate (mean / noise std), Q8 */
+    /* Frame brightness equalisation (finding F2, flicker and exposure drift): per frame and
+     * CFA site (R, G1, G2, B) the gain that maps the frame to the reference brightness, Q16
+     * (65536 = unchanged; the reference is always 65536). Set by ps_align (psa_gain_frame)
+     * from the median ratio of 64 x 64 px block means of each frame against the reference;
+     * ps_merge scales the frame's raw samples by it before robustness, veto and accumulation. */
+    uint32_t gain_q16[PS_MAX_FRAMES][4];
+    uint32_t gain_mask;   /* bit n set: frame n has a gain other than 65536            */
 } ps_state;
 
 PS_INLINE ps_state *ps_job_state(ps_job *job) { return (ps_state *)job->state; }
@@ -49,6 +56,22 @@ int ps_read(ps_job *job, unsigned frame, int y0, unsigned rows, uint16_t *dst);
 /* Arena bytes needed by each pass (upper bounds), summed by ps_job_memory(). */
 size_t ps_align_memory(const ps_params *p, unsigned frames, const ps_frame_info *info);
 size_t ps_merge_memory(const ps_params *p, unsigned frames, const ps_frame_info *info);
+
+/* Weighted least-squares fit of d = S q + t to n nodes, used by ps_align's IRLS and by the
+ * desktop tests. rx, ry: node offsets from the model centre, raw px Q1 (|v| < 2^14);
+ * dx, dy: displacements Q8; w: weights (<= 4096, nodes with w <= 0 are skipped).
+ * affine = 0 fits the translation only. Out A: S00 S01 S10 S11 Q24, tx ty Q8 at the centre.
+ * Demeans on the weighted node centroid before the 2x2 slope solve. Returns 0 for an affine fit,
+ * 1 for a translation-only fit (affine = 0, fewer than 3 nodes, ill-conditioned or slopes
+ * beyond 1/16), -1 when no node has weight. used: nodes with w > 0. Defined in ps_align.c. */
+int ps_affine_fit(const int32_t *rx, const int32_t *ry, const int32_t *dx, const int32_t *dy,
+                  const int32_t *w, int32_t n, int affine, int32_t *A, uint32_t *used);
+
+/* Physical noise profile of the Z 7II (DESIGN.md "Noise profile"): var(x) = alpha x + beta in
+ * 14-bit raw DN at ISO `iso` (0 = 100), alpha Q16, beta DN^2 Q8. The fallback model and the
+ * base of the noise caps of ps_align; the desktop reference uses it as its prior. Defined in
+ * ps_align.c. */
+void ps_noise_profile(uint32_t iso, uint32_t *alpha_q16, uint32_t *beta_q8);
 
 /* Appended by ps_align.c. Allocate the node arrays of a field from the arena (zeroed) with
  * node (0,0) at raw (left, top). The storage carries a small hidden header just before

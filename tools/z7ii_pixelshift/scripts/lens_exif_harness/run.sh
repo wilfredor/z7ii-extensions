@@ -38,6 +38,8 @@ tags() { exiftool -n -s3 -ExifIFD:LensMake -ExifIFD:LensModel -ExifIFD:LensInfo 
 warnings() { exiftool -validate -warning -a -s3 "$1" 2>&1 | sort | paste -sd';' -; }
 mncount() { exiftool -a -MakerNotes:all -s "$1" | wc -l | tr -d ' '; }
 pixels() { "$W/rawhash" "$1" | sed -E 's/ lensmake=.*//'; }
+# Writable copy (the input may be read-only).
+copy_nef() { rm -f "$2"; cp "$1" "$2"; chmod u+w "$2"; }
 
 for NEF in "$@"; do
   name=$(basename "$NEF")
@@ -47,14 +49,14 @@ for NEF in "$@"; do
   F="$W/work.NEF"
 
   # 1. Nikon lens: no-op, byte-identical.
-  cp "$NEF" "$F"; before=$(shasum "$F" | cut -d' ' -f1)
+  copy_nef "$NEF" "$F"; before=$(shasum "$F" | cut -d' ' -f1)
   check "nikkor result" "$("$W/harness" rewrite "$F" | cut -d' ' -f1)" "result=other"
   check "nikkor bytes unchanged" "$(shasum "$F" | cut -d' ' -f1)" "$before"
 
   # scenario: label, model, patch flags, expected tags after the rewrite
   run_case() {
     local label="$1" model="$2" flags="$3" want="$4" tail="${5:-0}"
-    cp "$NEF" "$F"
+    copy_nef "$NEF" "$F"
     python3 "$HERE/simulate_lens.py" "$F" "$model" $flags
     # Optional trailing bytes make the file size odd and exercise the alignment pad.
     if [ "$tail" -gt 0 ]; then head -c "$tail" /dev/zero >> "$F"; fi
@@ -84,7 +86,7 @@ for NEF in "$@"; do
            "Viltrox|Viltrox AF 14mm f/4.0 Z/FE|14 14 4 4" 3
 
   # Another body (IFD0 Model "NIKON Z 6_2") with a Viltrox LensModel: not a Z 7II NEF, untouched.
-  cp "$NEF" "$F"
+  copy_nef "$NEF" "$F"
   python3 "$HERE/simulate_lens.py" "$F" "Viltrox AF 14mm f/4.0 Z" --make-absent --spec-absent
   python3 - "$F" <<'PY'
 import sys
@@ -99,7 +101,7 @@ PY
   # Crash safety on the 14 mm case (two inserted entries).
   fault() {
     local label="$1" envset="$2" want_result="$3"
-    cp "$NEF" "$F"
+    copy_nef "$NEF" "$F"
     python3 "$HERE/simulate_lens.py" "$F" "Viltrox AF 14mm f/4.0 Z" --make-absent --spec-absent
     local before_tags warn0; before_tags=$(tags "$F"); warn0=$(warnings "$F")
     check "$label result" "$(env $envset "$W/harness" rewrite "$F" | cut -d' ' -f1)" "$want_result"

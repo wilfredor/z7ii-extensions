@@ -428,9 +428,12 @@ static void lens_shot_vignette(const uint8_t *b, uint32_t bytes, ps_lens_shot *s
 
 static void lens_shot_distortion(const uint8_t *b, uint32_t bytes, ps_lens_shot *shot)
 {
-    shot->has_distortion = 0;                          /* a repeated entry: the last one decides */
+    shot->has_distortion = shot->distortion_off = 0;   /* a repeated entry: the last one decides */
     if (bytes < 0x48u || !lens_shot_header(b, 4, &shot->dist_radius_n, &shot->dist_radius_d)) return;
-    if (!b[4] || lens_le32(b + 0x2c)) return;          /* 0: no lens attached; r^4 slot unused */
+    /* Byte 4 (ExifTool DistortionCorrection): 0 no lens attached, 1 On (Optional), 2 Off,
+     * 3 On (Required). Off: no distortion correction in the DNG (ps_lens.h). */
+    if (b[4] == 2u) { shot->distortion_off = 1; return; }
+    if ((b[4] != 1u && b[4] != 3u) || lens_le32(b + 0x2c)) return;   /* r^4 slot unused */
     uint32_t nonzero = 0;
     for (int i = 0; i < 3; ++i) {
         if (!lens_shot_rat(b + 0x14 + 8 * i, 1, &shot->dist_n[i], &shot->dist_d[i])) return;
@@ -447,7 +450,7 @@ static void lens_shot_distortion(const uint8_t *b, uint32_t bytes, ps_lens_shot 
 uint32_t ps_lens_shot_parse(const uint8_t *b, uint32_t bytes, ps_lens_shot *shot)
 {
     if (!shot) return 0;
-    shot->has_vignette = shot->has_distortion = 0;
+    shot->has_vignette = shot->has_distortion = shot->distortion_off = 0;
     for (int i = 0; i < 3; ++i) {
         shot->vig_n[i] = shot->dist_n[i] = 0;
         shot->vig_d[i] = shot->dist_d[i] = 1;
@@ -517,7 +520,8 @@ uint32_t ps_lens_opcode_list3_shot(const ps_lens_entry *lens, const ps_lens_shot
         const ps_lens_vignette *vig = ps_lens_vignette_for(lens, fnumber);
         if (vig) vig_k = vig->k;
     }
-    if (frame32 && ps_lens_shot_warp(shot, wk)) { warp = &wk; planes = 1; }
+    if (shot && shot->distortion_off) { /* the body's distortion correction was Off */ }
+    else if (frame32 && ps_lens_shot_warp(shot, wk)) { warp = &wk; planes = 1; }
     else if (table && (lens->warp_planes == 1u || lens->warp_planes == 3u)) {
         warp = lens->warp_kr;
         planes = lens->warp_planes;

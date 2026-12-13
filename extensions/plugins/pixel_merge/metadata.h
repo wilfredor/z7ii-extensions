@@ -28,7 +28,7 @@ struct merge_metadata { struct merge_metadata_value fields[META_FIELDS]; unsigne
 
 /* Tags copied only into the advanced DNG (advanced.h, core/ps_dng.h), so the legacy TIFF,
  * JPEG and DNG headers keep their layout. Read with the first frame's metadata into the
- * module-static merge_extra (merge_write_image keeps struct merge_metadata on the stack). */
+ * module-static merge_extra (the first frame's struct merge_metadata is also a module static, merge_first_metadata in output.c). */
 enum {
     META_X_DESCRIPTION,META_X_ARTIST,META_X_COPYRIGHT,          /* IFD0 */
     META_X_BODY_SERIAL,META_X_LENS_SPEC,META_X_LENS_SERIAL,      /* Exif */

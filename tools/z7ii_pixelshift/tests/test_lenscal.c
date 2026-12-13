@@ -527,8 +527,41 @@ static void test_input(void)
     remove(path);
 }
 
+
+/* PRIOR_ART.md F15: the normal-equation solver tests pivots relative to the matrix scale. A
+ * well-posed fit whose last two unknowns are scaled by 1e-152 (normal matrix entries near
+ * 1e-304, which the former absolute 1e-300 test refused) must solve; a fit whose third basis
+ * function equals the second within 1e-9 (the absolute test passed it and returned noise)
+ * must be refused. */
+static void test_solver(void)
+{
+    enum { N = 41 };
+    for (int pass = 0; pass < 2; ++pass) {
+        double A[9] = {0}, b[3] = {0}, x[3] = {0}, rel = 0;
+        for (int i = 0; i < N; ++i) {
+            double t = -1.0 + i / 20.0, y = 0.5 - 0.25 * t + 2.0 * t * t;
+            double bas[3] = {1.0, 1e-152 * t, 1e-152 * t * t};
+            if (pass) { bas[1] = t; bas[2] = t * (1.0 + 1e-9 * ((i * 7) % 5 - 2)); }
+            for (int r = 0; r < 3; ++r) {
+                b[r] += bas[r] * y;
+                for (int c = 0; c < 3; ++c) A[r * 3 + c] += bas[r] * bas[c];
+            }
+        }
+        int rc = lc_solve_normal(3, A, b, x, &rel);
+        if (!pass) {
+            double c1 = x[1] * 1e-152, c2 = x[2] * 1e-152;
+            CHECK(rc == 0 && fabs(x[0] - 0.5) < 1e-9 && fabs(c1 + 0.25) < 1e-9 && fabs(c2 - 2.0) < 1e-9,
+                  "scaled fit: rc %d, %g %g %g", rc, x[0], c1, c2);
+            printf("solver: fit scaled by 1e-152 solved, min relative pivot %.3g\n", rel);
+        } else {
+            CHECK(rc != 0, "nearly collinear fit refused (rc %d, min relative pivot %.3g)", rc, rel);
+        }
+    }
+}
+
 int main(void)
 {
+    test_solver();
     test_distortion_points();
     test_xml();
     test_vignetting();
