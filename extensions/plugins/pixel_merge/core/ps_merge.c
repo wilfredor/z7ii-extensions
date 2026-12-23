@@ -1897,13 +1897,13 @@ static int mg_band(mg_ctx *c)
             c->hi = vw[k].hi;
             c->frm_clip = vw[k].clip;
             c->band_clip |= vw[k].clip;
+            c->tact = 0;                         /* the tile offsets are the previous frame's */
 
             t0 = ps_prof_begin(job);
             mg_grid(c, f);                       /* field interpolation + warp: applying the alignment */
             mg_warp(c, fn);
             ps_prof_end(job, PS_STAGE_ALIGN, t0);
             t0 = ps_prof_begin(job);
-            c->tact = 0;
             mg_robust(c, fn, f);
             if (pl->local && mg_local(c, fn, f)) {
                 c->tact = 1;

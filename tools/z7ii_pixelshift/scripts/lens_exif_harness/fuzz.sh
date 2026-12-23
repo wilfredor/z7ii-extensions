@@ -19,7 +19,8 @@ def sub(p,a,b):
 sub(W+'/inc/card_read.h','#define Z72_CARD_CALL(a,r,...) ((r (*)(__VA_ARGS__))(a))','#define Z72_CARD_CALL(a,r,...) ((r (*)(__VA_ARGS__))harness_call(a))')
 sub(W+'/nef_file.c','#define CALL(a,r,...) ((r (*)(__VA_ARGS__))(a))','#define CALL(a,r,...) ((r (*)(__VA_ARGS__))harness_call(a))')
 PY
-cc -O1 -g -Wall -Wextra -Wno-unused-function -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+. "$HERE/../sanitizer_cc.sh"
+"$CC" -O1 -g -Wall -Wextra -Wno-unused-function -fsanitize=address,undefined -fno-sanitize-recover=undefined \
    -include "$HERE/harness.h" -I"$W/inc" -I"$E/sdk/core" -I"$E/sdk/abi" -I"$E/plugins/lens_exif" \
    "$HERE/harness.c" "$W/nef_file.c" "$E/plugins/lens_exif/rewrite.c" -o "$W/harness"
 ASAN_OPTIONS=detect_leaks=0 python3 -B "$HERE/fuzz.py" "$W/harness" "$W" "$CASES" "$SEED"

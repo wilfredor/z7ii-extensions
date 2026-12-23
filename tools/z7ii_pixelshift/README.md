@@ -460,6 +460,11 @@ z7ii-pixelshift merge --input DIR | --files A.NEF B.NEF ...  --output OUT.dng
 - `--null-output`: runs everything, including DNG generation, but writes no file. Use it
   for timing.
 - Ctrl-C cancels cleanly; a second Ctrl-C exits immediately.
+- Every output file is written under a temporary name (`z7ps-*.tmp`) and renamed when complete:
+  a failed or cancelled run leaves an earlier file of that name as it was. Pipes, `/dev/stdout`
+  and existing files in a directory that takes no new files are written directly. An output that is one of the input NEFs
+  (also through a link), or the same file as another output, is refused (exit status 2). A
+  mask, TIFF, preview or report that cannot be written gives exit status 1; the DNG is kept.
 - Frames aligned (core modes, `ps_job.frames_aligned`, reference included): printed as
   `N/M frames aligned`, and as `frames_aligned` in `--bench-json` (and the last
   `--bench-csv` column). Fewer than all frames: a warning, the output merges the aligned
@@ -477,6 +482,8 @@ z7ii-pixelshift synth --output DIR --frames N [--scene chart|image] [--image NEF
 
 - Writes a full-size synthetic burst as real NEF files (`SYN_00.NEF` …), plus `truth.json`
   with the true, nominal and recorded displacement of each frame.
+- The NEFs carry the burst's own ISO (`--iso`, default 64), black level and white balance (the
+  chart's, or that of `--image`). The other metadata is the template's.
 - Each NEF is about 85 MB. The command refuses to run when free disk is below
   frames × 90 MB + 500 MB.
 - Rendering takes about 1 minute for a static full-size scene, plus about 30 s per extra
@@ -613,6 +620,8 @@ Input options:
 - With `--nef-dir`, which needs `--full`, the synthetic burst is first written as NEFs and
   then read back. The NEFs are deleted unless `--keep` is given.
 - Without `--output-dir`, the DNG is generated but not stored.
+- Without `--keep`, the temporary NEFs and DNGs have names of their own: `SYN_*.NEF` and
+  `bench_*.dng` files already in those directories are not touched. With it they are replaced.
 
 Diagnostics: set `Z7PS_DUMP_FIELD=1` to print every core displacement field (node values and
 confidences) to stderr.

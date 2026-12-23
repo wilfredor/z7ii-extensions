@@ -57,13 +57,14 @@ static void *st_alloc(u32 size, u32 pool)
 static void st_free(void *p) { free(p); }
 static void st_invalidate(void *p, u32 n) { (void)p; (void)n; }
 static u32 st_tick(void) { return 0; }
-static u32 st_read(u32 *file, const struct { u32 kind; void *buffer; u32 capacity; } *r, u32 capacity,
-                   u32 *actual)
+static u32 st_read(u32 *file, void *request, u32 capacity, u32 *actual)
 {
     (void)file;
+    struct { u32 kind; u8 *buffer; u32 capacity; } r;
+    memcpy(&r, request, sizeof r);
     u32 left = in_size - in_pos, n = capacity < left ? capacity : left;
-    if (r->capacity != capacity) abort();
-    memcpy(r->buffer, in_data + in_pos, n);
+    if (r.capacity != capacity) abort();
+    memcpy(r.buffer, in_data + in_pos, n);
     in_pos += n;
     *actual = n;
     return FS_OK;

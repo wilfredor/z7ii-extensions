@@ -8,7 +8,8 @@
 #      and prints an FNV-1a hash of the DNG pixel data (the header is skipped);
 #   3. with COMPARE=1, runs the desktop tool on the same input, hashes its pixel data and
 #      compares the lens tags of the two DNG headers (LensMake, LensModel, LensInfo,
-#      LensSpecification, OpcodeList3): "lens tags camera == desktop" or a list of differences;
+#      LensSpecification, OpcodeList3): "lens tags camera == desktop" or a list of differences.
+#      Exit 1 if the camera merge fails or the two pixel hashes differ;
 #   4. alignment status (ALIGN_CHECK=1, default): frame 0 = NEF, other frames = a synthetic
 #      chart frame (another scene, written by `z7ii-pixelshift synth` from NEF if it is packed,
 #      else from the desktop default template). With every other frame
@@ -60,27 +61,37 @@ PY
 C="$E/plugins/pixel_merge/core"
 ${HARNESS_CC:-cc} ${HARNESS_CFLAGS:--O2} -w -include "$W/harness.h" -I"$W/inc" -I"$E/sdk/core" -I"$E/sdk/abi" -I"$E/sdk" -I"$T/src" -I"$C" \
    "$W/harness.c" "$W/nef_file.c" "$C/ps_common.c" "$C/ps_align.c" "$C/ps_merge.c" "$C/ps_dng.c" "$C/ps_lens.c" \
-   "$T/src/nef_io.c" -lm -o "$W/harness"
+   "$T/src/nef_io.c" "$T/src/safe_out.c" -lm -o "$W/harness"
 cc -O2 "$W/tailhash.c" -o "$W/tailhash"
 "$W/harness" read "$FRAMES" "$NEF"
+bad=0
 for alg in fast adaptive; do
-  echo "camera  $alg x$FRAMES: $(HARNESS_HEADER_OUT="$W/camera_header.bin" "$W/harness" $alg "$FRAMES" "$NEF" 2>/dev/null | grep -E 'status|io:' | tr '\n' ' ')"
+  cam_line="$(HARNESS_HEADER_OUT="$W/camera_header.bin" "$W/harness" $alg "$FRAMES" "$NEF" 2>/dev/null | grep -E 'status|io:' | tr '\n' ' ')"
+  echo "camera  $alg x$FRAMES: $cam_line"
+  # HARNESS_CANCEL_AT and the pool settings ask for a merge that does not finish
+  if [ -z "${HARNESS_CANCEL_AT:-}${HARNESS_POOL_FREE:-}${HARNESS_POOL1_FREE:-}" ]; then
+    case "$cam_line" in *"status=0 "*) ;; *) echo "camera $alg: FAIL (merge failed)"; bad=1 ;; esac
+  fi
   [ -n "${HARNESS_HEADER_OUT:-}" ] && cp "$W/camera_header.bin" "$HARNESS_HEADER_OUT"
   if [ "${COMPARE:-0}" = 1 ]; then
     scale=1; [ "$FRAMES" -ge 16 ] && scale=2
     px=$((8256*5504*6*scale*scale))
     rm -f "$W/p.dng"; mkfifo "$W/p.dng"
     "$W/tailhash" "$px" "$W/desktop_header.bin" < "$W/p.dng" > "$W/hash.txt" &
+    hash=$!   # waits for ever on the pipe if the merge ends before opening it
     files=(); for _ in $(seq "$FRAMES"); do files+=("$NEF"); done
-    "$T/build/z7ii-pixelshift" merge --files "${files[@]}" --algorithm $alg --scale $scale --output "$W/p.dng" --quiet
+    "$T/build/z7ii-pixelshift" merge --files "${files[@]}" --algorithm $alg --scale $scale --output "$W/p.dng" --quiet ||
+      { echo "desktop $alg: FAIL (merge failed)"; bad=1; kill $hash 2>/dev/null || true; }
     wait
     echo "desktop $alg x$FRAMES: $(cat "$W/hash.txt")"
+    cam=$(echo "$cam_line" | sed -n 's/.*pixel_fnv=\([0-9a-f]*\).*/\1/p')
+    if [ -n "$cam" ] && grep -q "$cam" "$W/hash.txt"; then echo "pixels camera == desktop"
+    else echo "pixels $alg: FAIL (camera '$cam')"; bad=1; fi
     python3 "$HERE/lens_tags.py" "$W/camera_header.bin" "$W/desktop_header.bin"
     rm -f "$W/p.dng"
   fi
 done
 
-bad=0
 check() {   # check NAME EXPECTED_GLOB LINE
   case "$3" in $2) echo "$1: OK ($3)" ;; *) echo "$1: FAIL ($3)"; bad=1 ;; esac
 }
@@ -128,8 +139,10 @@ fi
 BIN="$T/build/z7ii-pixelshift"
 rm -rf "$W/chart"
 # synth needs a packed template: NEF itself, else the desktop default (Z7PS_TEMPLATE)
-"$BIN" synth --output "$W/chart" --frames 4 --scene chart --template "$NEF" > "$W/synth.log" 2>&1 ||
-  "$BIN" synth --output "$W/chart" --frames 4 --scene chart >> "$W/synth.log" 2>&1
+# and the NEF's ISO, since a series with different ISOs is refused before the alignment
+iso=$(exiftool -s3 -ExifIFD:ISO "$NEF")
+"$BIN" synth --output "$W/chart" --frames 4 --scene chart --iso "$iso" --template "$NEF" > "$W/synth.log" 2>&1 ||
+  "$BIN" synth --output "$W/chart" --frames 4 --scene chart --iso "$iso" >> "$W/synth.log" 2>&1
 OTHER="$W/chart/SYN_00.NEF"
 rm -f "$W/chart"/SYN_0[123].NEF
 partial=(); for _ in $(seq $((FRAMES - 2))); do partial+=("$NEF"); done; partial+=("$OTHER")
@@ -155,7 +168,9 @@ for alg in fast adaptive; do
     px=$((8256*5504*6*scale*scale))
     rm -f "$W/p.dng"; mkfifo "$W/p.dng"
     "$W/tailhash" "$px" "$W/desktop_header.bin" < "$W/p.dng" > "$W/hash.txt" &
-    "$BIN" merge --files "$NEF" "${partial[@]}" --algorithm $alg --scale $scale --output "$W/p.dng" --quiet 2>/dev/null || true
+    hash=$!
+    "$BIN" merge --files "$NEF" "${partial[@]}" --algorithm $alg --scale $scale --output "$W/p.dng" --quiet 2>/dev/null ||
+      kill $hash 2>/dev/null || true
     wait
     cam=$(echo "$line" | sed -n 's/.*pixel_fnv=\([0-9a-f]*\).*/\1/p')
     grep -q "$cam" "$W/hash.txt" && verdict=OK || { verdict=FAIL; bad=1; }

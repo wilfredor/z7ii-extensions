@@ -27,6 +27,7 @@
  *   measured along the edge normal, or -1 when the ROI has no usable edge.
  */
 #include "metrics.h"
+#include "safe_out.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -487,8 +488,9 @@ int write_tiff16(const char *path, const uint16_t *rgb, uint32_t w, uint32_t h)
     put32(hdr + xres_off + 4, 1);
     put32(hdr + yres_off, 72);
     put32(hdr + yres_off + 4, 1);
-    FILE *f = fopen(path, "wb");
-    if (!f) return -1;
+    safe_out so;
+    if (safe_out_open(&so, path, "wb")) return -1;
+    FILE *f = so.f;
     int ok = fwrite(hdr, 1, data_off, f) == data_off;
     unsigned char *row = (unsigned char *)malloc((size_t)w * 6);
     if (!row) ok = 0;
@@ -498,8 +500,7 @@ int write_tiff16(const char *path, const uint16_t *rgb, uint32_t w, uint32_t h)
         ok = fwrite(row, 1, (size_t)w * 6, f) == (size_t)w * 6;
     }
     free(row);
-    if (fclose(f) != 0) ok = 0;
-    return ok ? 0 : -1;
+    return safe_out_close(&so, ok);
 }
 
 static unsigned char srgb8(double v)
@@ -526,11 +527,12 @@ int write_preview_ppm(const char *path, const uint16_t *rgb, uint32_t w, uint32_
     unsigned char *lut = (unsigned char *)malloc(65536);
     if (!lut) return -1;
     for (unsigned i = 0; i < 65536; ++i) lut[i] = srgb8(i / 65535.0);
-    FILE *f = fopen(path, "wb");
-    if (!f) {
+    safe_out so;
+    if (safe_out_open(&so, path, "wb")) {
         free(lut);
         return -1;
     }
+    FILE *f = so.f;
     int ok = fprintf(f, "P6\n%u %u\n255\n", w, h) > 0;
     unsigned char *row = (unsigned char *)malloc((size_t)w * 3);
     if (!row) ok = 0;
@@ -547,17 +549,16 @@ int write_preview_ppm(const char *path, const uint16_t *rgb, uint32_t w, uint32_
     }
     free(row);
     free(lut);
-    if (fclose(f) != 0) ok = 0;
-    return ok ? 0 : -1;
+    return safe_out_close(&so, ok);
 }
 
 int write_pgm8(const char *path, const uint8_t *g, uint32_t w, uint32_t h)
 {
     if (!path || !g || !w || !h) return -1;
-    FILE *f = fopen(path, "wb");
-    if (!f) return -1;
+    safe_out so;
+    if (safe_out_open(&so, path, "wb")) return -1;
+    FILE *f = so.f;
     int ok = fprintf(f, "P5\n%u %u\n255\n", w, h) > 0;
     if (ok) ok = fwrite(g, 1, (size_t)w * h, f) == (size_t)w * h;
-    if (fclose(f) != 0) ok = 0;
-    return ok ? 0 : -1;
+    return safe_out_close(&so, ok);
 }

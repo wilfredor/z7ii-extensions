@@ -81,8 +81,9 @@ static int st_seek(u32 *file,u32 offset,u32 whence,u32 *out)
     position=offset; *out=offset;
     return 1;
 }
-static u32 st_read(u32 *file,const struct request *r,u32 bytes,u32 *actual)
+static u32 st_read(u32 *file,const void *request,u32 bytes,u32 *actual)
 {
+    const struct request *r=request;
     (void)file;
     if (!is_open) return 1;
     size_t n=position<disk_size ? disk_size-position : 0;
@@ -99,8 +100,9 @@ static void put(size_t at,const void *data,size_t n)
     memcpy(disk+at,data,n);
     if (at+n>disk_size) disk_size=at+n;
 }
-static u32 st_write(u32 *file,const struct request *r,u32 bytes,u32 *actual)
+static u32 st_write(u32 *file,const void *request,u32 bytes,u32 *actual)
 {
+    const struct request *r=request;
     (void)file;
     if (!is_open || !open_rw) return 1;
     if (++writes==cut_at) {

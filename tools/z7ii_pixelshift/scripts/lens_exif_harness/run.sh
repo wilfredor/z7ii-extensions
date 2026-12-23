@@ -26,7 +26,8 @@ def sub(p,a,b):
 sub(W+'/inc/card_read.h','#define Z72_CARD_CALL(a,r,...) ((r (*)(__VA_ARGS__))(a))','#define Z72_CARD_CALL(a,r,...) ((r (*)(__VA_ARGS__))harness_call(a))')
 sub(W+'/nef_file.c','#define CALL(a,r,...) ((r (*)(__VA_ARGS__))(a))','#define CALL(a,r,...) ((r (*)(__VA_ARGS__))harness_call(a))')
 PY
-cc -O1 -g -Wall -Wextra -Wno-unused-function -fsanitize=address,undefined -include "$HERE/harness.h" \
+. "$HERE/../sanitizer_cc.sh"
+"$CC" -O1 -g -Wall -Wextra -Wno-unused-function -fsanitize=address,undefined -include "$HERE/harness.h" \
    -I"$W/inc" -I"$E/sdk/core" -I"$E/sdk/abi" -I"$E/plugins/lens_exif" \
    "$HERE/harness.c" "$W/nef_file.c" "$E/plugins/lens_exif/rewrite.c" -o "$W/harness"
 LR=$(brew --prefix libraw 2>/dev/null || echo /opt/homebrew/opt/libraw)
@@ -104,7 +105,10 @@ PY
     copy_nef "$NEF" "$F"
     python3 "$HERE/simulate_lens.py" "$F" "Viltrox AF 14mm f/4.0 Z" --make-absent --spec-absent
     local before_tags warn0; before_tags=$(tags "$F"); warn0=$(warnings "$F")
-    check "$label result" "$(env $envset "$W/harness" rewrite "$F" | cut -d' ' -f1)" "$want_result"
+    local result
+    result=$(env $envset "$W/harness" rewrite "$F")
+    check "$label result" "${result%% *}" "$want_result"
+    if [ -n "${4:-}" ]; then check "$label writes" "${result##*writes=}" "$4"; fi
     check "$label original tags still read" "$(tags "$F")" "$before_tags"
     check "$label exiftool warnings unchanged" "$(warnings "$F")" "$warn0"
     check "$label LibRaw pixels" "$(pixels "$F")" "$ref_pixels"
@@ -112,6 +116,9 @@ PY
     check "$label retry tags" "$(tags "$F")" "Viltrox|Viltrox AF 14mm f/4.0 Z/FE|14 14 4 4"
   }
   fault "torn append" "HARNESS_FAIL_WRITE=1" "result=append"
+  fault "damaged appended value" "HARNESS_BAD_APPEND=1" "result=reopen" 1
+  fault "power-off during reopen for append" "HARNESS_STOP_OPEN=2" "result=stopped" 0
+  fault "power-off during reopen for commit" "HARNESS_STOP_OPEN=3" "result=stopped" 1
   fault "lost before repoint" "HARNESS_FAIL_OPEN=3" "result=reopen"
   fault "torn pointer write" "HARNESS_FAIL_WRITE=2" "result=commit"
   rm -f "$F"

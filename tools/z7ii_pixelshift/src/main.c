@@ -50,6 +50,7 @@
 #include "synth.h"
 #include "lenscal.h"
 #include "ps_lens.h"
+#include "safe_out.h"
 #include "wrap.h"
 
 /* Default CC0 Z 7II template NEF (raw.pixls.us Z72_0031.NEF, packed 14-bit): $Z7PS_TEMPLATE,
@@ -79,8 +80,18 @@ static int g_quiet = 0;
 static void on_sigint(int sig)
 {
     (void)sig;
-    if (g_cancel) _exit(130);
+    if (g_cancel) {
+        safe_out_abort();
+        _exit(130);
+    }
     g_cancel = 1;
+}
+
+/* Where no loop polls g_cancel: end at once, without leaving temporary files. */
+static void on_abort(int sig)
+{
+    safe_out_abort();
+    _exit(128 + sig);
 }
 
 static void *xmalloc(size_t n)
@@ -135,6 +146,28 @@ static int ensure_dir(const char *dir)
     struct stat st;
     if (!stat(dir, &st)) return S_ISDIR(st.st_mode) ? 0 : -1;
     return mkdir(dir, 0755);
+}
+
+/* An output must not be one of the inputs, nor share its file with another output: the
+ * command would destroy one of them. Unused entries are 0. Returns -1 with a message. */
+static int check_outputs(const char *const *out, unsigned nout, const char *const *in, unsigned nin)
+{
+    for (unsigned i = 0; i < nout; ++i) {
+        for (unsigned k = 0; k < nin; ++k)
+            if (same_file(out[i], in[k])) {
+                die_msg("refusing to overwrite the input %s", in[k]);
+                return -1;
+            }
+        struct stat st;
+        /* sharing a device such as /dev/null is harmless */
+        if (!out[i] || (!stat(out[i], &st) && !S_ISREG(st.st_mode))) continue;
+        for (unsigned k = i + 1; k < nout; ++k)
+            if (same_file(out[i], out[k])) {
+                die_msg("%s is given for two outputs", out[k]);
+                return -1;
+            }
+    }
+    return 0;
 }
 
 static int parse_alg(const char *s)
@@ -236,7 +269,7 @@ static void hal_done(hal_ctx *h)
 /* ------------------------------------------------------- buffered file output */
 
 typedef struct outfile {
-    FILE *f;              /* 0 = null output (count only) */
+    safe_out so;          /* so.f = 0: null output (count only) */
     uint8_t *buf;
     size_t fill;
     double write_s;       /* time spent in fwrite/fclose */
@@ -246,9 +279,9 @@ typedef struct outfile {
 
 static int out_flush(outfile *o)
 {
-    if (o->f && o->fill) {
+    if (o->so.f && o->fill) {
         double t0 = now_s();
-        if (fwrite(o->buf, 1, o->fill, o->f) != o->fill) o->error = 1;
+        if (fwrite(o->buf, 1, o->fill, o->so.f) != o->fill) o->error = 1;
         o->write_s += now_s() - t0;
     }
     o->fill = 0;
@@ -260,7 +293,7 @@ static int out_write(void *ctx, const void *data, uint32_t bytes)
     outfile *o = ctx;
     const uint8_t *p = data;
     o->bytes += bytes;
-    if (!o->f) return 0;
+    if (!o->so.f) return 0;
     while (bytes) {
         size_t room = OUT_BUFFER_BYTES - o->fill;
         size_t n = bytes < room ? bytes : room;
@@ -277,32 +310,33 @@ static int out_open(outfile *o, const char *path)
 {
     memset(o, 0, sizeof *o);
     if (!path) return 0;
-    o->f = fopen(path, "wb");
-    if (!o->f) return -1;
-    setvbuf(o->f, 0, _IONBF, 0);
+    if (safe_out_open(&o->so, path, "wb")) return -1;
+    setvbuf(o->so.f, 0, _IONBF, 0);
     o->buf = xmalloc(OUT_BUFFER_BYTES);
     if (o->buf) return 0;
-    int e = errno;
-    fclose(o->f);
-    o->f = 0;
-    errno = e;
+    safe_out_close(&o->so, 0);
+    errno = ENOMEM;
     return -1;
 }
 
-static int out_close(outfile *o)
+/* ok = 0 discards the file (an earlier file of that name stays as it was). */
+static int out_close(outfile *o, int ok)
 {
-    int rc = out_flush(o);
-    if (o->f) {
+    int rc = out_flush(o) || !ok ? -1 : 0;
+    if (o->so.f) {
         double t0 = now_s();
-        /* push the data to the device, so storage_write is not just the page-cache copy */
+        /* push the data to the device, so storage_write is not just the page-cache copy
+         * (a pipe has no device to flush) */
+        if (!rc && o->so.tmp) {
+            int fd = fileno(o->so.f);
 #if defined(__APPLE__) && defined(F_FULLFSYNC)
-        if (!rc && fcntl(fileno(o->f), F_FULLFSYNC) == -1 && fsync(fileno(o->f))) rc = -1;
+            if (fcntl(fd, F_FULLFSYNC) == -1 && fsync(fd)) rc = -1;
 #else
-        if (!rc && fsync(fileno(o->f))) rc = -1;
+            if (fsync(fd)) rc = -1;
 #endif
-        if (fclose(o->f)) rc = -1;
+        }
+        if (safe_out_close(&o->so, !rc)) rc = -1;
         o->write_s += now_s() - t0;
-        o->f = 0;
     }
     free(o->buf);
     o->buf = 0;
@@ -780,8 +814,9 @@ static void bench_print(const bench_rec *br)
 
 static int bench_write_json(const char *path, const bench_rec *r, unsigned n)
 {
-    FILE *f = fopen(path, "w");
-    if (!f) return -1;
+    safe_out so;
+    if (safe_out_open(&so, path, "w")) return -1;
+    FILE *f = so.f;
     fprintf(f, "{\n  \"tool\": \"z7ii-pixelshift\",\n  \"runs\": [\n");
     for (unsigned i = 0; i < n; ++i) {
         const bench_rec *b = &r[i];
@@ -808,13 +843,14 @@ static int bench_write_json(const char *path, const bench_rec *r, unsigned n)
         fprintf(f, "}%s\n", i + 1 < n ? "," : "");
     }
     fprintf(f, "  ]\n}\n");
-    return fclose(f);
+    return safe_out_close(&so, 1);
 }
 
 static int bench_write_csv(const char *path, const bench_rec *r, unsigned n)
 {
-    FILE *f = fopen(path, "w");
-    if (!f) return -1;
+    safe_out so;
+    if (safe_out_open(&so, path, "w")) return -1;
+    FILE *f = so.f;
     fprintf(f, "label,algorithm,frames,scale,out_width,out_height,input_mode");
     for (int s = 0; s < BS_COUNT; ++s) fprintf(f, ",%s_s", bs_names[s]);
     fprintf(f, ",total_s,mp_per_s,process_peak_rss_bytes,peak_rss_rise_bytes,arena_reserved_bytes,"
@@ -834,7 +870,7 @@ static int bench_write_csv(const char *path, const bench_rec *r, unsigned n)
                 (unsigned long long)b->allocations, (unsigned long long)b->bytes_read,
                 (unsigned long long)b->bytes_written, b->storage_wait_s, b->frames_aligned);
     }
-    return fclose(f);
+    return safe_out_close(&so, 1);
 }
 
 /* ------------------------------------------------------- merge to a DNG file */
@@ -850,6 +886,7 @@ typedef struct merge_report {
     double dng_s, write_s;    /* DNG generation (header + rows minus fwrite), storage write */
     uint64_t bytes_written;
     double total_s;
+    int extra_failed;         /* the DNG is fine, but a mask, TIFF or preview was not written */
     uint16_t *full;           /* when capture_full */
     uint8_t *mask;
 } merge_report;
@@ -922,8 +959,7 @@ static int merge_to_outputs(burst *b, const run_cfg *cfg, const merge_out *mo, m
     if (!scratch || ps_dng_begin(&w, &dm, scratch)) {
         die_msg("cannot build the DNG header (%ux%u)", ow, oh);
         free(scratch);
-        out_close(&of);
-        if (mo->dng_path) remove(mo->dng_path);
+        out_close(&of, 0);
         return sink_fail(&s, PS_ERR_WRITE);
     }
     free(scratch);
@@ -934,8 +970,7 @@ static int merge_to_outputs(burst *b, const run_cfg *cfg, const merge_out *mo, m
     int rc = run_algorithm(b, cfg, make_sink(&s), &rep->run);
     if (rc == PS_OK && s.error) rc = PS_ERR_WRITE;
     if (rc == PS_OK && ps_dng_end(&w)) rc = PS_ERR_WRITE;
-    if (out_close(&of) && rc == PS_OK) rc = PS_ERR_WRITE;
-    if (rc != PS_OK && mo->dng_path) remove(mo->dng_path);
+    if (out_close(&of, rc == PS_OK) && rc == PS_OK) rc = PS_ERR_WRITE;
 
     rep->dng_s = hdr_s + s.dng_rows_s - s.write_s_in_rows;
     rep->write_s = of.write_s;
@@ -945,8 +980,10 @@ static int merge_to_outputs(burst *b, const run_cfg *cfg, const merge_out *mo, m
         if (!s.mask_seen)
             fprintf(stderr, "note: %s produces no coverage mask; %s not written\n", alg_names[cfg->alg],
                     mo->mask_path);
-        else if (write_pgm8(mo->mask_path, s.mask, ow, oh))
+        else if (write_pgm8(mo->mask_path, s.mask, ow, oh)) {
             die_msg("cannot write %s", mo->mask_path);
+            rep->extra_failed = 1;
+        }
     }
     if (!s.mask_seen && s.mask) {
         free(s.mask);
@@ -957,12 +994,16 @@ static int merge_to_outputs(burst *b, const run_cfg *cfg, const merge_out *mo, m
         wb[0] = (double)b->info[ref].wb_q10[0] / b->info[ref].wb_q10[1];
         wb[2] = (double)b->info[ref].wb_q10[3] / b->info[ref].wb_q10[1];
     }
-    if (rc == PS_OK && mo->tiff_path && write_tiff16(mo->tiff_path, s.full, ow, oh))
+    if (rc == PS_OK && mo->tiff_path && write_tiff16(mo->tiff_path, s.full, ow, oh)) {
         die_msg("cannot write %s", mo->tiff_path);
+        rep->extra_failed = 1;
+    }
     if (rc == PS_OK && mo->preview_path) {
         uint16_t *pv = sink_preview(&s);
-        if (!pv || write_preview_ppm(mo->preview_path, pv, s.pw, s.ph, wb))
+        if (!pv || write_preview_ppm(mo->preview_path, pv, s.pw, s.ph, wb)) {
             die_msg("cannot write %s", mo->preview_path);
+            rep->extra_failed = 1;
+        }
         free(pv);
     }
     free(s.pacc);
@@ -997,7 +1038,7 @@ static int preload_burst(const burst *fb, burst *mb, double *read_s, double *dec
     for (unsigned n = 0; n < fb->frames; ++n) {
         double t0 = now_s();
         FILE *f = fopen(fb->paths[n], "rb");
-        if (!f) { free(buf); return -1; }
+        if (!f) { die_msg("%s: %s", fb->paths[n], strerror(errno)); free(buf); return -1; }
         setvbuf(f, 0, _IONBF, 0);
         size_t got;
         while ((got = fread(buf, 1, 4u << 20, f)) > 0) *file_bytes += got;
@@ -1123,8 +1164,9 @@ static void usage(FILE *f)
  * displacement at the image centre for the frames that were used. */
 static int write_align_report(const char *path, const burst *b, const run_cfg *cfg, const run_result *r)
 {
-    FILE *f = fopen(path, "w");
-    if (!f) return -1;
+    safe_out so;
+    if (safe_out_open(&so, path, "w")) return -1;
+    FILE *f = so.f;
     fprintf(f, "algorithm\tframe\tused\tfield_valid\tnodes_accepted\tnodes_total\tfit_rms_px\tfit_dx_px\tfit_dy_px"
                "\tcentre_dx_px\tcentre_dy_px\tnominal_dx_px\tnominal_dy_px\tiso\tnoise_alpha\tnoise_beta"
                "\talign_alpha\talign_beta\talign_capped\tfit_alpha\tfit_beta\tnoise_capped\tgain_r\tgain_g\tgain_b\n");
@@ -1150,7 +1192,7 @@ static int write_align_report(const char *path, const burst *b, const run_cfg *c
         else
             fprintf(f, "NA\tNA\tNA\n");
     }
-    return fclose(f) ? -1 : 0;
+    return safe_out_close(&so, 1);
 }
 
 static int cmd_merge(int argc, char **argv)
@@ -1208,6 +1250,12 @@ static int cmd_merge(int argc, char **argv)
     if (input ? burst_open_dir(&b, input, err, sizeof err) : burst_open_files(&b, files, nfiles, err, sizeof err)) {
         die_msg("%s", err);
         return 1;
+    }
+    const char *const outs[] = {null_output ? 0 : output, mask, tiff, preview, align_report, bench_json,
+                                bench_csv};
+    if (check_outputs(outs, sizeof outs / sizeof outs[0], (const char *const *)b.paths, b.frames)) {
+        burst_free(&b);
+        return 2;
     }
     char why[128];
     if (!alg_supported(alg, &b, why, sizeof why)) { die_msg("%s", why); burst_free(&b); return 2; }
@@ -1292,6 +1340,7 @@ static int cmd_merge(int argc, char **argv)
         burst_free(&b);
         return 3;
     }
+    int status = rep.extra_failed;
     if (benchmark) {
         bench_rec br;
         bench_fill(&br, "merge", &cfg, &b, &rep.run, -1, 0, b.file_bytes_read, rep.dng_s, rep.write_s,
@@ -1299,11 +1348,17 @@ static int cmd_merge(int argc, char **argv)
                    "streaming NEF read+decode");
         br.peak_rss_rise = peak_rss_bytes() - rss0;
         bench_print(&br);
-        if (bench_json && bench_write_json(bench_json, &br, 1)) die_msg("cannot write %s", bench_json);
-        if (bench_csv && bench_write_csv(bench_csv, &br, 1)) die_msg("cannot write %s", bench_csv);
+        if (bench_json && bench_write_json(bench_json, &br, 1)) {
+            die_msg("cannot write %s", bench_json);
+            status = 1;
+        }
+        if (bench_csv && bench_write_csv(bench_csv, &br, 1)) {
+            die_msg("cannot write %s", bench_csv);
+            status = 1;
+        }
     }
     burst_free(&b);
-    return 0;
+    return status;
 }
 
 /* -------------------------------------------------------------------- wrap */
@@ -1411,9 +1466,17 @@ static int cmd_wrap(int argc, char **argv)
         return 1;
     }
 
+    for (unsigned k = 0; k < n; ++k) {
+        char p[1200];
+        const char *one = p;
+        snprintf(p, sizeof p, "%s/%s_%02u.NEF", outdir, name, k);
+        if (check_outputs(&one, 1, (const char *const *)paths, n) || check_outputs(&one, 1, &tmpl, 1)) return 2;
+    }
+
     static wrap_src src[PS_MAX_FRAMES];
     int rc = 1;
     uint16_t *canvas = 0;
+    safe_out tsv_out = {0, 0, 0};
     FILE *tsv = 0;
     double dx[PS_MAX_FRAMES] = {0}, dy[PS_MAX_FRAMES] = {0}, score[PS_MAX_FRAMES] = {0};
     for (unsigned i = 0; i < n; ++i) {
@@ -1455,7 +1518,7 @@ static int cmd_wrap(int argc, char **argv)
     canvas = xmalloc((size_t)NEF_Z7II_RAW_WIDTH * NEF_Z7II_RAW_HEIGHT * sizeof(uint16_t));
     char tpath[1200];
     snprintf(tpath, sizeof tpath, "%s/wrap.tsv", outdir);
-    tsv = fopen(tpath, "w");
+    if (!safe_out_open(&tsv_out, tpath, "w")) tsv = tsv_out.f;
     if (!canvas || !tsv) { die_msg("cannot write %s", tpath); goto out; }
     fprintf(tsv, "frame\tfile\tsource\tshot\tmake\tmodel\tiso\tblack_r\tblack_g1\tblack_g2\tblack_b\tsource_white"
                  "\tgain\twb_r\twb_b\tflip\tpad\tshift_dx_px\tshift_dy_px\tssd_ratio\tpattern_rms_px\n");
@@ -1495,7 +1558,10 @@ static int cmd_wrap(int argc, char **argv)
     }
     rc = 0;
 out:
-    if (tsv && fclose(tsv)) rc = 1;
+    if (tsv && safe_out_close(&tsv_out, !rc) && !rc) {
+        die_msg("cannot write %s/wrap.tsv", outdir);
+        rc = 1;
+    }
     free(canvas);
     for (unsigned i = 0; i < n; ++i) { wrap_free(&src[i]); free(paths[i]); }
     return rc;
@@ -1601,8 +1667,9 @@ static void synth_geometry(synth_opts *so)
 static int write_truth_json(const char *path, const burst *b, const synth_params *sp,
                             char names[][32])
 {
-    FILE *f = fopen(path, "w");
-    if (!f) return -1;
+    safe_out so;
+    if (safe_out_open(&so, path, "w")) return -1;
+    FILE *f = so.f;
     fprintf(f, "{\n  \"generator\": \"z7ii-pixelshift synth\",\n  \"convention\": \"d = position in frame n "
                "of the scene point seen at reference raw q, minus q (raw px); frame 0 is the reference\",\n");
     fprintf(f, "  \"frames\": %u, \"scene\": \"%s\", \"pattern\": \"%s\", \"iso\": %u, \"motion\": %d, "
@@ -1627,7 +1694,7 @@ static int write_truth_json(const char *path, const burst *b, const synth_params
                 b->nominal_dy_q8[n] / 256.0, b->info[n].recorded_valid, b->info[n].recorded_dx_q8 / 256.0,
                 b->info[n].recorded_dy_q8 / 256.0, pg[n][0], pg[n][1], pg[n][2], po[n], n + 1 < b->frames ? "," : "");
     fprintf(f, "  ]\n}\n");
-    return fclose(f);
+    return safe_out_close(&so, 1);
 }
 
 static int32_t q8_to_q4(int32_t v)
@@ -1635,21 +1702,46 @@ static int32_t q8_to_q4(int32_t v)
     return v >= 0 ? (v + 8) >> 4 : -((-v + 8) >> 4);
 }
 
-/* Write a memory burst as NEFs from the template. names receives the file names. */
-static int write_burst_nefs(const burst *b, const char *dir, const char *tmpl, char names[][32])
+/* The names write_burst_nefs will use must not be the template or the scene image. */
+static int check_burst_names(const char *dir, const char *prefix, unsigned frames, const char *tmpl,
+                             const synth_params *sp)
 {
+    const char *const in[] = {tmpl, sp->scene == SYNTH_IMAGE ? sp->image_path : 0};
+    for (unsigned n = 0; n < frames; ++n) {
+        char p[1200];
+        const char *one = p;
+        snprintf(p, sizeof p, "%s/%s_%02u.NEF", dir, prefix, n);
+        if (check_outputs(&one, 1, in, 2)) return -1;
+    }
+    return 0;
+}
+
+/* Write a memory burst as NEFs from the template, with the burst's ISO, black level and white
+ * balance. names receives the file names. *written counts the files that are complete. */
+static int write_burst_nefs(const burst *b, const char *dir, const char *tmpl, const char *prefix,
+                            char names[][32], unsigned *written)
+{
+    *written = 0;
     for (unsigned n = 0; n < b->frames; ++n) {
-        snprintf(names[n], 32, "SYN_%02u.NEF", n);
+        snprintf(names[n], 32, "%s_%02u.NEF", prefix, n);
         char path[1200], err[512];
         snprintf(path, sizeof path, "%s/%s", dir, names[n]);
+        const ps_frame_info *in = &b->info[n];
+        nef_wrap_meta wm;
+        memset(&wm, 0, sizeof wm);
+        wm.iso = in->iso;
+        for (int c = 0; c < 4; ++c) wm.black[c] = (uint16_t)in->black[c];
+        wm.wb_r_512 = (in->wb_q10[0] * 512u + in->wb_q10[1] / 2) / in->wb_q10[1];
+        wm.wb_b_512 = (in->wb_q10[3] * 512u + in->wb_q10[1] / 2) / in->wb_q10[1];
         /* Always write a position (the template has its own valid one: inheriting it would
          * make every frame's recorded delta 0). Handheld frames record 0. */
         int32_t px = b->info[n].recorded_valid ? q8_to_q4(b->info[n].recorded_dx_q8) : 0;
         int32_t py = b->info[n].recorded_valid ? q8_to_q4(b->info[n].recorded_dy_q8) : 0;
-        if (nef_write_synthetic(tmpl, path, b->memory[n], 1, px, py, err, sizeof err)) {
+        if (nef_write_wrapped(tmpl, path, b->memory[n], px, py, &wm, err, sizeof err)) {
             die_msg("%s", err);
             return -1;
         }
+        ++*written;
         if (!g_quiet) fprintf(stderr, "  wrote %s\n", path);
     }
     return 0;
@@ -1704,6 +1796,7 @@ static int cmd_synth(int argc, char **argv)
     so.sp.height = tm.info.height;
     if (ensure_dir(outdir)) { die_msg("cannot create %s", outdir); return 1; }
     if (check_disk(outdir, so.sp.frames)) return 1;
+    if (check_burst_names(outdir, "SYN", so.sp.frames, tmpl, &so.sp)) return 2;
 
     burst b;
     memset(&b, 0, sizeof b);
@@ -1713,7 +1806,8 @@ static int cmd_synth(int argc, char **argv)
     if (synth_generate(&so.sp, 1, &b, 0, err, sizeof err)) { die_msg("%s", err); return 1; }
     if (!g_quiet) fprintf(stderr, "synth: rendered in %.1f s\n", now_s() - t0);
     char names[PS_MAX_FRAMES][32];
-    int rc = write_burst_nefs(&b, outdir, tmpl, names);
+    unsigned written;
+    int rc = write_burst_nefs(&b, outdir, tmpl, "SYN", names, &written);
     if (!rc) {
         char path[1200];
         snprintf(path, sizeof path, "%s/truth.json", outdir);
@@ -1785,6 +1879,8 @@ static int cmd_eval(int argc, char **argv)
     }
     if (check_frames(so.sp.frames)) return 2;
     if (so.sp.scene == SYNTH_IMAGE && !so.sp.image_path) so.sp.image_path = DEFAULT_TEMPLATE;
+    const char *const outs[] = {json, csv};
+    if (check_outputs(outs, 2, &so.sp.image_path, 1)) return 2;
     synth_geometry(&so);
     if (so.sp.scene == SYNTH_IMAGE && !so.full) {
         /* image scenes keep the generator's own native size (2 binned px per raw px) */
@@ -1824,13 +1920,14 @@ static int cmd_eval(int argc, char **argv)
     double mtf_truth = chart ? mtf50_slanted_edge(truth.rgb, ow, oh, mx0, my0, mrw, mrh) : -1;
     const uint8_t *qmask = so.sp.motion ? truth.motion_mask : 0;
 
+    int write_failed = 0;
     if (outdir) {
         char p[1200];
         snprintf(p, sizeof p, "%s/truth.ppm", outdir);
-        write_preview_ppm(p, truth.rgb, ow, oh, wb);
+        if (write_preview_ppm(p, truth.rgb, ow, oh, wb)) { die_msg("cannot write %s", p); write_failed = 1; }
         if (qmask) {
             snprintf(p, sizeof p, "%s/truth_motion_mask.pgm", outdir);
-            write_pgm8(p, truth.motion_mask, ow, oh);
+            if (write_pgm8(p, truth.motion_mask, ow, oh)) { die_msg("cannot write %s", p); write_failed = 1; }
         }
     }
 
@@ -1875,6 +1972,7 @@ static int cmd_eval(int argc, char **argv)
         merge_out mo = {0, 0, 0, outdir ? ppm : 0, 1};
         merge_report rep;
         er->rc = merge_to_outputs(&b, &cfg, &mo, &rep);
+        write_failed |= rep.extra_failed;
         if (er->rc != PS_OK) {
             snprintf(er->note, sizeof er->note, "failed: %s", status_name(er->rc));
             free(rep.full);
@@ -1917,7 +2015,7 @@ static int cmd_eval(int argc, char **argv)
         if (outdir && rep.mask) {
             char p[1200];
             snprintf(p, sizeof p, "%s/%s_mask.pgm", outdir, alg_names[alg]);
-            write_pgm8(p, rep.mask, ow, oh);
+            if (write_pgm8(p, rep.mask, ow, oh)) { die_msg("cannot write %s", p); write_failed = 1; }
         }
         free(rep.full);
         free(rep.mask);
@@ -1953,9 +2051,10 @@ static int cmd_eval(int argc, char **argv)
            "(alignRMS/Max at the image centre vs truth; gridRMS: core field over a 9x9 grid).\n");
 
     if (json) {
-        FILE *f = fopen(json, "w");
-        if (!f) die_msg("cannot write %s", json);
+        safe_out out;
+        if (safe_out_open(&out, json, "w")) { die_msg("cannot write %s", json); write_failed = 1; }
         else {
+            FILE *f = out.f;
             fprintf(f, "{\n  \"frames\": %u, \"scene\": \"%s\", \"pattern\": \"%s\", \"iso\": %u, \"motion\": %d, "
                        "\"scale\": %u, \"out_width\": %u, \"out_height\": %u, \"truth_mtf50\": ",
                     b.frames, chart ? "chart" : "image", so.sp.pattern == SYNTH_HANDHELD ? "handheld" : "pixelshift",
@@ -1984,13 +2083,14 @@ static int cmd_eval(int argc, char **argv)
                 fprintf(f, "}%s\n", i + 1 < nrows ? "," : "");
             }
             fprintf(f, "  ]\n}\n");
-            fclose(f);
+            if (safe_out_close(&out, 1)) { die_msg("cannot write %s", json); write_failed = 1; }
         }
     }
     if (csv) {
-        FILE *f = fopen(csv, "w");
-        if (!f) die_msg("cannot write %s", csv);
+        safe_out out;
+        if (safe_out_open(&out, csv, "w")) { die_msg("cannot write %s", csv); write_failed = 1; }
         else {
+            FILE *f = out.f;
             fprintf(f, "algorithm,status,frames,iso,motion,scale,psnr_db,psnr_luma_db,ssim_luma,false_color,"
                        "psnr_static_db,psnr_motion_db,ghosting,mtf50,align_rms_px,align_max_px,grid_rms_px,"
                        "grid_max_px,time_s,mp_per_s,frames_used,psnr_bl_db,mask_mean\n");
@@ -2006,11 +2106,11 @@ static int cmd_eval(int argc, char **argv)
                 else
                     fprintf(f, ",,,,,,,,,,,,,,,,,\n");
             }
-            fclose(f);
+            if (safe_out_close(&out, 1)) { die_msg("cannot write %s", csv); write_failed = 1; }
         }
     }
 
-    int status = 0;
+    int status = write_failed;
     for (unsigned i = 0; i < nrows; ++i)
         if (!rows[i].skipped && rows[i].rc != PS_OK) status = 1;
     for (unsigned k = 0; k < nreq; ++k) {
@@ -2090,20 +2190,31 @@ static int cmd_bench(int argc, char **argv)
     memset(&mb, 0, sizeof mb);
     int file_based = input || nfiles;
     char created[PS_MAX_FRAMES][32];
+    char prefix[24] = "SYN";
     unsigned ncreated = 0;
+    int status = 1;
+    const char *const outs[] = {json, csv};
     if (!file_based) {
         if (check_frames(so.sp.frames)) return 2;
         synth_geometry(&so);
         if (nef_dir) {
             if (!so.full) { die_msg("--nef-dir needs --full (NEFs have the Z 7II geometry)"); return 2; }
             if (ensure_dir(nef_dir) || check_disk(nef_dir, so.sp.frames)) return 1;
+            /* Without --keep the NEFs are deleted at the end: use names of our own, so that a
+             * SYN_*.NEF burst already in the directory is neither replaced nor deleted. */
+            if (!keep) snprintf(prefix, sizeof prefix, "BENCH%ld", (long)getpid());
+            if (check_burst_names(nef_dir, prefix, so.sp.frames, DEFAULT_TEMPLATE, &so.sp)) return 2;
+            for (unsigned n = 0; !keep && n < so.sp.frames; ++n) {
+                char p[1200];
+                snprintf(p, sizeof p, "%s/%s_%02u.NEF", nef_dir, prefix, n);
+                safe_out_on_abort(p);
+            }
         }
         if (!g_quiet) fprintf(stderr, "bench: generating a synthetic %u-frame burst (%s)\n", so.sp.frames,
                               so.full ? "full size" : "small");
         if (synth_generate(&so.sp, 1, &mb, 0, err, sizeof err)) { die_msg("%s", err); return 1; }
         if (nef_dir) {
-            if (write_burst_nefs(&mb, nef_dir, DEFAULT_TEMPLATE, created)) { burst_free(&mb); return 1; }
-            ncreated = mb.frames;
+            if (write_burst_nefs(&mb, nef_dir, DEFAULT_TEMPLATE, prefix, created, &ncreated)) goto out;
             burst_free(&mb);
             char *paths[PS_MAX_FRAMES];
             static char pbuf[PS_MAX_FRAMES][1200];
@@ -2111,7 +2222,7 @@ static int cmd_bench(int argc, char **argv)
                 snprintf(pbuf[n], sizeof pbuf[n], "%s/%s", nef_dir, created[n]);
                 paths[n] = pbuf[n];
             }
-            if (burst_open_files(&fb, paths, ncreated, err, sizeof err)) { die_msg("%s", err); return 1; }
+            if (burst_open_files(&fb, paths, ncreated, err, sizeof err)) { die_msg("%s", err); goto out; }
             file_based = 1;
         }
     } else if (input ? burst_open_dir(&fb, input, err, sizeof err)
@@ -2119,6 +2230,7 @@ static int cmd_bench(int argc, char **argv)
         die_msg("%s", err);
         return 1;
     }
+    if (check_outputs(outs, 2, (const char *const *)fb.paths, fb.frames)) { status = 2; goto out; }
 
     double nef_read_s = -1, decode_s = 0;
     uint64_t file_bytes = 0;
@@ -2126,11 +2238,7 @@ static int cmd_bench(int argc, char **argv)
     burst *b = &mb;
     if (file_based && !stream) {
         if (!g_quiet) fprintf(stderr, "bench: reading and decoding %u NEFs\n", fb.frames);
-        if (preload_burst(&fb, &mb, &nef_read_s, &decode_s, &file_bytes)) {
-            burst_free(&fb);
-            burst_free(&mb);
-            return 1;
-        }
+        if (preload_burst(&fb, &mb, &nef_read_s, &decode_s, &file_bytes)) goto out;
         mode = "NEF preload: fread timed (page cache may be warm), then decode (page-cache re-read) timed";
     } else if (file_based) {
         b = &fb;
@@ -2138,12 +2246,12 @@ static int cmd_bench(int argc, char **argv)
     } else {
         nef_read_s = 0;
     }
-    if (outdir && ensure_dir(outdir)) { die_msg("cannot create %s", outdir); return 1; }
+    if (outdir && ensure_dir(outdir)) { die_msg("cannot create %s", outdir); goto out; }
 
     signal(SIGINT, on_sigint);
     bench_rec recs[ALG_COUNT];
     unsigned nrec = 0;
-    int status = 0;
+    status = 0;
     static const int order[ALG_COUNT] = {ALG_LEGACY, ALG_FAST, ALG_ADAPTIVE, ALG_HANDHELD, ALG_REFERENCE};
     for (int oi = 0; oi < ALG_COUNT && !g_cancel; ++oi) {
         int alg = order[oi];
@@ -2165,7 +2273,9 @@ static int cmd_bench(int argc, char **argv)
         cfg.local_motion = so.local_motion;
         if (!cfg.grid_step && !is_z7ii_geometry(&b->info[0])) cfg.grid_step = 128;
         char dng[1200];
-        if (outdir) snprintf(dng, sizeof dng, "%s/bench_%s.dng", outdir, alg_names[alg]);
+        /* a DNG kept by an earlier --keep run is neither replaced nor deleted without --keep */
+        if (outdir && keep) snprintf(dng, sizeof dng, "%s/bench_%s.dng", outdir, alg_names[alg]);
+        else if (outdir) snprintf(dng, sizeof dng, "%s/bench_%s.%ld.dng", outdir, alg_names[alg], (long)getpid());
         merge_out mo = {outdir ? dng : 0, 0, 0, 0, 0};
         merge_report rep;
         uint64_t m0 = g_mallocs, rss0 = peak_rss_bytes();
@@ -2189,8 +2299,9 @@ static int cmd_bench(int argc, char **argv)
     if (nef_read_s >= 0 && file_based)
         printf("\nnote: nef_read and raw_decompression are shared by all algorithms (done once, counted in "
                "each total).\n");
-    if (json && bench_write_json(json, recs, nrec)) die_msg("cannot write %s", json);
-    if (csv && bench_write_csv(csv, recs, nrec)) die_msg("cannot write %s", csv);
+    if (json && bench_write_json(json, recs, nrec)) { die_msg("cannot write %s", json); status = 1; }
+    if (csv && bench_write_csv(csv, recs, nrec)) { die_msg("cannot write %s", csv); status = 1; }
+out:
     if (ncreated && !keep) {
         for (unsigned n = 0; n < ncreated; ++n) {
             char p[1200];
@@ -2317,6 +2428,11 @@ static int cmd_lenscal(int argc, char **argv)
         else { die_msg("lenscal: unknown option %s", o); usage(stderr); return 2; }
     }
     if (dist_nef && dist_pgm) { die_msg("lenscal: --distortion-nef or --distortion-pgm, not both"); return 2; }
+    {
+        const char *const outs[] = {xml, write_points, export_green}, *const in[] = {points, dist_nef, dist_pgm};
+        if (check_outputs(outs, 3, in, 3) || check_outputs(outs, 3, vig_files, (unsigned)nvig) ||
+            check_outputs(outs, 3, tca_files, (unsigned)ntca)) return 2;
+    }
     if (illum == 0) illum = vig_mode == LC_VIG_SMOOTH ? 2 : 1;
     char body[160] = "";
     if (export_green) {
@@ -2326,7 +2442,8 @@ static int cmd_lenscal(int argc, char **argv)
         lc_raw rw;
         lc_frame f;
         if (lenscal_load(dist_nef, &rw, &f, 1)) return 1;
-        FILE *pg = fopen(export_green, "wb");
+        safe_out green;
+        FILE *pg = safe_out_open(&green, export_green, "wb") ? 0 : green.f;
         int ok = pg != 0;
         if (pg) {
             fprintf(pg, "P5\n%u %u\n255\n", f.w, f.h);
@@ -2341,7 +2458,7 @@ static int cmd_lenscal(int argc, char **argv)
                 ok = fwrite(row, 1, f.w, pg) == f.w;
             }
             free(row);
-            ok = (fclose(pg) == 0) && ok;
+            ok = !safe_out_close(&green, ok);
         }
         lc_frame_free(&f);
         if (!ok) { die_msg("%s: cannot write", export_green); return 1; }
@@ -2479,7 +2596,8 @@ static int cmd_lenscal(int argc, char **argv)
             printf("  %u guide lines -> %u lines, %u %s points\n", guides.count, refined.count, np,
                    feature == LC_FEATURE_EDGE ? "edge" : "line");
             if (write_points) {
-                FILE *pf = fopen(write_points, "w");
+                safe_out pts;
+                FILE *pf = safe_out_open(&pts, write_points, "w") ? 0 : pts.f;
                 if (!pf) { die_msg("%s: cannot write", write_points); status = 1; }
                 else {
                     fprintf(pf, "# feature points found by z7ii-pixelshift lenscal in %s (image-area pixels)\n", src);
@@ -2488,7 +2606,7 @@ static int cmd_lenscal(int argc, char **argv)
                             fprintf(pf, "%.3f %.3f\n", refined.line[l].x[i], refined.line[l].y[i]);
                         fprintf(pf, "\n");
                     }
-                    fclose(pf);
+                    if (safe_out_close(&pts, 1)) { die_msg("%s: cannot write", write_points); status = 1; }
                 }
             }
         }
@@ -2512,9 +2630,8 @@ static int cmd_lenscal(int argc, char **argv)
     }
     x.comment = comment;
     if (xml) {
-        FILE *f = fopen(xml, "w");
-        if (!f || lc_write_xml(f, &x)) { die_msg("%s: cannot write", xml); if (f) fclose(f); return 1; }
-        fclose(f);
+        safe_out out;
+        if (safe_out_open(&out, xml, "w") || safe_out_close(&out, !lc_write_xml(out.f, &x))) { die_msg("%s: cannot write", xml); return 1; }
         printf("wrote %s\n", xml);
     } else {
         lc_write_xml(stdout, &x);
@@ -2567,6 +2684,10 @@ int main(int argc, char **argv)
         usage(argc < 2 ? stderr : stdout);
         return argc < 2 ? 2 : 0;
     }
+    /* merge, eval and bench replace the SIGINT handler once their merge loop runs */
+    static const int ends[] = {SIGINT, SIGTERM, SIGHUP};
+    for (unsigned i = 0; i < sizeof ends / sizeof ends[0]; ++i)
+        if (signal(ends[i], on_abort) == SIG_IGN) signal(ends[i], SIG_IGN);   /* nohup */
     const char *cmd = argv[1];
     if (!strcmp(cmd, "--version") || !strcmp(cmd, "version")) { print_licenses(stdout, 0); return 0; }
     if (!strcmp(cmd, "licenses") || !strcmp(cmd, "--licenses")) { print_licenses(stdout, 1); return 0; }

@@ -15,10 +15,11 @@ if [ "${LIBFUZZER:-0}" = 1 ]; then
     "$CLANG" "${FLAGS[@]}" -DLIBFUZZER -fsanitize=fuzzer,address,undefined -fuse-ld=lld "$HERE/fuzz.c" -o "$W/fuzz"
     "$W/fuzz" -max_total_time="${FUZZ_SECONDS:-60}" -max_len=8192
 else
+    . "$HERE/../sanitizer_cc.sh"
     SAN=(-fsanitize=address,undefined -fno-sanitize-recover=undefined)
-    ${CC:-cc} "${FLAGS[@]}" "${SAN[@]}" "$HERE/fuzz.c" -o "$W/fuzz" 2>/dev/null || {
+    "$CC" "${FLAGS[@]}" "${SAN[@]}" "$HERE/fuzz.c" -o "$W/fuzz" 2>/dev/null || {
         echo "host_loader_fuzz: sanitizers unavailable, building without them" >&2
-        ${CC:-cc} "${FLAGS[@]}" "$HERE/fuzz.c" -o "$W/fuzz"
+        "$CC" "${FLAGS[@]}" "$HERE/fuzz.c" -o "$W/fuzz"
     }
     "$W/fuzz" "${1:-200000}" "${2:-0x5a37324d}"
 fi

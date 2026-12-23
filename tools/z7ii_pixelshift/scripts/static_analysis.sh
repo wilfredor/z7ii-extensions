@@ -14,7 +14,8 @@
 # in STATIC_ANALYSIS.md. Style classes are counted, not gated.
 # Usage: scripts/static_analysis.sh [WORKDIR]   (default: a mktemp dir, removed at exit)
 # Env:   LLVM_BIN (clang-tidy), CPPCHECK (default: cppcheck in PATH).
-# Exit:  0 = only baseline findings, 1 = new finding, 77 = a tool is missing.
+# Exit:  0 = only baseline findings, 1 = new finding or an analysis that did not run,
+#        77 = a tool is missing.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 T="$(cd "$HERE/.." && pwd)"
@@ -59,11 +60,17 @@ PY
 cmake -S "$T" -B "$W/desktop/build" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_BUILD_TYPE=Release >/dev/null
 cmake --build "$W/desktop/build" --target lens_fixture >/dev/null 2>&1 || true
 
+failed=0
 CHECKS='-*,clang-analyzer-*,bugprone-*,cert-*,-bugprone-easily-swappable-parameters,-cert-err33-c,-bugprone-reserved-identifier,-cert-dcl37-c,-cert-dcl51-cpp'
 tidy() {  # db out files...
   local db="$1" out="$2"; shift 2
   : > "$out"
-  for f in "$@"; do "$TIDY" -p "$db" --checks="$CHECKS" --quiet "$f" >> "$out" 2>/dev/null || true; done
+  for f in "$@"; do
+    "$TIDY" -p "$db" --checks="$CHECKS" --quiet "$f" >> "$out" 2> "$W/tidy.err" ||
+      { echo "static_analysis: clang-tidy failed on $f" >&2; cat "$W/tidy.err" >&2; failed=1; }
+  done
+  # a unit that does not compile is not analysed
+  if grep -E '^[^ ].*: (fatal )?error: ' "$out" >&2; then failed=1; fi
 }
 cam_files=$(python3 -I -c "import json,sys;print('\n'.join(d['file'] for d in json.load(open(sys.argv[1]))))" \
             "$W/camera/compile_commands.json")
@@ -73,10 +80,14 @@ tidy "$W/desktop/build" "$W/tidy_desktop.txt" "$T"/src/*.c
 
 "$CPPCHECK" --project="$W/camera/compile_commands.json" --enable=all --inconclusive --check-level=exhaustive \
   --suppress=missingIncludeSystem --suppress=unusedFunction -j4 \
-  --template='{file}:{line}:{severity}:{id}:{message}' 2> "$W/cpp_camera.txt" >/dev/null || true
+  --template='{file}:{line}:{severity}:{id}:{message}' 2> "$W/cpp_camera.txt" >/dev/null ||
+  { echo "static_analysis: cppcheck failed on the camera units" >&2; failed=1; }
 "$CPPCHECK" --project="$W/desktop/build/compile_commands.json" --enable=all --inconclusive \
   --suppress=missingIncludeSystem --suppress=unusedFunction -j4 --file-filter="$T/src/*" \
-  --template='{file}:{line}:{severity}:{id}:{message}' 2> "$W/cpp_desktop.txt" >/dev/null || true
+  --template='{file}:{line}:{severity}:{id}:{message}' 2> "$W/cpp_desktop.txt" >/dev/null ||
+  { echo "static_analysis: cppcheck failed on the desktop tool" >&2; failed=1; }
+
+[ $failed = 0 ] || { echo "static_analysis: incomplete, no verdict" >&2; exit 1; }
 
 # 3. Gate: high-signal findings as "repo-relative-file:check".
 python3 -I - "$ROOT" "$HERE/static_analysis_baseline.txt" "$W" <<'PY'

@@ -59,7 +59,7 @@ sub(P + '/nef_file.c', '#define CALL(a,r,...) ((r (*)(__VA_ARGS__))(a))', '#defi
 PY
 CORE=("$C/ps_common.c" "$C/ps_align.c" "$C/ps_merge.c" "$C/ps_dng.c" "$C/ps_lens.c")
 INC=(-I"$HERE" -I"$C" -I"$T/src")
-NEFIO=(-include "$HERE/fz_fopen.h" "$T/src/nef_io.c" "$HERE/fz_fopen.c")
+NEFIO=(-include "$HERE/fz_fopen.h" "$T/src/nef_io.c" "$T/src/safe_out.c" "$HERE/fz_fopen.c")
 CAM_INC=(-include "$P/harness.h" -I"$P" -I"$P/inc" -I"$E/sdk/core" -I"$E/sdk/abi" -I"$E/sdk")
 
 "$CC" "${CFLAGS[@]}" "${INC[@]}" "$HERE/fuzz_lens_shot.c" "${CORE[@]}" -lm -o "$OUT/fuzz_lens_shot"

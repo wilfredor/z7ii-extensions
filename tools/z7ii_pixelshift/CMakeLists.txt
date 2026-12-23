@@ -141,6 +141,13 @@ if(TARGET z7ii-pixelshift)
              --order 5,0 a.nef@0 b.nef@0)
     set_tests_properties(smoke_cli_wrap_order_range PROPERTIES PASS_REGULAR_EXPRESSION "not a permutation")
   endif()
+  # What is already on disk survives failed, refused and temporary outputs; a report that
+  # cannot be written is an error. merge and synth need the template NEF (skipped without it).
+  foreach(part small merge synth)
+    add_test(NAME smoke_cli_outputs_${part} COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_outputs.sh
+             $<TARGET_FILE:z7ii-pixelshift> ${part})
+    set_tests_properties(smoke_cli_outputs_${part} PROPERTIES TIMEOUT 900)
+  endforeach()
   # End to end from full-size NEF files (writes ~350 MB temporarily, deletes it): opt in.
   option(Z7PS_E2E "add the full-size NEF -> DNG end-to-end test" OFF)
   if(Z7PS_E2E)

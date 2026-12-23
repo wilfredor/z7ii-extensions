@@ -21,7 +21,7 @@ enum {
 
 /* Reads invalidate whole cache lines, so every read target is 64-byte aligned
  * and sized in whole lines. Only the plugin worker (or the host harness) runs this. */
-static _Alignas(64) unsigned char lx_scan[NX_SCAN_BYTES];
+static _Alignas(64) unsigned char lx_scan[LX_OUT]; /* also verifies the complete append */
 static _Alignas(64) unsigned char lx_text[128];
 static _Alignas(64) unsigned char lx_word[64];
 static _Alignas(64) unsigned char lx_out[LX_OUT];
@@ -158,9 +158,7 @@ static enum lens_exif_result lx_prepare(z72_u32 *file,struct lx_plan *plan)
     unsigned count=nx_u16(lx_scan);
     unsigned inserts=!nx_entry(lx_scan,LX_MAKE)+(!spec_ok && !spec);
     z72_u32 next=nx_u32(lx_scan+2+NX_ENTRY*count);
-    /* The commit pass re-reads the new directory with nx_directory (at most NX_SCAN_BYTES):
-     * refuse now a directory that would not fit, instead of appending a block that can
-     * never be committed. */
+    /* The new directory must still fit nx_directory on subsequent reads. */
     if (next>=size || 6+NX_ENTRY*(count+inserts)>NX_SCAN_BYTES) return LENS_EXIF_LAYOUT;
     /* Word-align the appended IFD (TIFF requires even; four keeps RATIONALs aligned). */
     z72_u32 pad=(4u-(size&3u))&3u,ifd_at=pad;
@@ -206,15 +204,14 @@ enum lens_exif_result lens_exif_rewrite(const char *path,int (*stop)(void))
     enum lens_exif_result result=lx_prepare(file,&plan);
     if (!card_close(file) && result==LENS_EXIF_WRITTEN) return LENS_EXIF_OPEN;
     if (result!=LENS_EXIF_WRITTEN) return result;
-    /* No write starts once power-off has begun (the append also rewrites the file's last
-     * partial sector, which holds the end of the raw strip). */
-    if (stop && stop()) return LENS_EXIF_STOPPED;
-
     for (unsigned i=0;i<10;++i) file[i]=0;
     if (!nx_open(file,path)) return LENS_EXIF_OPEN;
     result=LENS_EXIF_CHANGED;
     if (!file[7] && file[6]==plan.end && lx_pointer_is(file,plan.pointer,plan.exif)) {
-        result=nx_write(file,plan.end,lx_out,plan.total) ? LENS_EXIF_WRITTEN : LENS_EXIF_APPEND;
+        /* Opening and reading the file can take time. Check for power-off immediately
+         * before touching the last sector, which can contain raw samples. */
+        if (stop && stop()) result=LENS_EXIF_STOPPED;
+        else result=nx_write(file,plan.end,lx_out,plan.total) ? LENS_EXIF_WRITTEN : LENS_EXIF_APPEND;
     }
     /* Close before changing the pointer and confirm the physical extent. */
     if (!nx_close(file) && result==LENS_EXIF_WRITTEN) result=LENS_EXIF_APPEND;
@@ -222,12 +219,11 @@ enum lens_exif_result lens_exif_rewrite(const char *path,int (*stop)(void))
 
     for (unsigned i=0;i<10;++i) file[i]=0;
     if (!nx_open(file,path)) return LENS_EXIF_REOPEN;
-    unsigned compare=2+NX_ENTRY*plan.entries;
-    if (compare>NX_SCAN_BYTES) compare=NX_SCAN_BYTES;
     result=LENS_EXIF_REOPEN;
+    /* The directory can be intact even if the next-IFD pointer, rationals or lens
+     * names following it were lost. Verify every byte before publishing the copy. */
     if (!file[7] && file[6]==plan.end+plan.total && lx_pointer_is(file,plan.pointer,plan.exif) &&
-        nx_directory(lx_scan,file,plan.offset) &&
-        nx_equal(lx_scan,lx_out+(plan.offset-plan.end),compare)) {
+        nx_read(file,plan.end,lx_scan,plan.total) && nx_equal(lx_scan,lx_out,plan.total)) {
         result=LENS_EXIF_COMMIT;
         /* The pointer write rewrites the file's first sector (TIFF header and IFD0): a sector
          * lost there makes the NEF unreadable, so it is not started during power-off. */

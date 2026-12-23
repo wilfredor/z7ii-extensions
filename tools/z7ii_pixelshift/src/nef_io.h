@@ -89,7 +89,8 @@ typedef struct nef_wrap_meta {
     uint32_t iso;                     /* Exif ISO and RecommendedExposureIndex              */
     uint16_t black[4];                /* MakerNote 0x3d, per CFA site R, G1, G2, B            */
     uint32_t wb_r_512, wb_b_512;      /* MakerNote 0x0c R and B levels over G, Q9 (G = 512)   */
-    char artist[40];                  /* IFD0 Artist (provenance note), cut to the field size */
+    char artist[40];                  /* IFD0 Artist (provenance note), cut to the field size;
+                                       * empty = keep the template's                       */
 } nef_wrap_meta;
 
 /* nef_write_synthetic plus the metadata above, written in place into the template's own

@@ -18,7 +18,7 @@
 #      (66 merges, about 9 min with 4 jobs on an M1); JOBS (default 4); FUZZ iterations (default 2000).
 # Disk: each merge writes a 272 MB DNG in WORKDIR, JOBS at a time, deleted after each case;
 # the lens tests copy the NEF twice (85 MB each, deleted at the end).
-set -eu
+set -euo pipefail
 W="$1"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PACKED="${2:-${Z7PS_TEMPLATE:-$HOME/z7ii-refs/samples-rpu/Z72_0031.NEF}}"
@@ -41,7 +41,7 @@ for lens in "Viltrox AF 14mm f/4.0 Z|--make-absent --spec-absent" "Viltrox AF 35
   rm -f "$F"; cp "$PACKED" "$F"; chmod u+w "$F"
   python3 "$SIM" "$F" "$model" $flags
   echo "== lens_exif power loss, $model"
-  "$W/build/lens_exif_sim" power "$F" | grep -v '^ok   write' || bad=1
+  "$W/build/lens_exif_sim" power "$F" | { grep -v '^ok   write' || true; } || bad=1
   (cd "$W" && "$W/build/lens_exif_sim" fuzz "$F" "${FUZZ:-2000}" 1) || bad=1
   rm -f "$F"
 done

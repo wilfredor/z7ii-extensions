@@ -33,6 +33,7 @@ cp "$HERE/card_sim.c" "$W/"
 cc -O2 -w -include "$W/harness.h" -I"$W" -I"$W/inc" -I"$E/sdk/core" -I"$E/sdk/abi" -I"$E/sdk" -I"$C" \
    "$W/card_sim.c" "$W/nef_file.c" "$C/ps_common.c" "$C/ps_align.c" "$C/ps_merge.c" "$C/ps_dng.c" \
    "$C/ps_lens.c" -o "$W/card_sim"
-cc -O1 -g -Wall -Wextra -Wno-unused-function -fsanitize=address,undefined -fno-sanitize-recover=all \
+. "$HERE/../sanitizer_cc.sh"
+"$CC" -O1 -g -Wall -Wextra -Wno-unused-function -fsanitize=address,undefined -fno-sanitize-recover=all \
    -include "$W/harness.h" -I"$W" -I"$W/inc" -I"$E/sdk/core" -I"$E/sdk/abi" -I"$E/plugins/lens_exif" \
    "$HERE/lens_exif_sim.c" "$W/nef_file.c" "$E/plugins/lens_exif/rewrite.c" -o "$W/lens_exif_sim"

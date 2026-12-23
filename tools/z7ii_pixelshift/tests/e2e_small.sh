@@ -24,7 +24,13 @@ mkdir -p "$WORK"
 cleanup
 
 echo "e2e: synthesising 4 full-size frames into $BURST"
-"$BIN" synth --output "$BURST" --frames 4 --iso 100 --seed 7 --quiet
+"$BIN" synth --output "$BURST" --frames 4 --iso 400 --seed 7 --quiet
+# the NEFs must carry the burst's own ISO and white balance (R 2.0, B 1.5), not the template's
+tags=$(exiftool -s3 -ExifIFD:ISO -Nikon:WB_RBLevels -Nikon:BlackLevel "$BURST/SYN_03.NEF" | tr '\n' ' ')
+if [ "$tags" != "400 2 1.5 1 1 1008 1008 1008 1008 " ]; then
+    echo "e2e: synthetic NEF metadata is wrong: '$tags'" >&2
+    fail=1
+fi
 
 for alg in legacy adaptive; do
     dng="$WORK/e2e_$alg.dng"
@@ -39,6 +45,11 @@ for alg in legacy adaptive; do
     height=$(echo "$out" | sed -n 3p)
     if [ "$validate" != "OK" ] || [ "$width" != "8256" ] || [ "$height" != "5504" ]; then
         echo "e2e: $alg DNG check failed (validate '$validate', ${width}x${height})" >&2
+        fail=1
+    fi
+    iso=$(exiftool -s3 -ExifIFD:ISO "$dng")
+    if [ "$iso" != 400 ]; then
+        echo "e2e: $alg DNG has ISO '$iso', expected 400" >&2
         fail=1
     fi
     if exiftool -warning -error -a "$dng" | grep -qi "error"; then

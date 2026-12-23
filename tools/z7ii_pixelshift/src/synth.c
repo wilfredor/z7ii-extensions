@@ -216,6 +216,7 @@ typedef struct scene {
     float *img;                      /* iw*ih*3, linear camera RGB [0,1]             */
     int iw, ih;
     double ik, icx, icy, acx, acy;   /* binned px per raw px, centres                */
+    double wb_r, wb_b;               /* as-shot white balance over green             */
 } scene;
 
 static void neutral(double v, double out[3])
@@ -836,6 +837,12 @@ static int load_image_scene(const char *path, scene *s, char *err, size_t err_le
     }
     s->iw = bw;
     s->ih = bh;
+    /* the scene keeps the image's camera RGB, so its as-shot white balance applies */
+    const float *cm = lr->color.cam_mul;
+    if (cm[0] > 0 && cm[1] > 0 && cm[2] > 0) {
+        s->wb_r = clampd(cm[0] / cm[1], 0.1, 16.0);
+        s->wb_b = clampd(cm[2] / cm[1], 0.1, 16.0);
+    }
     libraw_close(lr);
     return 0;
 }
@@ -973,6 +980,8 @@ int synth_generate(const synth_params *p, unsigned scale, burst *out, synth_trut
     scene s;
     memset(&s, 0, sizeof s);
     s.kind = p->scene;
+    s.wb_r = SYN_WB_R;
+    s.wb_b = SYN_WB_B;
     s.motion = p->motion ? 1 : 0;
     s.frames = p->frames;
     s.seed = ((uint64_t)p->seed << 1) ^ 0x5eedull;
@@ -1116,10 +1125,10 @@ int synth_generate(const synth_params *p, unsigned scale, burst *out, synth_trut
         fi->height = ah;
         for (int c = 0; c < 4; ++c) fi->black[c] = SYN_BLACK;
         fi->white = SYN_WHITE;
-        fi->wb_q10[0] = (uint32_t)lround(SYN_WB_R * 1024);
+        fi->wb_q10[0] = (uint32_t)lround(s.wb_r * 1024);
         fi->wb_q10[1] = 1024;
         fi->wb_q10[2] = 1024;
-        fi->wb_q10[3] = (uint32_t)lround(SYN_WB_B * 1024);
+        fi->wb_q10[3] = (uint32_t)lround(s.wb_b * 1024);
         fi->iso = p->iso ? p->iso : 64;
         fi->exposure_num = 1;
         fi->exposure_den = 125;

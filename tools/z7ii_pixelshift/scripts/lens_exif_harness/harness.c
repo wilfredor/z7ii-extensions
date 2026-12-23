@@ -7,7 +7,9 @@
  *        harness note FILE           print nx_find_note() (the MakerNote locator
  *                                    used by pixel_shift and pixel_merge)
  * Env:   HARNESS_FAIL_WRITE=n        the n-th write call stores half its bytes and fails
- *        HARNESS_FAIL_OPEN=n         the n-th open call fails */
+ *        HARNESS_FAIL_OPEN=n         the n-th open call fails
+ *        HARNESS_BAD_APPEND=1        append succeeds but loses a byte of the last string
+ *        HARNESS_STOP_OPEN=n         stop requested as the n-th handle opens */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,7 +22,8 @@ struct request { u32 kind; void *buffer; u32 capacity; };
 #define FS_OK 0x043a0080u
 static const char *host_path;
 static FILE *handle;
-static unsigned opens,writes,fail_open,fail_write;
+static unsigned opens,writes,fail_open,fail_write,stop_open;
+static int stop_requested(void) { return stop_open && opens>=stop_open; }
 
 static void st_cache(void *p,u32 n) { (void)p; (void)n; }
 static void st_init(u32 *file,const char *path) { (void)path; file[8]=1; }
@@ -43,20 +46,27 @@ static int st_seek(u32 *file,u32 offset,u32 whence,u32 *position)
     *position=offset;
     return 1;
 }
-static u32 st_read(u32 *file,const struct request *r,u32 bytes,u32 *actual)
+static u32 st_read(u32 *file,const void *request,u32 bytes,u32 *actual)
 {
+    const struct request *r=request;
     (void)file;
     *actual=(u32)fread(r->buffer,1,bytes,handle);
     return FS_OK;
 }
-static u32 st_write(u32 *file,const struct request *r,u32 bytes,u32 *actual)
+static u32 st_write(u32 *file,const void *request,u32 bytes,u32 *actual)
 {
+    const struct request *r=request;
     (void)file;
     if (++writes==fail_write) {
         *actual=(u32)fwrite(r->buffer,1,bytes/2,handle);
         return 1;
     }
     *actual=(u32)fwrite(r->buffer,1,bytes,handle);
+    if (writes==1 && bytes>4 && getenv("HARNESS_BAD_APPEND")) {
+        /* The card reports the expected length and an intact directory. */
+        fseek(handle,-4,SEEK_CUR);
+        fputc('?',handle);
+    }
     return fflush(handle) ? 1 : FS_OK;
 }
 
@@ -86,9 +96,10 @@ int main(int argc,char **argv)
     host_path=argv[2];
     if (getenv("HARNESS_FAIL_OPEN")) fail_open=(unsigned)atoi(getenv("HARNESS_FAIL_OPEN"));
     if (getenv("HARNESS_FAIL_WRITE")) fail_write=(unsigned)atoi(getenv("HARNESS_FAIL_WRITE"));
+    if (getenv("HARNESS_STOP_OPEN")) stop_open=(unsigned)atoi(getenv("HARNESS_STOP_OPEN"));
     const char *path="B:\\DCIM\\100NZ7_2\\DSC_0001.NEF";
     if (!strcmp(argv[1],"rewrite")) {
-        enum lens_exif_result result=lens_exif_rewrite(path,0);
+        enum lens_exif_result result=lens_exif_rewrite(path,stop_requested);
         printf("result=%s opens=%u writes=%u\n",names[result],opens,writes);
         return 0;
     }

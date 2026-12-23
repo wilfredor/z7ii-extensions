@@ -25,6 +25,7 @@
 
 #include "nef_io.h"
 #include "ps_lens.h"
+#include "safe_out.h"
 
 #include <errno.h>
 #include <stdarg.h>
@@ -908,7 +909,12 @@ static int nef_write_frame(const char *template_path, const char *out_path, cons
     const uint32_t w = m.info.raw_width, h = m.info.raw_height;
     const uint32_t row_bytes = (uint32_t)(((uint64_t)w * 14 / 8 + 15) & ~(uint64_t)15);
     const uint64_t pixel_bytes = (uint64_t)row_bytes * h;
+    if (same_file(template_path, out_path)) {
+        nef_err(err, err_len, "%s: the output would overwrite its template", out_path);
+        return -1;
+    }
     FILE *in = fopen(template_path, "rb"), *out = 0;
+    safe_out so = {0, 0, 0};
     uint8_t *buf = malloc((size_t)NEF_IO_CHUNK);
     uint64_t size = 0;
     int rc = -1;
@@ -916,7 +922,7 @@ static int nef_write_frame(const char *template_path, const char *out_path, cons
         nef_err(err, err_len, "%s: cannot read template", template_path);
         goto done;
     }
-    out = fopen(out_path, "w+b");
+    if (!safe_out_open(&so, out_path, "w+b")) out = so.f;
     if (!out) { nef_err(err, err_len, "%s: %s", out_path, strerror(errno)); goto done; }
 
     /* 1. everything before the strip */
@@ -975,7 +981,7 @@ static int nef_write_frame(const char *template_path, const char *out_path, cons
         const uint32_t lv[4] = {wm->wb_r_512, wm->wb_b_512, 512u, 512u};   /* R, B, G1, G2 */
         for (int i = 0; i < 4; ++i) { put32(b + 8 * i, lv[i]); put32(b + 8 * i + 4, 512u); }
         if (write_at(out, m.wb_offset, b, 32)) goto io;
-        if (m.artist_offset && m.artist_bytes) {
+        if (m.artist_offset && m.artist_bytes && wm->artist[0]) {
             char a[256];
             size_t n = m.artist_bytes < sizeof a ? m.artist_bytes : sizeof a;
             memset(a, 0, n);
@@ -992,8 +998,10 @@ fail:
     rc = -1;
 done:
     if (in) fclose(in);
-    if (out && fclose(out)) rc = -1;
-    if (rc && out) remove(out_path);
+    if (out && safe_out_close(&so, !rc) && !rc) {
+        nef_err(err, err_len, "%s: %s", out_path, strerror(errno));
+        rc = -1;
+    }
     free(buf);
     return rc;
 }
