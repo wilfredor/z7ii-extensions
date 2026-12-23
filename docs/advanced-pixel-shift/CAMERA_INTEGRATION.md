@@ -4,9 +4,10 @@ Target: the Nikon Z 7II with firmware C 1.70, the only body and firmware the mod
 for. The merge reads only NEFs with the Z 7II layout (raw 8288 x 5520, 14-bit, checked by
 `nx_find_note` in `extensions/sdk/core/nef_file.c`).
 
-Status: **builds and links, never run on a camera.** Every claim marked "verified" below was
+Status: **the module loads on a camera ([SAFETY.md](SAFETY.md), section 7); the merge has never
+run on one.** Every claim marked "verified" below was
 checked on the host (macOS), with the camera code compiled for the host and the firmware calls
-replaced by stubs. Nothing here was flashed or sent to a camera.
+replaced by stubs, not on the camera.
 
 ## Menu and output
 

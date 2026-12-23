@@ -1,6 +1,6 @@
 # Camera safety test battery
 
-**Nothing in this battery runs on a camera.** Every test below runs on the desktop (macOS),
+**Nothing in this battery runs on a camera** (the first boot on one is in section 7). Every test below runs on the desktop (macOS),
 in QEMU Cortex-A7/A9 machines, or in the qemu-expeed `z7ii` machine with the stock C 1.70
 firmware members kept outside the repository. No raw file is part of the repository: the
 tests read local CC0 samples from raw.pixls.us (`Z72_0031.NEF` packed, `Z72_0027.NEF`
@@ -190,3 +190,22 @@ section 5.
 
 Report any hang, crash, wrong label or unexpected file with the camera state and the step;
 each one is something this battery could not reveal.
+
+## 7. First boot on a camera
+
+2026-12-23, one Nikon Z 7II, C 1.62 before the update.
+
+| Step | Result |
+| --- | --- |
+| Host `1.70-r5` installed over C 1.62 through the camera's own firmware update | The camera starts and behaves normally in a quick check by its owner |
+| Module of this branch on a CFexpress card (`Z72APP.BIN`, 1,009,164 bytes, SHA-256 `468e7c2fd188915f87c463643be258b80bf8f206b87e74d194ffda197c4f857b`, read back from the card after copying) with the v0.41.0 `Z72SLV.BIN` | The camera starts and **Custom firmware version** shows `v0.41.0`, `Host: 1.70-r5`, `BIN: CFB` |
+
+![Custom firmware version screen on the camera](images/first-boot-r5-cfb.jpg)
+
+The branch keeps the upstream version number, so the screen alone does not tell this module
+from the v0.41.0 release; the checksum of the file on the card does.
+
+This covers the update, the load from CFexpress and one menu page. Shooting with the module,
+pixel-shift series, every in-camera merge format, `lens_exif`, repeated power cycles and long
+use are **not tested on a camera yet**. One start on one body does not show that the module is
+safe: the warnings and the order of steps in section 6 still apply.

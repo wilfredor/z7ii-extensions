@@ -1,7 +1,8 @@
 # Advanced pixel shift and lens metadata (Nikon Z 7II)
 
-**Experimental. Built and tested on the desktop and in emulation only; none of it has run on
-a camera.** Target: Nikon Z 7II, firmware C 1.70 (Exif Model `NIKON Z 7_2`, raw 8288 x 5520,
+**Experimental. Built and tested on the desktop and in emulation. On a camera the module has
+only been loaded ([first boot](SAFETY.md#7-first-boot-on-a-camera)); no merge has run on
+one.** Target: Nikon Z 7II, firmware C 1.70 (Exif Model `NIKON Z 7_2`, raw 8288 x 5520,
 image area 8256 x 5504 at left 16 / top 8, RGGB, 14-bit, black 1008). Other bodies are
 refused.
 
