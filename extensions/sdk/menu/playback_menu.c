@@ -19,7 +19,8 @@ static struct z72_menu_page bind_rows(enum z72_menu_group group,const struct z72
         item[3]=0;
         item[6]=(group==Z72_PLAYBACK_TOP_GROUP ? 0x2e3fu : 0x2e3cu)-i;
     }
-    return z72_features_menu_bind(group,playback_menu.rows,start,Z72_FIRST_FEATURE_LABEL,open);
+    return z72_features_menu_bind(group,playback_menu.rows,playback_menu.maps,Z72_MENU_EVENTS,
+                                  start,Z72_FIRST_FEATURE_LABEL,open);
 }
 
 int z72_playback_menu_prepare(z72_open_setup_choice open,struct z72_menu_page *first)

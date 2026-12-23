@@ -11,7 +11,7 @@ enum {
 
 static struct {
     u32 rows[STOCK_ROWS+Z72_FEATURE_COUNT][7],maps[STOCK_ROWS+Z72_FEATURE_COUNT];
-    u32 events[Z72_FEATURE_COUNT][EVENTS][4],added;
+    u32 events[Z72_FEATURE_COUNT][EVENTS+Z72_HELP_EXTRA_EVENTS][4],added;
 } photo;
 
 static void copy(void *dst,const void *src,u32 bytes)
@@ -44,16 +44,17 @@ int z72_photo_menu_prepare(z72_open_setup_choice open,struct z72_menu_page *firs
         photo.rows[row][5]=added[i].value;
         photo.rows[row][6]=FIRST_ID+i;
         photo.maps[row]=(u32)photo.events[i];
-        copy(photo.events[i],(const void *)LAST_MAP,sizeof(photo.events[i]));
+        copy(photo.events[i],(const void *)LAST_MAP,EVENTS*sizeof(photo.events[i][0]));
         for (u32 n=0;n<EVENTS;++n) {
             u32 *event=photo.events[i][n];
             if (event[0]==0x257 || event[0]==0x25c || event[0]==0x270 || event[0]==0x27d) {
                 event[1]=(u32)added[i].callback;
+                event[2]=0;
                 event[3]=0x430;
             }
         }
     }
-    struct z72_menu_page entry=z72_features_menu_bind(Z72_PHOTO_GROUP,photo.rows,STOCK_ROWS,
+    struct z72_menu_page entry=z72_features_menu_bind(Z72_PHOTO_GROUP,photo.rows,photo.maps,EVENTS,STOCK_ROWS,
                                                     Z72_FIRST_FEATURE_LABEL,open);
     if (!first->header) *first=entry;
     return 1;
@@ -75,7 +76,13 @@ void z72_photo_menu_refresh_status(const struct z72_feature_setup *setup)
         const struct z72_feature_setup *s=z72_feature_registry[i]->setup;
         if (!s || s->group!=Z72_PHOTO_GROUP) continue;
         if (s==setup) {
-            setup_set_row_status(PAGE,&photo.rows[row][5],row,s->value());
+            u32 *item=photo.rows[row];
+            u32 value;
+            if ((item[4]&8u) && s->value_text_slot) {
+                value=s->value_text_slot();
+                if (!value) return;
+            } else value=s->value();
+            setup_set_row_status(PAGE,&item[5],row,value);
             return;
         }
         ++row;

@@ -1,6 +1,6 @@
 # Advanced pixel shift for the Nikon Z 7II: design of `ps_core` and the desktop tool
 
-Branch `advanced-pixel-shift`, based on upstream commit `3fa532f` (v0.33.0). Target: the
+Branch `advanced-pixel-shift`, written on upstream commit `3fa532f` (v0.33.0) and merged with v0.41.0. Target: the
 Nikon Z 7II with firmware C 1.70 only (Exif Model `NIKON Z 7_2`; FX image area, 14-bit NEF,
 raw 8288 x 5520, image 8256 x 5504 at 16,8, RGGB). The camera code runs in the Z 7II module;
 the desktop tool refuses NEFs from any other body.

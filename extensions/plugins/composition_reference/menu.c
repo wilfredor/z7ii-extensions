@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 #include "reference.h"
 #include "setup_switch.h"
+#include "value_images.h"
+#include "value_pictures.h"
 
 #define WORD Z72_SWITCH_WORD
 #define HALF(a) (*(volatile unsigned short *)(a))
@@ -32,8 +34,45 @@ static const unsigned short *const labels[][REFERENCE_LABELS]={
 };
 #undef VALUES
 
+/* Help text for the ? key, with Nikon-style explicit line breaks. */
+static const unsigned short *const help_text[][1]={
+    {
+        u"Shows a reference image over photo\n"
+        u"live view to help you line up the\n"
+        u"subject or frame edges. Pictures are\n"
+        u"recorded without it.\n"
+        u"Choose the image and its opacity\n"
+        u"here. To show or hide it, assign\n"
+        u"Composition reference to a button in\n"
+        u"f2 Custom controls, or turn on Enable\n"
+        u"at startup.",
+    },
+    {
+        u"在照片取景画面上叠加显示参考图\n"
+        u"片，帮助对齐主体或画面边缘。拍\n"
+        u"摄的照片中不包含参考图片。\n"
+        u"在此选择图片和不透明度。要显示\n"
+        u"或隐藏参考图片，请在f2自定义控\n"
+        u"制中为按钮指定构图辅助，或开启\n"
+        u"开机自动开启。",
+    },
+    {
+        u"在照片取景畫面上疊加顯示參考圖\n"
+        u"片，協助對準主體或畫面邊緣。拍\n"
+        u"攝的照片中不包含參考圖片。\n"
+        u"在此選擇圖片和不透明度。若要顯\n"
+        u"示或隱藏參考圖片，請在f2自訂控\n"
+        u"制中為按鍵指定構圖輔助，或開啟\n"
+        u"開機自動開啟。",
+    },
+};
+
 static const unsigned short *label(u32 language,u32 offset) { return labels[language][offset]; }
-static const unsigned short *resource(u32 language,u32 offset) { return label(language,offset+1); }
+/* The root row's help follows the shared table (feature label REFERENCE_LABELS). */
+static const unsigned short *resource(u32 language,u32 offset)
+{
+    return offset+1<REFERENCE_LABELS ? label(language,offset+1) : help_text[language][0];
+}
 
 static void bind_resources(u32 first,u32 first_icon)
 {
@@ -43,27 +82,32 @@ static void bind_resources(u32 first,u32 first_icon)
 }
 
 const struct z72_menu_resources composition_resources={
-    .labels=REFERENCE_LABELS-1,.label=resource,.bind=bind_resources
+    .labels=REFERENCE_LABELS,.label=resource,.bind=bind_resources
 };
 
-static void text_status(u32 row,u32 slot,const char *text)
+/* Nikon's picture, or one composed from its letters; else the text slot. */
+static void text_status(u32 row,u32 slot,u32 image,const char *text)
 {
     u32 *item=lists[ROOT].rows[row];
-    if (WORD(0xb20287b8u+12*slot)) {
+    if (image) z72_value_image(item,image);
+    else if (text && WORD(0xb20287b8u+12*slot)) {
         CALL(0x10636a07u,void,const char *,u32,u32)(text,slot,2);
         item[4]=0x1009;
         item[5]=slot;
-    }
+    } else z72_value_image(item,Z72_VALUE_NONE);
 }
 
 static void refresh_root(void)
 {
-    static const char *const slots[]={"1","2","3","4","5","6"};
     static const char *const ratings[]={"10%","25%","50%","75%","100%","20%",
                                         "30%","40%","60%","70%","80%","90%"};
-    u32 options=composition_options();
-    text_status(0,IMAGE_TEXT_SLOT,slots[composition_slot(options)]);
-    text_status(1,OPACITY_TEXT_SLOT,ratings[composition_opacity(options)]);
+    static const unsigned char pictures[]={Z72_PICTURE_10_PERCENT,Z72_PICTURE_25_PERCENT,0,Z72_PICTURE_75_PERCENT,0,
+        Z72_PICTURE_20_PERCENT,Z72_PICTURE_30_PERCENT,Z72_PICTURE_40_PERCENT,Z72_PICTURE_60_PERCENT,
+        Z72_PICTURE_70_PERCENT,Z72_PICTURE_80_PERCENT,Z72_PICTURE_90_PERCENT};
+    u32 options=composition_options(),opacity=composition_opacity(options);
+    text_status(0,IMAGE_TEXT_SLOT,z72_value_digit(composition_slot(options)+1u),0);
+    text_status(1,OPACITY_TEXT_SLOT,opacity==2u ? Z72_VALUE_50_PERCENT : opacity==4u ? Z72_VALUE_100_PERCENT :
+                                    z72_value_picture_id(pictures[opacity]),ratings[opacity]);
     lists[ROOT].rows[2][5]=options&REFERENCE_BOOT ? 0xd2u : 0xd1u;
 }
 
@@ -112,7 +156,7 @@ static int save_target(u32 key,u32 selected)
     if (!selected && composition_button(previous)!=key+1) return 1;
     u32 updated=previous&~(u32)(REFERENCE_BUTTON_MASK|REFERENCE_HOLD);
     if (selected) updated|=composition_button_bits(key+1)|(selected==2 ? REFERENCE_HOLD : 0);
-    return composition_save(updated);
+    return composition_save_binding(updated);
 }
 
 static void focus(const u32 *page,u32 id)
@@ -147,8 +191,7 @@ static u32 pick(u32 a,u32 b,u32 c,u32 d)
     if (header==(u32)lists[ROOT].header && row<ROOT_ROWS) {
         root_row=row;
         if (row) return show(row==1 ? OPACITY : BOOT);
-        composition_picker_load();
-        return show(GRID);
+        return composition_picker_load() ? show(GRID) : 1;
     }
     if (header==(u32)lists[OPACITY].header && row<REFERENCE_OPACITIES) {
         if (!composition_select_opacity(opacity_order[row])) return 1;
@@ -159,7 +202,7 @@ static u32 pick(u32 a,u32 b,u32 c,u32 d)
         if (!z72_f2_assign(&composition_action,button,row+1,a,b,c,d)) {
             /* A failed native assignment can also have displaced a binding
              * on a different key within this feature's single-setting word. */
-            if (composition_options()!=previous) composition_save(previous);
+            if (composition_options()!=previous) composition_save_binding(previous);
             return 1;
         }
         composition_load_selected();
@@ -285,5 +328,6 @@ struct z72_f2_action composition_action={
 };
 
 const struct z72_feature_setup composition_menu={
-    .group=Z72_PHOTO_GROUP,.label=label,.open=open,.value=value,.bind_page=bind_page
+    .group=Z72_PHOTO_GROUP,.label=label,.open=open,.value=value,.bind_page=bind_page,
+    .help=REFERENCE_LABELS
 };

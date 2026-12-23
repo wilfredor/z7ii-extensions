@@ -19,7 +19,7 @@
  * or firmware (prepare_hooks cannot run without firmware); they may be NULL here only. */
 static const uint32_t runtime_labels[][2] = { Z7PS_RUNTIME {~0u, ~0u} };
 
-enum { HEADER = 64, LANGUAGES = 36, MAX_UNITS = 512 };
+enum { HEADER = 64, LANGUAGES = 36, MAX_UNITS = 4096 }; /* help pages are the longest labels */
 #define MAX_FILE (4u << 20)
 #define MAX_MEMORY (12u << 20)
 

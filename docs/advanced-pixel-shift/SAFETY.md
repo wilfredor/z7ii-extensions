@@ -46,7 +46,7 @@ run directly.
 | `camera_glue_harness`, `COMPARE=1` | 31 checks OK on each CC0 NEF; camera = desktop: packed fast `819e782fb91664b1`, adaptive `81e2a6a3301cc419`; lossless fast `7c1092be1178b1cb`, adaptive `5dcf83c0cbd1e5ab`; pool 0 with 9.37 MB alone refused (`0x10e`, nothing opened), with pool 1 22.2 MB merged at band 16, same pixels |
 | `check_stack.sh` (cortex-a9 and cortex-a7) | OK. `merge_worker` deepest module chain 2,160 B (a card read), worst with the reserve 4,208 of 7,168 B; `menu_watcher` 8 B; `lx_worker` 328 B |
 | `emu/stack_hwm.sh` | 16 cases OK on both cores; measured `ps_align` 1,340 B (a9) / static 1,376 B, `ps_merge` 1,544 / 1,544 B |
-| `module_image/run.sh` | OK. File 729,484 bytes (limit 4,194,304), image + BSS 6,622,284 (limit 12,582,912), 2,291 relocations, entry `z72_main`; 315 labels, hash `f3254885` on both cores |
+| `module_image/run.sh` | OK. File 729,484 bytes (limit 4,194,304), image + BSS 6,622,284 (limit 12,582,912), 2,291 relocations, entry `z72_main`; 315 labels, hash `f3254885` on both cores. After the merge with v0.41.0: 1,009,164 bytes, image + BSS 10,969,356, 3,059 relocations, 430 labels, hash `a368e160` |
 | Card and power faults, `FULL=1` | 216 merge scenarios, 0 failures, 0 hangs, 0 write-capable accesses to `\DCIM\`, source NEFs unchanged (SHA-256). `lens_exif`: 0 failures; 3 risk outcomes per lens (section 5) |
 | `lens_exif_harness` (both NEFs) | 0 failures |
 | `lens_exif_harness/fuzz.sh` | 500 cases, 0 failures |
@@ -102,6 +102,12 @@ On the camera, only item 17 could lose a photo in the default configuration, and
 camera is switched off, and the sector write is cut, while a series is being tagged. The merge
 opens the source NEFs read-only, and `lens_exif` is off by default.
 
+After the merge with v0.41.0 the checks were repeated on the merged code: the 33 host tests, the
+66 card fault scenarios, the camera/desktop pixel comparison on both sample NEFs, the fuzzers,
+the stack check, the module image and `boot_test.sh` with `BOOTS=3` (22 of 22 scenarios, with
+the LLVM 20.1.8 module). The in-camera merge was not run in the emulator, for the reason in
+section 5.
+
 ## 4. Findings not changed
 
 | Finding | Why no change |
@@ -110,6 +116,7 @@ opens the source NEFs read-only, and `lens_exif` is off by default.
 | A full card is found only when a write fails, after the alignment | No known firmware call reports free space; nothing is left on the card |
 | A failed name-probe open is taken as a free name; with an existing output of that name the merge runs and the rename then fails | Cosmetic; the earlier output is kept |
 | Format row IDs `0x2eff`/`0x2f00` overlap `MERGE_MENU_STAY` (`0x2eff`) | Different pages; upstream already reuses IDs across pages. Unverified on hardware |
+| Burst group delete (v0.41.0) can answer "Cannot verify burst photos" for NEFs that `lens_exif` rewrote: their size no longer matches the one burst playback saved | Nothing is deleted; single delete works. `lens_exif` is off by default. Refreshing the saved size would touch the delete safety check and needs a camera to test |
 | FTP auto-upload or the browser gallery may read a NEF while `lens_exif` rewrites it | The card original stays valid; an uploaded copy could be torn. Both are opt-in; documented as a residual risk |
 | Host loader deadline counts from the host start, not from application ready (a slow card start gives `NO_CARD`) | Safe fallback (camera runs without the module). A fix changes the released r5 host bytes |
 | The r5 host is not reproducible with `tools/build.py` (compiler-dependent) | `emu/boot/r5_members.py` rebuilds r5 from `tools/build-master/src/patch.rs`, which must stay in the tree |

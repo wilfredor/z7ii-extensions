@@ -9,6 +9,10 @@ enum { EXEC_BASE=0x10000000u, WRITE_BASE=0xbaa00000u, CODE_BYTES=0x900000u,
        TABLE=0xb2b74000u, LOAD_PC=0xf000f8dfu, SPIN_LIMIT=600000u };
 enum { WAITING=1, PARKED, RELEASE, FINISHED };
 static u32 busy,sequence,state;
+static const struct z72_inline_site property_reader={
+    .site=0x101017d8u,.original=0x460cb538u,.continuation=0x60212100u,.island=0x100fff08u
+};
+static u32 property_reader_target;
 
 static u32 core_id(void)
 {
@@ -125,19 +129,21 @@ static void write_site(u32 address,u32 value)
     publish(writable,4);
 }
 
-static enum z72_inline_result modify(const struct z72_inline_site *patch,u32 target,int install,int link)
+enum inline_kind { CALL, ENTRY, REPLACE };
+
+static enum z72_inline_result modify(const struct z72_inline_site *patch,u32 target,int install,enum inline_kind kind)
 {
     const u32 site=patch->site,island=patch->island;
     const u32 branch_kind=patch->original&0xd000f800u;
     const int narrow_prologue=(patch->original&0xff00ff00u)==0x4600b500u;
     if (!(target&1u) || (site&1u) || (island&7u) || !code_table() ||
         !mapped(site) || !mapped(site+7u) || !mapped(island) || !mapped(island+7u) ||
-        (link ? branch_kind!=0xd000f000u :
-         ((patch->original&0xffffu)!=0xe92du && !narrow_prologue)))
+        (kind==CALL && branch_kind!=0xd000f000u) ||
+        (kind==ENTRY && (patch->original&0xffffu)!=0xe92du && branch_kind!=0x9000f000u && !narrow_prologue))
         return Z72_INLINE_MISMATCH;
 
     /* The entire checked code cache fits within the signed branch range. */
-    const u32 redirect=branch(site,island,link);
+    const u32 redirect=branch(site,island,kind==CALL);
     const u32 previous=install ? patch->original : redirect;
     const u32 next=install ? redirect : patch->original;
     if (__atomic_exchange_n(&busy,1,__ATOMIC_ACQUIRE)) return Z72_INLINE_BUSY;
@@ -173,20 +179,47 @@ static enum z72_inline_result modify(const struct z72_inline_site *patch,u32 tar
 
 enum z72_inline_result z72_inline_call_install(const struct z72_inline_site *site,u32 target)
 {
-    return modify(site,target,1,1);
+    return modify(site,target,1,CALL);
 }
 
 enum z72_inline_result z72_inline_call_restore(const struct z72_inline_site *site,u32 target)
 {
-    return modify(site,target,0,1);
+    return modify(site,target,0,CALL);
 }
 
 enum z72_inline_result z72_inline_entry_install(const struct z72_inline_site *site,u32 target)
 {
-    return modify(site,target,1,0);
+    return modify(site,target,1,ENTRY);
 }
 
 enum z72_inline_result z72_inline_entry_restore(const struct z72_inline_site *site,u32 target)
 {
-    return modify(site,target,0,0);
+    return modify(site,target,0,ENTRY);
+}
+
+enum z72_inline_result z72_inline_replace_install(const struct z72_inline_site *site,u32 target)
+{
+    return modify(site,target,1,REPLACE);
+}
+
+enum z72_inline_result z72_inline_replace_restore(const struct z72_inline_site *site,u32 target)
+{
+    return modify(site,target,0,REPLACE);
+}
+
+enum z72_inline_result z72_property_reader_hook_install(u32 target)
+{
+    /* Publish the F2 callback before the entry can branch to it. */
+    __atomic_store_n(&property_reader_target,target,__ATOMIC_RELEASE);
+    return z72_inline_entry_install(&property_reader,target);
+}
+
+int z72_property_reader_ready(void)
+{
+    const u32 entry=code_word(property_reader.site);
+    if (code_word(property_reader.site+4u)!=property_reader.continuation) return 0;
+    if (entry==property_reader.original) return 1;
+    const u32 target=__atomic_load_n(&property_reader_target,__ATOMIC_ACQUIRE);
+    return (target&1u) && entry==branch(property_reader.site,property_reader.island,0) &&
+           code_word(property_reader.island)==LOAD_PC && code_word(property_reader.island+4u)==target;
 }

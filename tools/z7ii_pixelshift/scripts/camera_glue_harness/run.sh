@@ -45,7 +45,7 @@ E="$ROOT/extensions"; T="$ROOT/tools/z7ii_pixelshift"
 mkdir -p "$W/pm" "$W/inc"
 cp "$E"/plugins/pixel_merge/*.h "$E"/plugins/pixel_merge/output.c "$W/pm/"
 ln -sfn "$E/plugins/pixel_merge/core" "$W/pm/core"
-cp "$E/sdk/storage/card_read.h" "$W/inc/"; cp "$E/sdk/core/nef_file.c" "$W/"
+cp "$E"/sdk/storage/{card_read,exif_ifd}.h "$W/inc/"; cp "$E/sdk/core/nef_file.c" "$W/"
 cp "$HERE/harness.c" "$HERE/harness.h" "$HERE/tailhash.c" "$W/"
 python3 - "$W" <<'PY'
 import sys

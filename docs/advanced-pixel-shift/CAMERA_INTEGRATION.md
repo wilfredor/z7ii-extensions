@@ -335,7 +335,8 @@ The glue adds:
   "Module boot test"): a 320-byte probe module run by the host's loader read, in live view
   after boot, pool 0 = 15,993,336 bytes free (largest block 15,916,440) and pool 1 =
   22,233,024 bytes free (largest block the same). The module itself lives in pool 0 (the
-  full build has 6,619,848 bytes of image and BSS), which leaves about 9.37 MB there: less
+  full build had 6,619,848 bytes of image and BSS on v0.33.0), which left about 9.37 MB there
+  (10,969,356 bytes and about 5.0 MB after the merge with v0.41.0): less
   than the smallest adaptive ×4 arena (9,519,744 bytes) plus the 2 MiB reserve, so with the
   pool 0 ladder alone the emulated camera shows "Not enough memory" for both advanced
   formats. How close the emulated heap is to a real body's is not known.

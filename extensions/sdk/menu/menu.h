@@ -2,6 +2,7 @@
 #ifndef Z72_MENU_H
 #define Z72_MENU_H
 #include "z72.h"
+#include "menu_help.h"
 
 /* C 1.70 platform binding for owned setup menu rows. */
 #define Z72_SETUP_MENU 0xb1853e64u
@@ -23,7 +24,7 @@ struct z72_menu_row {
 struct z72_menu_storage {
     z72_u32 rows[Z72_MENU_ROWS+Z72_MENU_EXTRA_ROWS][7];
     z72_u32 maps[Z72_MENU_ROWS+Z72_MENU_EXTRA_ROWS];
-    z72_u32 events[Z72_MENU_EXTRA_ROWS][Z72_MENU_EVENTS][4];
+    z72_u32 events[Z72_MENU_EXTRA_ROWS][Z72_MENU_EVENTS+Z72_HELP_EXTRA_EVENTS][4];
 };
 
 static inline void z72_menu_set_label(z72_u32 row,const char *label)

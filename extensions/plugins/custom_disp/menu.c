@@ -4,6 +4,7 @@
 #include "lcd_presets.h"
 #include "menu_font.h"
 #include "glyphs.h"
+#include "value_pictures.h"
 
 typedef z72_u32 u32;
 enum view { ROOT, EDITOR, INFORMATION, GRID, CHOICE };
@@ -55,11 +56,15 @@ static void refresh(void)
     for (u32 r=3;r<=5;++r) lists[EDITOR].rows[r][5]=boolean_status(value(EDITOR,r));
     for (u32 r=0;r<counts[INFORMATION];++r)
         lists[INFORMATION].rows[r][5]=boolean_status(value(INFORMATION,r));
-    static const char *const grid_values[]={"OFF","D12","2x2","3x3","4x4","GOLD"};
-    u32 *grid=lists[EDITOR].rows[2];
-    grid[4]=0x1001; grid[5]=0xd7;
-    if (Z72_SWITCH_WORD(0xb20287b8u+12*GRID_VALUE_SLOT)) {
-        Z72_SWITCH_CALL(0x10636a07u,void,const char *,u32,u32)(grid_values[grid_row()],GRID_VALUE_SLOT,2);
+    /* Off is Nikon's own OFF picture; the grids use pictures composed from
+     * Nikon's letters (d12 follows custom setting d12), else the text slot. */
+    static const char *const grid_values[]={0,"D12","2x2","3x3","4x4","GOLD"};
+    static const unsigned char grid_pictures[]={0,Z72_PICTURE_D12,Z72_PICTURE_2X2,Z72_PICTURE_3X3,
+                                                Z72_PICTURE_4X4,Z72_PICTURE_GOLD};
+    u32 *grid=lists[EDITOR].rows[2],row=grid_row(),picture=row ? z72_value_picture_id(grid_pictures[row]) : 0;
+    grid[4]=0x1001; grid[5]=picture ? picture : row ? 0xd7 : 0xd1;
+    if (row && !picture && Z72_SWITCH_WORD(0xb20287b8u+12*GRID_VALUE_SLOT)) {
+        Z72_SWITCH_CALL(0x10636a07u,void,const char *,u32,u32)(grid_values[row],GRID_VALUE_SLOT,2);
         grid[4]|=8; grid[5]=GRID_VALUE_SLOT;
     }
 }

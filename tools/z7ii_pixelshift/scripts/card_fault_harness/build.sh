@@ -14,7 +14,7 @@ E="$ROOT/extensions"
 mkdir -p "$W/pm" "$W/inc"
 cp "$E"/plugins/pixel_merge/*.h "$E"/plugins/pixel_merge/output.c "$W/pm/"
 ln -sfn "$E/plugins/pixel_merge/core" "$W/pm/core"
-cp "$E/sdk/storage/card_read.h" "$W/inc/"
+cp "$E"/sdk/storage/{card_read,exif_ifd}.h "$W/inc/"
 cp "$E/sdk/core/nef_file.c" "$W/"
 cp "$ROOT/tools/z7ii_pixelshift/scripts/camera_glue_harness/harness.h" "$W/"
 python3 - "$W" <<'PY'

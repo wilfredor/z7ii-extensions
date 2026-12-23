@@ -4,6 +4,8 @@
 #include "setup_switch.h"
 #include "menu_font.h"
 #include "glyphs.h"
+#include "value_images.h"
+#include "value_pictures.h"
 
 typedef z72_u32 u32;
 #define WORD Z72_SWITCH_WORD
@@ -11,7 +13,7 @@ typedef z72_u32 u32;
 enum { TEXT_TITLE,TEXT_START,TEXT_COUNT,TEXT_SHUTTER,TEXT_AF_ON,
        TEXT_EITHER,TEXT_CONTINUOUS,TEXT_ONE,TEXT_TWO,TEXT_THREE,TEXT_FOUR,TEXT_FIVE,
        TEXT_TEN,TEXT_TWENTY,TEXT_END };
-enum { ENABLE_VIEW=1,START_VIEW,COUNT_VIEW,START_SLOT=287,COUNT_SLOT=288 };
+enum { ENABLE_VIEW=1,START_VIEW,COUNT_VIEW,START_SLOT=287 };
 enum { TRAP_MENU_ID=0x2e00, TRAP_MENU_ROWS=7, TRAP_MENU_VIEWS=4 };
 static z72_open_setup_choice open_page;
 
@@ -29,8 +31,12 @@ static const unsigned short trap_first_choice[]={
 
 static u32 status(void) { return trap_available() && (trap_options()&TRAP_ENABLED) ? 0xd2u : 0xd1u; }
 
-static void set_text_status(u32 *row,u32 slot,const char *value)
+static void set_text_status(u32 *row,u32 slot,u32 image,const char *value)
 {
+    if (image) {
+        z72_value_image(row,image);
+        return;
+    }
     if (!WORD(0xb20287b8u+12*slot)) {
         row[4]=0x1001u;
         row[5]=0xd7u;
@@ -43,12 +49,18 @@ static void set_text_status(u32 *row,u32 slot,const char *value)
 
 static void refresh_root(void)
 {
-    static const char *const starts[]={"SW1","AF-ON","SW1/AF-ON","AUTO"};
-    static const char *const counts[]={"1","2","3","4","5","10","20"};
-    u32 value=trap_options();
+    /* Nikon's value pictures, or ones composed from its letters; the text
+     * slot only if a picture could not be made. The choice page keeps the
+     * full wording. */
+    static const char *const starts[]={"SW1","AFON","ANY"};
+    static const unsigned char start_pictures[]={Z72_PICTURE_SW1,Z72_PICTURE_AFON,Z72_PICTURE_ANY};
+    u32 value=trap_options(),start=(value>>TRAP_START_SHIFT)&TRAP_START_MASK;
+    u32 shots=value>>TRAP_SHOTS_SHIFT; /* 1-5, 10, 20 shots */
     trap_views[0].rows[0][5]=status();
-    set_text_status(trap_views[0].rows[1],START_SLOT,starts[(value>>TRAP_START_SHIFT)&TRAP_START_MASK]);
-    set_text_status(trap_views[0].rows[2],COUNT_SLOT,counts[value>>TRAP_SHOTS_SHIFT]);
+    if (start==TRAP_CONTINUOUS) z72_value_image(trap_views[0].rows[1],Z72_VALUE_AUTO);
+    else set_text_status(trap_views[0].rows[1],START_SLOT,z72_value_picture_id(start_pictures[start]),starts[start]);
+    z72_value_image(trap_views[0].rows[2],shots<5u ? z72_value_digit(shots+1u) :
+                                          shots==5u ? Z72_VALUE_10 : Z72_VALUE_20);
 }
 
 static u32 trap_show(z72_u32 view)
@@ -156,8 +168,53 @@ static struct z72_menu_page bind_page(u32 first,z72_open_setup_choice opener)
     return (struct z72_menu_page){trap_views[0].header,trap_views[0].callbacks};
 }
 
+/* Help text for the ? key, with Nikon-style explicit line breaks. */
+static const unsigned short *const help_text[][1]={
+    {
+        u"The camera fires automatically when\n"
+        u"the subject comes into focus at the\n"
+        u"selected focus point.\n"
+        u"Use MF: place the focus point where\n"
+        u"the subject will be, hold the\n"
+        u"shutter-release button halfway or\n"
+        u"hold AF-ON, and turn the focus ring.\n"
+        u"With Continuous detection, no button\n"
+        u"needs to be held.\n"
+        u"Shots per trigger:\n"
+        u"The number of pictures taken each\n"
+        u"time.\n"
+        u"After a burst, trap focus waits until\n"
+        u"focus is lost and found again.",
+    },
+    {
+        u"当所选对焦点处的主体合焦时，照\n"
+        u"相机自动拍摄。\n"
+        u"使用MF：将对焦点放在主体将要出\n"
+        u"现的位置，半按快门释放按钮或按\n"
+        u"住AF-ON，然后转动对焦环。选择\n"
+        u"持续检测时无需按住按钮。\n"
+        u"每次拍摄张数：\n"
+        u"每次拍摄的照片张数。\n"
+        u"拍摄一组后，照相机会等到失焦并\n"
+        u"再次合焦后才再次拍摄。",
+    },
+    {
+        u"當所選對焦點處的主體合焦時，相\n"
+        u"機自動拍攝。\n"
+        u"使用MF：將對焦點放在主體將要出\n"
+        u"現的位置，半按快門或按住AF-ON，\n"
+        u"然後轉動對焦環。選擇持續偵測時\n"
+        u"無需按住按鍵。\n"
+        u"每次拍攝張數：\n"
+        u"每次拍攝的照片張數。\n"
+        u"拍攝一組後，相機會等到失焦並再\n"
+        u"次合焦後才再次拍攝。",
+    },
+};
+
 static const unsigned short *label(u32 language,u32 offset)
 {
+    if (offset==TEXT_END) return help_text[language][0];
     static const unsigned short *const labels[][TEXT_END]={
         {
             u"Trap focus",u"Start mode",u"Shots per trigger",u"Hold shutter button",
@@ -184,6 +241,6 @@ static const unsigned short *label(u32 language,u32 offset)
 static const unsigned short title_label[]={TEXT_TITLE};
 static const struct z72_menu_font font={glyphs,sizeof(glyphs)/sizeof(*glyphs),title_label,1};
 const struct z72_feature_setup trap_menu={
-    .group=Z72_PHOTO_GROUP,.label_count=TEXT_END,.label=label,.menu_font=&font,
-    .open=trap_open,.value=status,.bind_page=bind_page
+    .group=Z72_PHOTO_GROUP,.label_count=TEXT_END+1,.label=label,.menu_font=&font,
+    .open=trap_open,.value=status,.bind_page=bind_page,.help=TEXT_END
 };

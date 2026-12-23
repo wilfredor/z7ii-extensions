@@ -4,6 +4,8 @@
 #include "photo_menu.h"
 #include "setup_switch.h"
 #include "menu_glyphs.h"
+#include "value_images.h"
+#include "value_pictures.h"
 #include "../pixel_merge/entry.h"
 
 typedef z72_u32 u32;
@@ -39,8 +41,13 @@ static u32 status(void) { return pixel_setting(PIXEL_MODE)==PIXEL_OFF ? 0xd1u : 
 
 static u32 row_id(u32 page,u32 row) { return ROW_ID+page*8+row; }
 
-static void text_status(u32 *row,u32 slot,const char *text)
+/* Nikon's picture, or one composed from its letters; else the text slot. */
+static void text_status(u32 *row,u32 slot,u32 image,const char *text)
 {
+    if (image) {
+        z72_value_image(row,image);
+        return;
+    }
     if (!WORD(0xb20287b8u+12u*slot)) {
         row[4]=0x1001u;
         row[5]=0xd7u;
@@ -55,18 +62,27 @@ static void refresh_page(u32 page)
 {
     if (page==ROOT) {
         static const char *const counts[]={"4","8","16","32"};
+        const u32 count_images[]={z72_value_digit(4),z72_value_digit(8),
+                                  Z72_VALUE_16,z72_value_picture_id(Z72_PICTURE_32)};
         static const char *const times[]={"0 s","1 s","2 s","3 s","5 s","10 s","OFF"};
-        u32 delay=pixel_setting(PIXEL_DELAY);
+        const u32 time_images[]={
+            z72_value_picture_id(Z72_PICTURE_0S),Z72_VALUE_1S,Z72_VALUE_2S,Z72_VALUE_3S,Z72_VALUE_5S,Z72_VALUE_10S,Z72_VALUE_OFF
+        };
+        u32 count=pixel_setting(PIXEL_COUNT),delay=pixel_setting(PIXEL_DELAY),gap=pixel_setting(PIXEL_GAP);
         views[ROOT].rows[0][5]=status();
-        text_status(views[ROOT].rows[1],COUNT_SLOT,counts[pixel_setting(PIXEL_COUNT)]);
-        text_status(views[ROOT].rows[2],DELAY_SLOT,delay ? times[delay] : "OFF");
-        text_status(views[ROOT].rows[3],GAP_SLOT,times[pixel_setting(PIXEL_GAP)]);
+        text_status(views[ROOT].rows[1],COUNT_SLOT,count_images[count],counts[count]);
+        text_status(views[ROOT].rows[2],DELAY_SLOT,delay ? time_images[delay] : Z72_VALUE_OFF,times[delay]);
+        text_status(views[ROOT].rows[3],GAP_SLOT,time_images[gap],times[gap]);
     } else if (page==CALIBRATION) {
         static const char *const steps[]={"6","7","8","9","10","11","12","13","14"};
+        const u32 step_images[]={z72_value_digit(6),z72_value_digit(7),z72_value_digit(8),z72_value_digit(9),Z72_VALUE_10,
+            z72_value_picture_id(Z72_PICTURE_11),z72_value_picture_id(Z72_PICTURE_12),Z72_VALUE_13,
+            z72_value_picture_id(Z72_PICTURE_14)};
         unsigned result=pixel_calibration_status();
+        u32 x=PIXEL_X_MIN-6u+pixel_setting(PIXEL_X),y=PIXEL_Y_MIN-6u+pixel_setting(PIXEL_Y);
         views[CALIBRATION].title[0]=pixel_text_id(result ? PIXEL_CAL_ARMED_TEXT+result-1u : PIXEL_CAL_TITLE);
-        text_status(views[CALIBRATION].rows[0],X_SLOT,steps[PIXEL_X_MIN-6u+pixel_setting(PIXEL_X)]);
-        text_status(views[CALIBRATION].rows[1],Y_SLOT,steps[PIXEL_Y_MIN-6u+pixel_setting(PIXEL_Y)]);
+        text_status(views[CALIBRATION].rows[0],X_SLOT,step_images[x],steps[x]);
+        text_status(views[CALIBRATION].rows[1],Y_SLOT,step_images[y],steps[y]);
     }
 }
 
@@ -211,6 +227,63 @@ static struct z72_menu_page bind_page(u32 text,z72_open_setup_choice opener)
     return (struct z72_menu_page){views[ROOT].header,callbacks};
 }
 
+/* Help text for the ? key, with Nikon-style explicit line breaks. */
+static const unsigned short *const help_text[][1]={
+    {
+        u"Take a series of NEF (RAW) pictures\n"
+        u"while the image sensor moves between\n"
+        u"shots, then merge them into one\n"
+        u"picture with more detail. Suited to\n"
+        u"still subjects such as landscapes and\n"
+        u"buildings.\n"
+        u"Mount the camera on a tripod and use\n"
+        u"FX image area and L size NEF (RAW).\n"
+        u"Choose a mode, number of shots, start\n"
+        u"delay and shot interval, then press\n"
+        u"the shutter-release button all the\n"
+        u"way once.\n"
+        u"On (continuous): shoot series until\n"
+        u"Off is chosen.\n"
+        u"On (single set): end after one\n"
+        u"series.\n"
+        u"Subject movement or changing light\n"
+        u"spoils the result. Merge the series\n"
+        u"with In-camera merge or in NX Studio.",
+    },
+    {
+        u"在拍摄之间移动图像传感器，连续\n"
+        u"拍摄一组NEF(RAW)照片，然后合成\n"
+        u"为一张细节更多的照片。适用于风\n"
+        u"景和建筑等静止的主体。\n"
+        u"请固定照相机，使用FX图像区域和\n"
+        u"L尺寸NEF(RAW)。选择模式、拍摄\n"
+        u"张数、开始拍摄延迟和拍摄间隔，\n"
+        u"然后完全按下一次快门释放按钮。\n"
+        u"开启(连续)：持续拍摄，直到选择\n"
+        u"关闭。\n"
+        u"开启(单组)：拍摄一组后结束。\n"
+        u"主体移动或光线变化会影响效果。\n"
+        u"可使用机内合成或在NX Studio中\n"
+        u"合成。",
+    },
+    {
+        u"在拍攝之間移動影像感應器，連續\n"
+        u"拍攝一組NEF(RAW)照片，然後合成\n"
+        u"為一張細節更多的照片。適用於風\n"
+        u"景等靜止的主體。\n"
+        u"請固定相機，使用FX影像區域和L\n"
+        u"尺寸NEF(RAW)。選擇模式、拍攝張\n"
+        u"數、開始拍攝延遲和拍攝間隔，然\n"
+        u"後完全按下一次快門。\n"
+        u"開啟(連續)：持續拍攝，直到選擇\n"
+        u"關閉。\n"
+        u"開啟(單組)：拍攝一組後結束。\n"
+        u"主體移動或光線變化會影響效果。\n"
+        u"可使用機內合成或在NX Studio中\n"
+        u"合成。",
+    },
+};
+
 #define STEP_LABELS u"6",u"7",u"8",u"9",u"10",u"11",u"12",u"13",u"14"
 static const unsigned short *label(u32 language,u32 index)
 {
@@ -255,6 +328,7 @@ static const unsigned short *label(u32 language,u32 index)
             u"標定 4/4 分析中",u"正在寫入標定記錄"
         }
     };
+    if (index==PIXEL_LABEL_COUNT) return help_text[language][0];
     return labels[language][index];
 }
 
@@ -267,6 +341,6 @@ static const struct z72_menu_font font={
 };
 
 const struct z72_feature_setup pixel_shift_menu={
-    .group=Z72_PHOTO_GROUP,.label_count=PIXEL_LABEL_COUNT,.label=label,.open=open,.value=status,
-    .bind_page=bind_page,.menu_font=&font
+    .group=Z72_PHOTO_GROUP,.label_count=PIXEL_LABEL_COUNT+1,.label=label,.open=open,.value=status,
+    .bind_page=bind_page,.menu_font=&font,.help=PIXEL_LABEL_COUNT
 };

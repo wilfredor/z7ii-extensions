@@ -4,6 +4,7 @@
 #include "setup_switch.h"
 #include "movie_options.h"
 #include "feature_labels.h"
+#include "value_pictures.h"
 
 int z72_features_prepare_hooks(void)
 {
@@ -18,6 +19,7 @@ int z72_features_prepare_hooks(void)
         label+=z72_feature_label_count(i);
         if (feature->prepare_hooks && !feature->prepare_hooks()) return 0;
     }
+    z72_value_pictures_bind(icon,z72_feature_icon_limit());
     return 1;
 }
 
@@ -66,6 +68,16 @@ const unsigned short *z72_feature_setup_label(z72_u32 index,z72_u32 language,z72
     const struct z72_feature_setup *setup=z72_feature_registry[index]->setup;
     const z72_u32 titles=setup ? (setup->label_count ? setup->label_count : 1u) : 0u;
     const z72_u32 translation=language==8 ? 1u : language==9 ? 2u : 0u;
+    if (setup && offset && offset==setup->help) {
+        const unsigned short *(*label)(z72_u32,z72_u32)=setup->label;
+        if (offset>=titles) {
+            label=z72_feature_registry[index]->resources->label;
+            offset-=titles;
+        }
+        const unsigned short *body=label(translation,offset);
+        if (translation && (!body || !*body)) body=label(0,offset);
+        return body ? body : u"";
+    }
     if (offset>=titles) return z72_feature_registry[index]->resources->label(translation,offset-titles);
     if (!offset && setup->labels[0]) {
         if (language==10 && setup->labels[3]) return setup->labels[3];
@@ -84,14 +96,15 @@ z72_u32 z72_features_menu_rows(enum z72_menu_group group,struct z72_menu_row *ro
     return count;
 }
 
-struct z72_menu_page z72_features_menu_bind(enum z72_menu_group group,z72_u32 rows[][7],z72_u32 first,
-                                                        z72_u32 text,z72_open_setup_choice open)
+struct z72_menu_page z72_features_menu_bind(enum z72_menu_group group,z72_u32 rows[][7],const z72_u32 *maps,
+                                           z72_u32 events,z72_u32 first,z72_u32 text,z72_open_setup_choice open)
 {
     struct z72_menu_page initial={0};
     for (z72_u32 i=0;i<Z72_FEATURE_COUNT;++i) {
         const struct z72_feature_setup *setup=z72_feature_registry[i]->setup;
         const z72_u32 label=text;
-        text+=z72_feature_label_count(i);
+        const z72_u32 labels=z72_feature_label_count(i);
+        text+=labels;
         if (!setup || setup->group!=group) continue;
         struct z72_menu_page view;
         if (setup->bind_page) {
@@ -103,9 +116,12 @@ struct z72_menu_page z72_features_menu_bind(enum z72_menu_group group,z72_u32 ro
             view=(struct z72_menu_page){choice->header,choice->callbacks};
         }
         if (!initial.header) initial=view;
-        z72_u32 *row=rows[first++];
+        z72_u32 *row=rows[first];
         row[0]=label;
         row[4]=0x1001;
+        if (setup->help && setup->help<labels && *z72_feature_setup_label(i,1,setup->help))
+            z72_menu_root_help(row,(void *)maps[first],events,label+setup->help,label);
+        ++first;
         if (setup->value_text_slot) {
             z72_u32 slot=setup->value_text_slot();
             if (slot) {

@@ -9,6 +9,8 @@ static const u32 defaults[WORDS]={DISP_MASTER|15u,DISP_DETAILS|FOLLOW,7,FOLLOW|D
                                   DISP_DETAILS|DISP_HISTOGRAM|DISP_HIGHLIGHTS};
 static u32 settings[WORDS];
 static struct extension_settings_file file=Z72_EXTENSION_SETTINGS("DISPDEV",0x31505344u,0);
+static int valid_page(u32 page) { return page<DISP_CHOICES; }
+static struct extension_settings_file page_file=Z72_EXTENSION_SETTINGS("DISPPAGE",0x31475044u,valid_page);
 
 static int valid(const u32 *words,u32 count)
 {
@@ -19,13 +21,16 @@ static int valid(const u32 *words,u32 count)
     return 1;
 }
 
-void disp_load(void)
+int disp_load(void)
 {
     u32 words[WORDS];
     for (u32 i=0;i<WORDS;++i) words[i]=defaults[i];
     extension_settings_load_record(&file,words,WORDS,valid);
     for (u32 i=0;i<WORDS;++i) __atomic_store_n(&settings[i],words[i],__ATOMIC_RELEASE);
+    return extension_settings_select(&page_file);
 }
+
+int disp_save_page(u32 page) { return extension_settings_save(&page_file,page); }
 
 u32 disp_settings(void) { return __atomic_load_n(&settings[0],__ATOMIC_ACQUIRE); }
 u32 disp_components(u32 page) { return __atomic_load_n(&settings[1+page],__ATOMIC_ACQUIRE); }

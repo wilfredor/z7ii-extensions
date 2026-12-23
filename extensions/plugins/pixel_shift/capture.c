@@ -19,7 +19,7 @@ extern __attribute__((visibility("hidden"))) const struct z72_feature z72_pixel_
 #include "pixel_shift_vr.h"
 
 enum {
-    PIXEL_IDLE, PIXEL_RUNNING, PIXEL_STARTING, PIXEL_REVIEW_READY, PIXEL_REVIEW_SHOWING,
+    PIXEL_IDLE, PIXEL_RUNNING, PIXEL_STARTING, PIXEL_REVIEW_READY, PIXEL_REVIEW_SHOWING, PIXEL_CONFIGURING,
     PIXEL_REVIEW_EVENT=1, PIXEL_REVIEW_RPC=0x100u,
     PIXEL_REVIEW_PROPERTY=0x0308u, PIXEL_REVIEW_DESCRIPTOR=0x118fb584u,
     PIXEL_REVIEW_CACHE=0xb257586cu, PIXEL_DISPLAY_REFRESH_MS=500
@@ -99,6 +99,18 @@ int pixel_running(void)
     return state!=PIXEL_IDLE && state!=PIXEL_REVIEW_READY;
 }
 
+int pixel_apply_profile(z72_u32 settings,z72_u32 mode)
+{
+    z72_u32 state=PIXEL_LOAD(pixel_state);
+    if ((state!=PIXEL_IDLE && state!=PIXEL_REVIEW_READY) ||
+        !__atomic_compare_exchange_n(&pixel_state,&state,PIXEL_CONFIGURING,0,
+                                     __ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) return 0;
+    pixel_calibration_cancel();
+    pixel_publish_settings(settings,mode);
+    PIXEL_STORE(pixel_state,state);
+    return 1;
+}
+
 static int pixel_shutter_event(z72_u32 callback)
 {
     if (callback==0x1022aa25u)
@@ -149,8 +161,7 @@ static z72_u32 pixel_card_route(void)
 {
     z72_u32 groups=CALL(0x10496b8bu,z72_u32,void)();
     if (groups==1) return PIXEL_ROUTE_SINGLE;
-    if (groups!=2 || !PIXEL_LOAD(pixel_cal_job) ||
-        CALL(0x1034ffbfu,z72_u32,z72_u32)(0x161a)!=0) return 0;
+    if (groups!=2 || CALL(0x1034ffbfu,z72_u32,z72_u32)(0x161a)!=0) return 0;
     /* Ask the native planner where the current RAW+JPEG pair will go.
      * A split has one file per card; backup has both types on each card. */
     _Alignas(8) z72_u32 plan[10]={2,0,0,0,0,0,1},ids[7]={0};
@@ -695,8 +706,7 @@ static void pixel_after_live(void)
 
 static void pixel_install(void)
 {
-    if (z72_shutter_input_install() && pixel_repeat_saved() && pixel_start_tasks())
-        pixel_restore_repeat();
+    z72_shutter_input_install();
 }
 
 static const struct z72_photo_capture_events pixel_events={
@@ -732,7 +742,7 @@ static const struct z72_menu_resources status_resources={
 };
 
 __attribute__((visibility("hidden"))) const struct z72_feature z72_pixel_shift={
-    .prepare_hooks=pixel_ready,.install_hooks=pixel_install,.load_settings=pixel_load_settings,
+    .prepare_hooks=pixel_ready,.install_hooks=pixel_install,.settings_profiles=pixel_settings_profiles,
     .setup=&pixel_shift_menu,.consume_shutter=pixel_shutter_event,.owns_photo_capture=pixel_owns_photo,
     .show_capture_review=pixel_review_update,.photo_events=&pixel_events,
     .update_live=pixel_before_live,.after_live=pixel_after_live,

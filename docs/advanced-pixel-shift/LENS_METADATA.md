@@ -292,6 +292,10 @@ the camera's file system, the notice timing or NX Studio behave.
   the file, no change below the old size except the pointer, and every `written` result reads
   back through the new pointer. A file edited and rewritten by ExifTool is still accepted and
   keeps identical pixels.
+- Burst playback saves the size of each NEF when it is written. A NEF rewritten afterwards is
+  larger, so deleting the whole burst from the thumbnail grid can answer "Cannot verify burst
+  photos" and delete nothing. Delete the frames one by one, or keep the option off for bursts.
+  Found by reading the code, not checked on a camera.
 - The image-closed notice is the one `ftp_upload` uses to read finished files. That the NEF is
   closed and safe to open for writing at that point is an assumption, the same one
   `pixel_nef_tag()` makes after a series. It is untested for this plugin on a camera.

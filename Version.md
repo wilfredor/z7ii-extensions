@@ -8,19 +8,234 @@
 
 建议更新到 `1.70-r5`宿主, `1.70-r5`增加了对另外一颗 e6 的控制. [快速开始](https://github.com/JKWTCN/z7ii-extensions/blob/main/docs/quick-start.md)
 
-当前 v0.33.0 主模块支持 `1.70-r4` 和 `1.70-r5` 宿主。要让鸟类、飞机和车辆 AF 使用副 E6，需使用 `1.70-r5`，并在同一卡根目录放置配对的 `Z72APP.BIN` 和 `Z72SLV.BIN`。 [快速开始](https://github.com/JKWTCN/z7ii-extensions/blob/main/docs/quick-start.md)
+当前 v0.41.0 主模块支持 `1.70-r4` 和 `1.70-r5` 宿主。要使用照片 3D LUT、胶片模拟，或让鸟类、飞机、车辆 AF 和增强人脸识别使用副 E6，需使用 `1.70-r5`，并在同一卡根目录放置配对的 `Z72APP.BIN` 和 `Z72SLV.BIN`。 [快速开始](https://github.com/JKWTCN/z7ii-extensions/blob/main/docs/quick-start.md)
 
 USB 外接识别请下载 ZBridge。 [下载与连接说明](https://github.com/JKWTCN/z7ii-extensions/blob/main/docs/usb-external-af.md)
 
 We recommend updating to host firmware `1.70-r5`, which adds support for controlling the second EXPEED 6 processor. [Quick Start](https://github.com/JKWTCN/z7ii-extensions/blob/main/docs/quick-start.md#english)
 
-The v0.33.0 main module supports host firmware `1.70-r4` and `1.70-r5`. To use the second EXPEED 6 for Bird, Aircraft, or Vehicle AF, use `1.70-r5` and place matching `Z72APP.BIN` and `Z72SLV.BIN` files in the root of the same card. [Quick Start](https://github.com/JKWTCN/z7ii-extensions/blob/main/docs/quick-start.md#english)
+The v0.41.0 main module supports host firmware `1.70-r4` and `1.70-r5`. To use photo 3D LUTs or Film simulation, or to enable the second EXPEED 6 for Bird, Aircraft, Vehicle AF, or Enhanced face detection, use `1.70-r5` and place matching `Z72APP.BIN` and `Z72SLV.BIN` files in the root of the same card. [Quick Start](https://github.com/JKWTCN/z7ii-extensions/blob/main/docs/quick-start.md#english)
 
 For USB external recognition, install ZBridge. [Download and setup](https://github.com/JKWTCN/z7ii-extensions/blob/main/docs/usb-external-af.md#english)
 
 <!-- release-compatibility:end -->
 
 <!-- 将新版本放在宿主固件要求下方、已有版本上方，使用 `## vX.Y.Z` 或 `## vX.Y.Z-preview.N` 作为标题。 -->
+
+## v0.41.0
+
+- 原厂「我的菜单」支持添加、删除和排序扩展项。收藏和顺序只保存在实际加载 `Z72APP.BIN` 的卡上，无需刷写宿主。已通过 Z 7 II 实机验证。 [我的菜单](docs/my-menu.md)
+- Nikon **My Menu** supports adding, removing, and ranking extension favorites. The list and its order are saved on the card that loaded `Z72APP.BIN`. Verified on a Z 7 II. [My Menu](docs/my-menu.md#english)
+
+- 新增「照片拍摄菜单 → 胶片模拟」。胶片颗粒可独立开启，提供强度、粗细和中间调偏向三项调节。支持原厂优化校准和 3D LUT 的 JPEG 成片，已通过 Z 7 II 实机验证。[胶片模拟](docs/film-simulation.md)
+- Added **Photo Shooting Menu → Film simulation** with a dedicated grain switch and controls for strength, coarseness, and mid-tone bias. Grain works with stock Picture Controls and 3D LUTs in JPEG capture. Verified on a Z 7 II. [Film simulation](docs/film-simulation.md#english)
+
+- 新增「照片拍摄菜单 → 取景区域」。LCD 和 EVF 支持 1:1、5:4、4:3、16:9、2:1、2.39:1 和 65:24 XPAN 遮幅，默认使用原厂取景。JPEG、NEF、预览和回放沿用原厂影像区域。取景功能已通过 Z 7 II 实机验证。 [取景区域](docs/viewfinder-area.md)
+- Added **Photo Shooting Menu → Viewfinder area**. The rear monitor and EVF offer framing masks for 1:1, 5:4, 4:3, 16:9, 2:1, 2.39:1, and 65:24 XPAN. The default is Original. JPEG, NEF, previews, and playback retain the Nikon image area. The framing feature passed testing on a Z 7 II. [Viewfinder area](docs/viewfinder-area.md#english)
+
+- 更新飞机、车辆、鸟类和人物 AF 的识别权重及门限。对照 v0.40.0 的同帧回放显示，飞机总体框召回由 40.95% 升至 62.86%，车辆 CompCars 框召回由 89.73% 升至 97.30%，CUB 鸟身框召回由 15.98% 升至 27.11%。更新后的四模型组合已通过 Z 7 II 实机验收。[飞机](docs/aircraft-af.md#v0410) · [车辆](docs/vehicle-af.md#v0410) · [鸟类](docs/bird-af.md#v0410) · [人物](docs/enhanced-face-detection.md#v0410)
+- Updated Aircraft, Vehicle, Bird and People AF weights and thresholds. In matched replay against v0.40.0, aircraft box recall increased from 40.95% to 62.86%, CompCars vehicle recall from 89.73% to 97.30% and CUB bird body recall from 15.98% to 27.11%. The four-model build passed on-camera acceptance on a Z 7 II. [Aircraft](docs/aircraft-af.md#v0410) · [Vehicle](docs/vehicle-af.md#v0410) · [Bird](docs/bird-af.md#v0410) · [People](docs/enhanced-face-detection.md#v0410)
+- 赞美 [nie-yuki](https://github.com/nie-yuki) 贡献本版四套 AF 模型的权重和识别门限。 [飞机 PR #27](https://github.com/JKWTCN/z7ii-extensions/pull/27) · [车辆 PR #29](https://github.com/JKWTCN/z7ii-extensions/pull/29) · [鸟类 PR #32](https://github.com/JKWTCN/z7ii-extensions/pull/32) · [人物 PR #30](https://github.com/JKWTCN/z7ii-extensions/pull/30)
+- Thanks to [nie-yuki](https://github.com/nie-yuki) for the weights and detection thresholds for this release’s four AF models. [Aircraft PR #27](https://github.com/JKWTCN/z7ii-extensions/pull/27) · [Vehicle PR #29](https://github.com/JKWTCN/z7ii-extensions/pull/29) · [Bird PR #32](https://github.com/JKWTCN/z7ii-extensions/pull/32) · [People PR #30](https://github.com/JKWTCN/z7ii-extensions/pull/30)
+- 「设定菜单 → 导出日志」增加飞机和车辆 AF 的主 E6 推理、副 E6 推理及请求往返三组计时。副 E6 需要使用 1.70-r5 和配对的主、副模块。[诊断字段](docs/firmware-version.md#导出日志--export-log)
+- **Setup Menu → Export log** adds separate main-processor inference, second-processor inference and round-trip timings for Aircraft and Vehicle AF. The second processor requires host 1.70-r5 and matching modules. [Log fields](docs/firmware-version.md#导出日志--export-log)
+
+- 赞美 [jackControls](https://github.com/jackControls) 贡献连拍组删修复和 macOS 版 Z7II Tools。组删时若 RAW 和 JPEG 有配对记录但缺少其中一份，会保留剩余文件。macOS 版提供简体中文和英文界面，以及五个可独立运行的命令行工具。 [组删 PR #24](https://github.com/JKWTCN/z7ii-extensions/pull/24) · [macOS PR #31](https://github.com/JKWTCN/z7ii-extensions/pull/31) · [macOS 构建说明](tools/macos/README.md)
+- Thanks to [jackControls](https://github.com/jackControls) for the burst deletion fix and Z7II Tools for macOS. Burst deletion keeps the remaining file if one member of a recorded RAW/JPEG pair is missing. The macOS app has Simplified Chinese and English interfaces, and all five tools can also run from the command line. [Burst deletion PR #24](https://github.com/JKWTCN/z7ii-extensions/pull/24) · [macOS PR #31](https://github.com/JKWTCN/z7ii-extensions/pull/31) · [macOS build instructions](tools/macos/README.md)
+
+## v0.40.0
+
+- 新增「照片拍摄菜单 → 非 CPU 镜头合焦辅助」，默认开启。后屏清晰度条跟随对焦框，中央附近可显示往近或往远调焦的箭头。 [非 CPU 镜头合焦辅助](docs/non-cpu-focus-assist.md)
+- Added **Photo Shooting Menu → Non-CPU lens focus assist**, on by default. The rear-monitor sharpness bar follows the focus point, with near and far direction arrows near the center. [Non-CPU lens focus assist](docs/non-cpu-focus-assist.md#english)
+
+- 修复构图参考图在眼感应器自动切回 LCD 后消失的问题，以及参考图与水平仪同屏时出现的中央方框。已通过 Z 7 II 实机验证。 [构图辅助](docs/composition-reference.md#v0400) · [水平仪样式](docs/virtual-horizon.md#v0400)
+- Fixed the composition reference disappearing when the eye sensor switches back to the rear monitor and the central rectangle that appeared when the reference and virtual horizon were visible together. Verified on a Z 7 II. [Composition reference](docs/composition-reference.md#v0400) · [Virtual horizon](docs/virtual-horizon.md#v0400)
+
+- 更新鸟类 AF 联合检测和副核确认。同批回放相比 v0.39.4，副核小鸟命中从 967 增至 1,034，500 ms 内首捕从 57 增至 63；无鸟帧触发维持 4 次，有鸟帧框外误选从 171 降至 112。已通过 Z 7 II 实机验证。请成对更新主、副模块。 [鸟类 AF 模型对比](docs/bird-af.md#v0400)
+- Updated joint bird detection and second-processor confirmation. In matched replay against v0.39.4, small-bird hits grew from 967 to 1,034 and acquisition within 500 ms from 57 to 63. Triggers on frames without bird labels held at 4 and off-box selections fell from 171 to 112. Verified on a Z 7 II. Update both modules together. [Bird AF model comparison](docs/bird-af.md#v0400)
+
+- 「增强人脸识别」使用重新训练的头脸联合模型，并按亮度补偿前的取景灰度分档调整弱光检测。同一套 CrowdHuman 测试集上，相比 v0.39.3，原灰度多命中 18 张、少 16 个错框，约四分之一灰度下多命中 19 张、少 2 个错框。已通过 Z 7 II 实机验证。请成对更新主、副模块。 [增强人脸识别对比](docs/enhanced-face-detection.md#v0400)
+- Enhanced face detection uses retrained joint head and face weights and adapts low-light detection to the live-view grayscale level before correction. On the same CrowdHuman test set, compared with v0.39.3, it gained 18 hits and had 16 fewer wrong boxes at original grayscale. At approximately one-quarter grayscale, it gained 19 hits and had 2 fewer wrong boxes. Verified on a Z 7 II. Update both modules together. [Enhanced face detection comparison](docs/enhanced-face-detection.md#v0400)
+
+## v0.39.4
+
+- 「照片拍摄菜单 → 3D LUT」集中提供取景预览、基础照片风格和强度。可选 28 种原厂优化校准或原有的「中性」曲线，默认「标准」。强度可设为 0%–100%，每 10% 一档，默认 100%。
+- The Photo Shooting Menu’s **3D LUT** page groups Live preview, Base Picture Control, and Strength. Choose from 28 Nikon Picture Controls or the existing Neutral curve. The defaults are Standard and 100% strength. Strength ranges from 0% to 100% in 10% steps.
+- 「基础照片风格」和「强度」列表使用原厂滚动条。在同一个 L 槽切换基础照片风格会保留 Y3D4 缓存。两项均已通过 Z 7II 实机验证。请一起更新主、副模块。 [照片 3D LUT 与实机截图](docs/3d-lut.md#v0394)
+- Both the Base Picture Control and Strength lists use the stock scrollbar. Changing the base on the same L slot retains its Y3D4 table in memory. Both changes were verified on a Z 7II. Update both modules together. [Photo 3D LUTs and camera screenshots](docs/3d-lut.md#v0394)
+
+## v0.39.3
+
+- 风味灵活颜色 B 槽支持机身兼容的 0300 NP3，保留原厂参数和自定义曲线，独立于机内 C 槽。0310 灵活色彩新增非全范围输入曲线支持。两种格式均已通过 Z 7II 实机验证。 [风味灵活颜色](docs/flexible-color.md#v0393)
+- Flexible Color B slots support camera-compatible version 0300 NP3 presets with their original Picture Control parameters and custom curves. B slots remain independent of the camera’s C slots. Version 0310 Flexible Color presets now support curves with limited input ranges. Both formats were verified on a Z 7II. [Flexible Color](docs/flexible-color.md#v0393)
+- 照片 3D LUT 启用时限制为单张，自拍每次拍一张。退出 L 槽后恢复原来的连拍档位和 c2 自拍张数。已通过 Z 7 II 实机验证。 [照片 3D LUT](docs/3d-lut.md#v0393)
+- Photo 3D LUTs limit shooting to one frame per press, including in self-timer mode. Leaving the L slot restores the previous continuous release setting and c2 self-timer shot count. Verified on a Z 7 II. [Photo 3D LUTs](docs/3d-lut.md#v0393)
+- 新增肩屏长曝光倒计时。Z 7II 使用 `1.70-r5` 宿主时，1″–30″ 的普通定时曝光会在肩屏显示剩余秒数。15″ 和 30″ 已通过独立测试模块实机验证。 [肩屏长曝光倒计时](docs/shoulder-countdown.md)
+- Added a control-panel countdown for standard timed exposures from 1″ to 30″ on the Z 7II with host firmware `1.70-r5`. The 15″ and 30″ settings were verified on camera with the standalone test module. [Control-panel exposure countdown](docs/shoulder-countdown.md#english)
+- 修复连拍组首张受保护时无法批量删除的问题。组删会跳过受保护的照片，纯 JPEG 或纯 RAW 连拍可正确核对文件。新版拍摄并保存校验记录的组，重启后也可批量删除未保护的照片。 [连拍分组回放](docs/burst-playback.md#v0393)
+- Fixed batch deletion when the burst cover is protected. Protected photos are kept, and file verification handles JPEG-only and RAW-only bursts. New bursts with saved verification records can still be batch-deleted after a restart. [Burst playback](docs/burst-playback.md#v0393)
+- 修复 Open Gate MOV 机内回放。可直接播放 25p、29.97p 和 50p 影片及其 PCM 音轨。29.97p 和 50p 的画面与声音已通过 Z 7 II 实机验证。 [Open Gate 机内回放](docs/movie-open-gate.md#v0393)
+- Fixed in-camera playback of Open Gate MOV files at 25p, 29.97p, and 50p with PCM audio. Video and audio playback at 29.97p and 50p were verified on a Z 7 II. [Open Gate playback](docs/movie-open-gate.md#v0393)
+- 修复 Open Gate 50p 录制取景和成片的固定竖向错位。 [Open Gate 50p 录制](docs/movie-open-gate.md#50p-录制)
+- Corrected stationary vertical seams during Open Gate 50p recording. Secondary Raster fallback was verified on a Z 7 II.  [Open Gate 50p recording](docs/movie-open-gate.md#recording-at-50p)
+
+## v0.39.2
+
+- 实体 MENU 的「照片拍摄菜单 → 设定优化校准」可选择风味灵活色彩 B 槽和 3D LUT L 槽。父菜单右侧显示已确认的槽号，再次打开时自动定位。已通过 Z 7II 实机验证。 [风味灵活色彩](docs/flexible-color.md#v0392) · [照片 3D LUT 与实机截图](docs/3d-lut.md#v0392)
+- The Photo Shooting Menu’s **Set Picture Control** adds Flexible Color B slots and 3D LUT L slots. The parent menu shows the confirmed slot number, and reopening the list highlights that slot. Verified on a Z 7II. [Flexible Color](docs/flexible-color.md#v0392) · [Photo 3D LUTs and camera screenshot](docs/3d-lut.md#v0392)
+- 预拍摄新增 RAW 类型。预拍帧和全按后的续拍帧均只保存为 `.NEF`。已通过 Z 7II 实机验证。 [预拍摄](docs/jpeg-pre-capture.md#v0392)
+- Added RAW-only pre-capture. Buffered frames and the burst after a full press are saved as `.NEF` files only. Verified on a Z 7II. [Pre-capture](docs/jpeg-pre-capture.md#v0392)
+- 连拍分组回放支持批量删除组内未保护的照片。选中四宫格或九宫格的分组封面后，按垃圾桶键查看待删和保留张数，再按一次确认。已通过 Z 7 II 实机验证。 [连拍分组回放与实机截图](docs/burst-playback.md#删除组内未保护的照片)
+- Burst playback can now delete the unprotected photos in a burst. Select its cover in the four- or nine-image grid, press delete to see the counts, and press delete again to confirm. Verified on a Z 7 II. [Burst playback and camera screenshot](docs/burst-playback.md#delete-unprotected-photos-in-a-burst)
+- 减少连拍分组回放中按 **W** 返回缩略图及滚动列表时的重复计数。 [连拍分组回放](docs/burst-playback.md#v0392)
+- Reduced repeated burst counts when pressing **W** to return to the thumbnail grid or scrolling through it. [Burst playback](docs/burst-playback.md#v0392)
+- Open Gate 新增 30p（29.97 fps）和 50p。画面尺寸／帧频菜单将三档连续排列，取景使用 **1372P** 帧率图标。高画质录像支持「提升视频码率」。 [Open Gate](docs/movie-open-gate.md) · [提升视频码率](docs/movie-bitrate.md)
+- Open Gate adds 30p (29.97 fps) and 50p. All three rates are grouped in the frame-rate menu and use **1372P** live-view icons. High-quality recording supports the bitrate boost.  [Open Gate](docs/movie-open-gate.md#english) · [Increase video bitrate](docs/movie-bitrate.md#english)
+
+## v0.39.1
+
+- 修正风味灵活色彩 B 槽和照片 3D LUT L 槽的取景标识，显示实际槽号。照片拍摄菜单新增「3D LUT 取景预览」，默认开启，关闭预览后拍摄的 JPEG 仍应用所选 LUT。 [风味灵活色彩](docs/flexible-color.md) · [照片 3D LUT](docs/3d-lut.md#v0391)
+- Photo live view shows the active Flexible Color B slot or 3D LUT L slot. The Photo Shooting Menu adds **3D LUT live preview**, enabled by default. Captured JPEGs still use the selected LUT with preview off. [Flexible Color](docs/flexible-color.md#english) · [Photo 3D LUT](docs/3d-lut.md#english)
+- 修复竖拍 i 菜单左右跨行。行末按右进入下一行首项，行首按左进入上一行末项。已在 Z 7II 实机验证。 [后屏竖拍界面](docs/portrait-ui.md#v0391)
+- Fixed left/right navigation across rows in the portrait i menu. Right at the end of a row moves to the first item of the next row. Left at the start of a row moves to the last item of the previous row. Verified on a Z 7II. [Portrait display](docs/portrait-ui.md#v0391)
+- 修复眼感应器切到取景器再切回后屏时，i 菜单变回横屏的问题。已在 Z 7II 实机确认切回后仍为竖屏，左右键可跨行。 [后屏竖拍界面](docs/portrait-ui.md#v0391)
+- Fixed the portrait i menu reverting to landscape after the eye sensor switched to the viewfinder and back to the rear monitor. Verified on a Z 7II that the portrait layout and left/right navigation across rows are preserved. [Portrait display](docs/portrait-ui.md#v0391)
+
+## v0.39.0
+
+- 原厂「蜂鸣音选项」新增「AF-C 仅响一次」，默认开启。半按快门或按住 AF-ON 时，仅首次合焦播放提示音。已通过 Z 7 II 实机验证。 [使用说明与菜单截图](docs/afc-focus-feedback.md#af-c-仅响一次--af-c-beep-once)
+- Added **AF-C beep once** to **Beep options**, enabled by default. Only the first focus confirmation beeps while half-pressing the shutter button or holding AF-ON. Verified on a Z 7 II. [Guide and on-camera screenshot](docs/afc-focus-feedback.md#english)
+- [手动对焦距离](docs/focus-distance.md)跟随原厂距离条显示米数或 `∞`。开启自动旋转信息显示后，后屏竖拍时距离条和读数一起转正。照片 MF、AF-S、AF-C 转环、两侧竖拍和横竖切换均已通过 Z 7II 实机验证。
+- [Manual focus distance](docs/focus-distance.md#english) shows meters or `∞` above the stock focus scale. With Auto rotate info display enabled, the scale and readout rotate together on the rear monitor. Photo MF, AF-S, and AF-C ring updates, both portrait orientations, and switching between portrait and landscape were verified on a Z 7II.
+- [照片 3D LUT](docs/3d-lut.md) 的 Y3D4 载入使用域 0 优先的双缓冲与主侧成组解包。同卡同表的菜单载入实测由 2.948 秒缩短至 2.719 秒。
+- [Photo 3D LUTs](docs/3d-lut.md#english) now load Y3D4 with double buffering, preferred domain 0 transfers, and batched unpacking on the main processor. The same LUT loaded from the same card through the menu in 2.719 s, down from 2.948 s.
+- [导出日志](docs/firmware-version.md#导出日志--export-log) 新增双 E6 原厂异常记录。相机无响应时，可在重新开机后导出已保存的记录。副 E6 需使用 1.70-r5 和本版配对模块。
+- [Export log](docs/firmware-version.md#导出日志--export-log) now includes saved crash reports from both EXPEED 6 processors. If the camera freezes, export after restarting. Reports from the second processor require host 1.70-r5 and both module files from this release.
+- 照片拍摄菜单新增[主体识别 AF 防遮挡](docs/subject-af-shield.md)，默认关闭。在 `1.70-r5` 上开启后，AF-S 和 AF-C 可核对主体内的测距点。改进[宽区域鸟类 AF-C](docs/bird-af.md) 在半按、AF-ON 和拍摄期间的鸟头复核，减少退回大框的情况。
+- Added [Subject AF occlusion guard](docs/subject-af-shield.md#english) to the Photo Shooting Menu, off by default. When enabled on host `1.70-r5`, AF-S and AF-C compare phase samples within the subject. [Wide-area bird AF-C](docs/bird-af.md#english) now checks the head during half-press, AF-ON and capture to reduce fallback to the full area box.
+- [照片 3D LUT](docs/3d-lut.md) 的 L 槽改用中性基底，共用取景与 JPEG 的 sRGB 灰阶标定。双 EXPEED 6 四核并行，实测四张全尺寸 JPEG 平均套色约 0.965 秒。修复连续切换大配方后仍使用上一配方的问题。
+- [Windows 转换器](releases/cube-to-lut.exe) 固定使用原配方 100% 强度，新增 Y3D3 无损压缩。超出两种压缩格式的容量时，自动生成 48 MiB 的 Y3D4 未压缩表。请同时更新主、副模块，建议用新版转换器重新导出并成对替换文件。
+- [Photo 3D LUTs](docs/3d-lut.md#english) now use a neutral L-slot base and shared sRGB gray calibration for live view and JPEGs. Four cores across two EXPEED 6 processors averaged 0.965 s for LUT processing on four full-size JPEGs. Fixed large LUT switches reverting to the previous recipe.
+- The [Windows converter](releases/cube-to-lut.exe) uses 100% strength and adds lossless Y3D3 support. When neither compressed format fits, it automatically writes a 48 MiB uncompressed Y3D4 table. Update both camera modules together. We recommend re-exporting both files with the new converter.
+- 修复 1080/100p、120p 等不支持 RAW 的规格仍挂接 RAW 中断的问题。 [RAW 视频录制](docs/movie-raw.md)
+- Fixed RAW interrupt hooks remaining active in unsupported formats such as 1080/100p and 120p. [RAW video recording](docs/movie-raw.md#english)
+- 加快从全屏按 **W** 进入四宫格的速度，支持在连拍组内任意一张放大和缩小。已通过 Z 7 II 实机验证。 [连拍分组回放](docs/burst-playback.md)
+- The four-image grid opens faster when pressing **W** from full-frame playback. Zoom works on any shot in a burst. Verified on a Z 7 II. [Burst playback](docs/burst-playback.md#english)
+- 加快按保护状态和拍摄日期筛选的速度，支持继续叠加评级条件。已通过 Z 7 II 实机验证。 [筛选的播放](docs/filtered-playback.md)
+- Faster filtering by protection status and shooting date, with support for combining these criteria with ratings. Verified on a Z 7 II. [Filtered playback](docs/filtered-playback.md)
+
+## v0.38.0
+
+- 新增[照片 3D LUT](docs/3d-lut.md)。在「设定优化校准」中选择 L01–L16，以「标准」为基础预览，双 EXPEED 6 在 JPEG 编码前执行完整 256³ 查表。套色期间后屏显示「正在应用 3D LUT...」，完成后自动消失。用 [Windows 转换器](releases/cube-to-lut.exe) 将 `.cube` 转成同名 `.LUT` 和 `.Y3D`，一起放入模块卡根目录的 `LUT/`。
+- Added [photo 3D LUTs](docs/3d-lut.md#english). Choose L01–L16 in Set Picture Control for a Standard-based preview and a full 256³ lookup on both EXPEED 6 processors before JPEG encoding. The camera displays “Applying 3D LUT...” during processing and clears the message automatically. Use the [Windows converter](releases/cube-to-lut.exe) to create matching `.LUT` and `.Y3D` files from a Cube and place both in `LUT/` on the module card.
+- 新增[连拍分组回放](docs/burst-playback.md)。缩略图用首张和张数代表整组。全屏时，副选择器左右切组、上下查看组内照片。分组索引保存在加载模块的卡上，重启后自动恢复。
+- Added [burst playback](docs/burst-playback.md#english). Each burst appears as one thumbnail with a shot count. In full frame, tilt the sub-selector left or right to change groups and up or down to browse shots within a group. The camera restores groups from the module card after a restart.
+- 照片 f2 自定义控制新增上、下、左、右和 OK。每颗键可单独分配「按下」或「按住转拨盘」的功能，自定义在照片取景中生效。实机截图展示了完整的按键总览和所选按键的机身位置。 [照片 f2 按钮自定义及实机截图](docs/f2-custom-controls.md#v0380)
+- Photo f2 Custom controls adds the four multi-selector directions and OK. Assign each button a Press or Hold + turn command dials function for photo live view. On-camera screenshots show the full overview and the highlighted control on the camera diagram. [Photo f2 Custom controls and screenshots](docs/f2-custom-controls.md#v0380)
+- 修复照片竖拍时红色低电量图标错位、遮挡 ISO 栏的问题。已在 Z 7 II 实机验证。 [后屏竖拍界面](docs/portrait-ui.md#v0380)
+- Fixed the red low-battery warning overlapping the ISO display in portrait photo live view. Verified on a Z 7 II. [Portrait display](docs/portrait-ui.md#v0380)
+- 修复从 U1、U2、U3 返回普通档时，U 档的释放模式覆盖原设置的问题。AUTO、P、S、A、M 之间切换仍沿用机身行为。已在 Z 7 II 实机验证。 [释放模式](docs/user-settings.md#v0380)
+- Fixed release mode carrying over from U1, U2, or U3 when returning to a regular mode. Switching between AUTO, P, S, A, and M still follows the camera’s native behavior. Verified on a Z 7 II. [Release mode](docs/user-settings.md#v0380)
+
+## v0.37.0
+
+- 照片拍摄菜单新增「自动拍摄」。支持按主体大小或画面运动自动对焦并连拍，开启后取景显示「A」图标。手动半按、全按或按 AF-ON 时优先响应用户操作。已在 Z 7 II 实机确认 AF-C 可自动启动对焦。 [自动拍摄](docs/auto-capture.md)
+- Added Auto capture to the Photo Shooting Menu. It focuses and shoots bursts based on subject size or motion and shows an A icon in live view when enabled. Physical shutter and AF-ON presses take priority. Verified that Auto capture starts AF-C on a Z 7 II. [Auto capture](docs/auto-capture.md#english)
+- 修复首次截图可能失败，以及菜单或照片回放截图失败、带有取景残留对焦框的问题。取景截图保留主体识别框及其原始颜色。已在 Z 7 II 实机验证组合模块开机后首次按 Fn1、取景黄色识别框、菜单和照片回放截图。 [屏幕截图](docs/screen-capture.md#v0370)
+- Fixed first-use screen capture failures and issues that caused menu or photo playback captures to fail or retain live-view focus boxes. Live-view captures preserve subject detection box colors. Verified the first Fn1 capture after startup with the combined module, yellow live-view boxes, and menu and photo playback captures on a Z 7 II. [Screen capture](docs/screen-capture.md#v0370)
+- 修复启用 RAW 视频录制后，照片模式开机拍照可能卡死的问题。修复拍照后切回录像模式时漏录 ZRV 的问题。已通过 Z 7 II 实机验证。 [RAW 视频录制](docs/movie-raw.md#v0370)
+- Fixed a possible freeze when taking a photo after powering on in photo mode with RAW video recording enabled. Fixed missing ZRV files after taking a photo and returning to movie mode. Verified on a Z 7 II. [RAW video recording](docs/movie-raw.md#v0370)
+- 鸟类 AF 更新了联合检测和鸟眼模型，加入飞鸟跨帧跟随与停栖小鸟补检。宽区域 AF-S 和 AF-C 会校正鸟头的小幅移动，AF-C 连拍时额外复核鸟头位置。支持主体设为「鸟类」的 C1／C2。 [鸟类 AF 与回放对比](docs/bird-af.md#v0370)
+- Bird AF updates the joint detector and eye model, adds multi-frame tracking for flying birds, and checks for small perched birds. Wide-area AF-S and AF-C correct small head movements. AF-C also rechecks the head position during bursts. This also applies to C1/C2 set to **Birds**. [Bird AF and replay results](docs/bird-af.md#v0370)
+- U1、U2、U3 可分别保存单张、低速连拍 L、高速连拍 H、高速连拍（延长）和自拍。释放模式保存在模块加载卡上。已通过 Z 7 II 实机验证。 [U 档释放模式](docs/user-settings.md#释放模式)
+- U1, U2, and U3 each save Single frame, Continuous L, Continuous H, Continuous H (extended), or Self-timer on the module card. Verified on a Z 7 II. [U-mode release settings](docs/user-settings.md#release-mode)
+- 修复 RAW 存主卡、JPEG 存副卡时，像素变化拍摄无法开始的问题。已通过 Z 7 II 实机验证。 [像素变化拍摄](docs/pixel-shift.md#v0370)
+- Fixed pixel shift shooting failing to start with RAW on the primary card and JPEG on the secondary card. Verified on a Z 7 II. [Pixel shift shooting](docs/pixel-shift.md#v0370)
+- 增强人脸识别更新了头脸联合模型和独立人眼模型。偏暗时自动调整补检输入亮度，宽区域内可随人物的小幅移动校正补检框和眼点。保留原厂识别结果。 [增强人脸识别与回放对比](docs/enhanced-face-detection.md#回放对比--replay-comparison)
+- Enhanced face detection now uses a retrained joint head and face model and a separate eye model. It brightens dark inputs for detection and adjusts supplemental boxes and eye points for small movements in wide-area AF. Stock results keep priority. [Enhanced face detection and replay results](docs/enhanced-face-detection.md#english)
+- 修复部分转接镜头在照片取景中显示正确焦距后跳回 `0mm` 或反复跳字的问题。已通过 Z 7 II 实机验证。 [焦距显示](docs/focal-length.md#v0370)
+- Fixed focal length reverting to `0mm` or flickering in photo live view with some adapted lenses. Verified on a Z 7 II. [Focal length display](docs/focal-length.md#v0370)
+- 赞美 [tylermcm](https://github.com/tylermcm) 贡献「自动拍摄」。 [PR #15](https://github.com/JKWTCN/z7ii-extensions/pull/15)
+- Thanks to [tylermcm](https://github.com/tylermcm) for contributing Auto capture. [PR #15](https://github.com/JKWTCN/z7ii-extensions/pull/15)
+
+## v0.36.0
+
+- 修复部分 NP3 预设因自定义曲线轻微回落而无法在风味灵活颜色 B 槽中显示的问题。新增 `R7-KodarkG200.NP3` 校准，原始预设无需修改。 [风味灵活颜色](docs/flexible-color.md#v0360)
+- Fixed an issue that hid NP3 presets with slight dips in their custom curves from Flexible Color B slots. Added calibration for `R7-KodarkG200.NP3`. The original preset works unchanged. [Flexible Color](docs/flexible-color.md#v0360)
+- 鸟类 AF 改用重新训练的联合模型识别鸟身、鸟头和远处的小鸟，独立鸟眼模型将眼点交给相机原有的选眼功能。支持照片模式的自动区域、宽区域及主体设为「鸟类」的 C1／C2。 [鸟类 AF](docs/bird-af.md#v0360-鸟眼定位--bird-eye-localization)
+- Bird AF uses a retrained model to locate bird bodies, heads and distant birds together. A separate eye model supplies eye positions to the camera’s own eye selection system. This works in photo auto-area and wide-area AF, including C1/C2 with **Birds** selected. [Bird AF](docs/bird-af.md#v0360-鸟眼定位--bird-eye-localization)
+- 增强人脸识别针对侧脸、背影、遮挡和小人头重新训练。副 E6 双核运行人脸与人头联合模型，主 E6 独立补眼。只有一只眼可见时，可通过镜像复核补交眼点。修复 AF-S 和 AF-C 下人物补检未触发的问题，导出日志可查看模型耗时和单眼补交帧数。 [增强人脸识别](docs/enhanced-face-detection.md#v0360)
+- Retrained **Enhanced face detection** for profiles, rear views, occlusion and small heads. Both cores of the second EXPEED 6 run the joint face and head model. The main processor can confirm a single visible eye using a mirrored crop. Fixed missed supplemental detection in AF-S and AF-C. Exported logs include model timings and single-eye submission counts. [Enhanced face detection](docs/enhanced-face-detection.md#english)
+- 修复视频取景中切换 P、A、M 曝光模式后重新对焦时，RAW 图标偶尔显示不完整的问题。 [RAW 取景图标](docs/movie-raw.md#取景图标--live-view-icon)
+- Fixed an issue that could leave the RAW icon partially visible after refocusing in movie live view following a switch between P, A, and M exposure modes. [RAW live view icon](docs/movie-raw.md#取景图标--live-view-icon)
+- 修复使用电子取景器时，波形图在对焦后偶尔跳回原厂直方图的问题。 [曝光图表](docs/histogram-horizon.md#v0360)
+- Fixed an issue where the viewfinder could switch from the waveform to the camera’s histogram after focusing. [Exposure graph](docs/histogram-horizon.md#v0360)
+- 陷阱对焦、预拍摄、像素变化拍摄、构图辅助和星光视图可按 `?` 查看机内帮助，支持简体中文、繁体中文和英文。已实机验证繁体帮助显示和滚动。 [菜单帮助](docs/menu-help.md#机内帮助)
+- Added on-camera `?` help for Trap focus, Pre-capture, Pixel shift shooting, Composition reference, and Starlight view in Simplified Chinese, Traditional Chinese, and English. Traditional Chinese display and scrolling were verified on camera. [On-camera help](docs/menu-help.md#on-camera-help)
+- 预拍摄、陷阱对焦、像素变化拍摄等菜单的右侧数值改用原厂样式的图片，合成图片不可用时回退到短文字。 [菜单右侧数值](docs/menu-help.md#菜单右侧数值)
+- Menu values for Pre-capture, Trap focus, Pixel shift shooting, and other settings now use Nikon-style pictures, with a short text fallback when a composed picture is unavailable. [Menu values](docs/menu-help.md#menu-values)
+- 修复预拍摄在 a6「触发 AF」设为「快门/AF-ON 按钮」时丢失半按对焦的问题。已通过 Z 7 II 实机验证。 [预拍摄](docs/jpeg-pre-capture.md#v0360)
+- Fixed loss of shutter half-press autofocus during pre-capture when a6 was set to **Shutter/AF-ON**. Verified on a Z 7 II. [Pre-capture](docs/jpeg-pre-capture.md#v0360)
+- 修复开始预拍摄时，取景中的预拍图标偶尔消失的问题。已通过 Z 7 II 实机验证。 [照片拍摄状态图标](docs/photo-capture-status.md#v0360)
+- Fixed an issue where the pre-capture icon could disappear in live view when buffering started. Verified on a Z 7 II. [Photo capture status icons](docs/photo-capture-status.md#v0360)
+- 鸟类、飞机、车辆、外接识别的独立 AF 区域和对象跟踪支持 U1、U2、U3 分别保存。修复从视频切回照片后丢失扩展 AF 选项的问题。已实机验证。 [U 档扩展设置](docs/user-settings.md#v0360)
+- Standalone Bird, Aircraft, Vehicle, and USB recognition AF areas and Subject tracking can be saved separately to U1, U2, and U3. Fixed loss of the extended AF area when returning to photo mode. Verified on a Z 7 II. [U-mode extension settings](docs/user-settings.md#v0360)
+- 修复开机进入视频取景或退出菜单后，Open Gate 偶尔退回 1080/25p 的问题。修复连续分段录制时从第二段起可能退出 OG 的问题。已通过 Z 7 II 实机验证。 [Open Gate 视频](docs/movie-open-gate.md#v0360)
+- Fixed intermittent fallback to 1080/25p when entering movie live view after power-on or returning from a menu. Fixed a separate issue that could drop Open Gate from the second clip onward when recording consecutive clips. Both fixes were verified on a Z 7 II. [Open Gate video](docs/movie-open-gate.md#v0360)
+- 赞美 [tylermcm](https://github.com/tylermcm) 贡献「菜单帮助」和「原厂风格菜单数值图片」。 [PR #14](https://github.com/JKWTCN/z7ii-extensions/pull/14) · [PR #16](https://github.com/JKWTCN/z7ii-extensions/pull/16)
+- Thanks to [tylermcm](https://github.com/tylermcm) for contributing Menu help and Nikon-style menu value pictures. [PR #14](https://github.com/JKWTCN/z7ii-extensions/pull/14) · [PR #16](https://github.com/JKWTCN/z7ii-extensions/pull/16)
+
+## v0.35.0
+
+- 照片和视频拍摄菜单的扩展设置可随 U1、U2、U3 保存。每个项目在加载卡上使用独立 CFG。 [U 档扩展设置](docs/user-settings.md)
+- Photo and movie extension settings can now follow U1, U2, and U3. Each extension uses a separate CFG on the module card.  [U-mode extension settings](docs/user-settings.md#english)
+- 新增 3:2 Open Gate MP4 的机内回放，支持 2058×1372 和 2070×1380 的 25p 影片及其 AAC 音轨。已在 Z 7 II 上确认当前 OG 档位的画面和声音正常。 [Open Gate 回放](docs/movie-open-gate.md#机内回放)
+- Added in-camera playback of 3:2 Open Gate MP4 movies at 2058×1372 or 2070×1380, both at 25p, with AAC audio. Picture and sound for the current OG recording mode were verified on a Z 7 II. [Open Gate playback](docs/movie-open-gate.md#in-camera-playback)
+- 修复安装电池手柄后，开启电量百分比却显示 `0%` 或原厂电量条的问题。后屏显示当前供电槽的百分比，保留原厂 A／B 标记。已通过 Z 7 II 实机验证。 [电量百分比显示与实机照片](docs/battery-percent.md#battery-grip--手柄电量)
+- Fixed incorrect battery percentage display with a battery grip attached. The rear LCD shows the active battery's percentage alongside the native A or B label. Verified on a Z 7 II. [Battery percentage display and on-camera photos](docs/battery-percent.md#battery-grip--手柄电量)
+- 新增 RAW 内录取景图标。启用时显示白色，首帧写入后自动变红，停录后恢复白色。已通过 Z 7 II 实机验证。 [RAW 取景图标与实机照片](docs/movie-raw.md#取景图标--live-view-icon)
+- Added a RAW recording icon to movie live view. It appears in white when RAW is enabled, turns red after the first RAW frame is written, and returns to white when recording stops. Verified on a Z 7 II. [RAW live view icon and on-camera photos](docs/movie-raw.md#取景图标--live-view-icon)
+- 修复照片回放中从闪光拍摄数据页切到优化校准数据页时卡死的问题。已在 Z 7 II 实机确认信息切页、左右换图和电影菜单子页进出正常。
+- Fixed a freeze when switching from Flash Data to Picture Control Data during photo playback. Information-page navigation, photo browsing, and movie submenus were verified on a Z 7 II.
+- 原厂「蜂鸣音选项」新增「对焦提示音」，可选「仅 AF-S」「仅 AF-C」或「全部」。已通过 Z 7 II 实机验证。 [使用说明与菜单截图](docs/afc-focus-feedback.md#对焦提示音--focus-beep)
+- Added **Focus beep** to the camera's **Beep options**, with AF-S only, AF-C only, or both. Verified on a Z 7 II. [Guide and on-camera screenshots](docs/afc-focus-feedback.md#english)
+
+## v0.34.0
+
+- 「增强人脸识别」现支持「宽区域 AF（L－人物）」和主体识别设为「人物」的 C1／C2。人头和眼睛补检受当前对焦框限制，移动或调整对焦框后会丢弃旧结果。 [增强人脸识别](docs/enhanced-face-detection.md)
+- **Enhanced face detection** now supports **Wide-area AF (L-people)** and C1/C2 with **Subject detection** set to **People**. Supplemental head and eye candidates are limited to the active focus area. Moving or resizing the area discards results from the previous area. [Enhanced face detection](docs/enhanced-face-detection.md#english)
+- 新增「屏幕截图」。在 f2 自定义控制中分配按键，单按可保存菜单、实时取景或回放信息。在设定菜单可选择 JPEG、BMP，或同时保存两种格式。默认仅保存 JPEG。JPEG 使用原厂照片编号，可在机内回放和放大。 [屏幕截图](docs/screen-capture.md)
+- Added **Screen capture**. Assign a button in f2 Custom controls and press it once to save a menu, live view, or playback information. Choose JPEG, BMP, or both in the Setup Menu. JPEG is selected by default, uses the camera’s photo numbering, and supports in-camera playback and zoom. [Screen capture](docs/screen-capture.md#english)
+- 新增「星光视图」，可在照片拍摄菜单开启，在暗光下提亮照片实时取景的暗部。 [星光视图](docs/starlight-view.md)
+- Added **Starlight view** in the Photo Shooting Menu to lift shadows in low-light photo live view. [Starlight view](docs/starlight-view.md#english)
+- 赞美 [tylermcm](https://github.com/tylermcm) 贡献「屏幕截图」和「星光视图」。 [PR #13](https://github.com/JKWTCN/z7ii-extensions/pull/13) · [PR #12](https://github.com/JKWTCN/z7ii-extensions/pull/12)
+- Thanks to [tylermcm](https://github.com/tylermcm) for contributing Screen capture and Starlight view. [PR #13](https://github.com/JKWTCN/z7ii-extensions/pull/13) · [PR #12](https://github.com/JKWTCN/z7ii-extensions/pull/12)
+
+## v0.33.2
+
+- 修复 FX 4K 视频慢门再次开录时快门可能回到 1/30 秒、片头先暗后亮的问题。开录时沿用取景时选定的慢门曝光。[视频慢门](docs/movie-slow-shutter.md#v0332)
+- 缩短片头第一张画面的停留时间，改善 MP4／AAC 封装兼容性。若遇到异常，请在停录后、下次开录前[导出日志](docs/firmware-version.md#导出日志--export-log)。
+- 修复从 FAT32 SD 卡加载模块后无法保存设置或导出日志的问题。已在 Z 7II 上通过实机复测。FAT32 使用 `Z72EXT/`，exFAT 仍使用 `EXTENSIONS/`。[配置目录与迁移](docs/quick-start.md#配置目录)
+- 修复照片后屏自定义 DISP 开启水平仪时，切换到「静音拍摄」后静音图标消失的问题。静音图标跟随当前预设的「其他信息」开关。 [自定义 DISP 页面](docs/custom-disp.md#v0332)
+- 新增照片拍摄菜单「增强人脸识别」。首次使用为 ON。支持在人像自动区域 AF 中补充人头和眼睛候选，可在菜单关闭。[增强人脸识别](docs/enhanced-face-detection.md)
+- FX 4K recording now keeps the slow shutter speed selected in live view. This fixes a return to 1/30 s on subsequent takes and a dark start followed by a jump in brightness. [Movie slow shutter](docs/movie-slow-shutter.md#v0332)
+- Reduced the initial frame hold and improved MP4/AAC compatibility. If a problem occurs, [export the log](docs/firmware-version.md#导出日志--export-log) after stopping and before the next take.
+- Fixed an issue that prevented the camera from saving settings or exporting logs when it loaded the module from a FAT32 SD card. Verified on a Z 7II. FAT32 cards now use `Z72EXT/`. The exFAT folder remains `EXTENSIONS/`. [Settings and migration](docs/quick-start.md#settings-folder)
+- Fixed a missing Silent photography icon on custom photo DISP pages when the virtual horizon was enabled. The icon follows the current preset’s Other information setting. [Custom DISP pages](docs/custom-disp.md#v0332)
+- Added **Enhanced face detection** to the Photo Shooting Menu. It starts ON on first use and can supplement head and eye candidates in Auto-area AF (people).  [Enhanced face detection](docs/enhanced-face-detection.md#english)
+
+## v0.33.1
+
+- 修复 C1/C2 放大区域框换色时，取景画面可能出现彩线的问题。已通过 Z 7 II 实机验证。「导出日志」保留了区域框诊断信息。[自定义宽区域 AF](docs/custom-wide-area-af.md#v0331) · [导出日志](docs/firmware-version.md#导出日志--export-log)
+- 修复进入实时取景后，照片 f2 自定义控制可能导致「视频慢门 (M)」无法切换到 ON 的问题。[视频慢门](docs/movie-slow-shutter.md#v0331)
+- 修复波形图与 Open Gate 的冲突。现在可以按任意顺序启用两者，同时保留 Open Gate 录像时的编码元数据重读功能。[曝光图表](docs/histogram-horizon.md#v0331) · [Open Gate 视频](docs/movie-open-gate.md#v0331)
+- 修复照片后屏息屏唤醒后自定义 DISP 可能回到第一页的问题。已在 Z 7 II 上确认唤醒后仍显示极简页。[自定义 DISP 页面](docs/custom-disp.md#v0331)
+- 主核组合模块构建时自动检查 Inline Hook 冲突，发现入口或跳板重叠、直接读取被改写的指令等问题时报告地址和源码位置并停止构建。[构建检查](docs/inline-hook-checks.md)
+- Fixed colored lines that could appear in live view when an enlarged C1/C2 focus-area box changed color. Verified on a Z 7 II. **Export log** includes diagnostics for the focus-area box. [Custom wide-area AF](docs/custom-wide-area-af.md#english) · [Export log](docs/firmware-version.md#导出日志--export-log)
+- Fixed an issue where photo f2 Custom controls could prevent **Extended shutter speeds (mode M)** from switching on after entering live view. [Movie slow shutter](docs/movie-slow-shutter.md#v0331)
+- Fixed a conflict between Waveform and Open Gate. Either can now be enabled first, and Open Gate can still retry reads of invalid encoder metadata during recording. [Exposure graph](docs/histogram-horizon.md#v0331) · [Open Gate](docs/movie-open-gate.md#v0331)
+- Fixed an issue that could reset Custom DISP to the first page when the rear monitor woke up in photo mode. Verified on a Z 7 II with the Minimal page selected. [Custom DISP pages](docs/custom-disp.md#v0331)
+- Main module builds now check for inline hook conflicts. Overlapping sites or branch islands and direct reads of patched instructions stop the build with the affected addresses and source locations. [Build checks](docs/inline-hook-checks.md#english)
 
 ## v0.33.0
 

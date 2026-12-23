@@ -269,19 +269,23 @@ brew install llvm lld qemu
 tools/z7ii_pixelshift/scripts/module_image/run.sh        # about 45 s; exit 77 = tools missing
 ```
 
-The module must be built with upstream LLVM clang (Homebrew `llvm`, tested with 21 and 23),
-as the top-level README says. `build_modules.py` calls plain `clang` and `ld.lld`, so with
+The module must be built with upstream LLVM clang, as the top-level README says. Use LLVM 20
+(tested with 20.1.8): with it the v0.41.0 sources give the released `Z72APP.BIN` and
+`Z72SLV.BIN` byte for byte. LLVM 21 and 23 stop at `movie_open_gate.c:100`
+(`-Wunterminated-string-initialization` under `-Wextra -Werror`). Set `LLVM_BIN` and `LLD` when
+LLVM 20 is not the default. `build_modules.py` calls plain `clang` and `ld.lld`, so with
 Apple clang first on `PATH` the upstream sources do not build: `movie_open_gate` stops with
 `-Winteger-overflow`/`-Wsign-compare` errors, and with that file skipped the link fails on
 `__aeabi_memcpy`, emitted by Apple clang 17 for `sdk/core/subject_af_peer.c` and
 `pixel_shift/capture.c` and not provided by `sdk/core/runtime.c`. Both happen at upstream
 `3fa532f` as well; `check_image.py` refuses Apple clang with a clear message instead.
 
-Current figures (Homebrew clang 23.1.7): file 729,484 bytes, image 720,256, BSS 5,902,028,
-image + BSS 6,622,284 (margins 3,464,820 and 5,960,628 bytes), 2,291 relocations, entry
-`0x1d8`, 41 features; 315 labels, 142,631 UTF-16 units, label hash `f3254885` on both
-cores. The same build of upstream `3fa532f`: 654,548 bytes, BSS 5,875,632.
-`releases/latest`: 655,404 bytes, BSS 5,875,696, same magic, ABI, target and entry.
+Figures after the merge with v0.41.0 (clang 20.1.8): file 1,009,164 bytes, image 996,864, BSS
+9,972,492, image + BSS 10,969,356 (margins 3,185,140 and 1,613,556 bytes), 3,059 relocations,
+entry `0xc0`, 54 features; 430 labels, 252,341 UTF-16 units, label hash `a368e160` on both
+cores. `releases/latest` (v0.41.0): 933,652 bytes, BSS 9,944,244, same magic, ABI and target.
+Other figures in these documents that name 41 features or 729,484 bytes are from the module on
+v0.33.0.
 
 ### Lens Exif rewrite fuzz (`scripts/lens_exif_harness/fuzz.sh`)
 

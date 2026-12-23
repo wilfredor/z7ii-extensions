@@ -44,7 +44,7 @@ P="$OUT/prep"
 # Camera sources with the firmware calls routed to the target's stubs.
 cp "$E"/plugins/pixel_merge/*.h "$E/plugins/pixel_merge/output.c" "$P/pm/"
 ln -sfn "$C" "$P/pm/core"
-cp "$E/sdk/storage/card_read.h" "$P/inc/"; cp "$E/sdk/core/nef_file.c" "$P/"
+cp "$E"/sdk/storage/{card_read,exif_ifd}.h "$P/inc/"; cp "$E/sdk/core/nef_file.c" "$P/"
 cp "$T/scripts/camera_glue_harness/harness.h" "$P/"
 python3 -I - "$P" <<'PY'
 import sys

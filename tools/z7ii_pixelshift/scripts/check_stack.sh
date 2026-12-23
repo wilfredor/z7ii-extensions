@@ -47,29 +47,28 @@ mkdir -p "$W/gen" "$W/obj" "$W/selftest"
 LLVM_BIN="$LLVM_BIN" "$SCRIPT_DIR/check_stack_selftest.sh" "$W/selftest" ||
   { echo "check_stack: FAILED (self-test)"; exit 1; }
 
-# 1. Generated headers and the source list, exactly as build_modules.build() makes them
+# 1. Generated headers, defines and the source list, taken from build_modules.build() itself
 #    (build_wireless compiles the auxiliary network image with the clang on PATH).
 PATH="$LLVM_BIN:$PATH" "$PY" - "$EXT" "$W/gen" > "$W/units.txt" <<'EOF' || { echo "check_stack: generating the build list failed" >&2; exit 1; }
-import sys
+import shutil, sys
 from pathlib import Path
 ext, out = Path(sys.argv[1]), Path(sys.argv[2])
 sys.path.insert(0, str(ext))
 import build_modules as bm
-bm.build_wireless(out)
-(out / "feature_registry.h").write_text(f"#define Z72_FEATURE_COUNT {len(bm.FEATURES)}u\n", encoding="ascii")
-decl = "".join(f'extern __attribute__((visibility("hidden"))) const struct z72_feature {n};\n' for n in bm.FEATURES)
-(out / "registry.c").write_text('#include "features.h"\n' + decl + "const struct z72_feature *const "
-                                "z72_feature_registry[] = {" + ", ".join("&" + n for n in bm.FEATURES) + "};\n",
-                                encoding="ascii")
-print("DEFINE Z72_MENU_EXTRA_ROWS=%d" % len(bm.FEATURES))
-for p in bm.SDK_INCLUDE_DIRS:
-    print("INCLUDE", p)
-for n in bm.CORE:
-    print("SRC", bm.SDK / n)
-for files in bm.FEATURES.values():
-    for n in files:
-        print("SRC", bm.EXTENSIONS / "plugins" / n)
-print("SRC", out / "registry.c")
+
+def record(*sources, include_dirs, defines, **_):
+    """Stands in for module.build(): keep the generated files, print what would be compiled."""
+    gen = Path(include_dirs[-1])
+    shutil.copytree(gen, out, dirs_exist_ok=True)
+    for name in defines:
+        print("DEFINE", name)
+    for path in include_dirs[:-1]:
+        print("INCLUDE", path)
+    for path in map(Path, sources):
+        print("SRC", out / path.name if path.parent == gen else path)
+
+bm.module.build = record
+bm.build()
 EOF
 
 FLAGS=(--target=arm-none-eabi -mcpu="$CPU" -mthumb -mfloat-abi=soft -Os -fPIC -fvisibility=hidden
