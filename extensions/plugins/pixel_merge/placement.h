@@ -1,8 +1,7 @@
 /* SPDX-License-Identifier: MIT */
-/* Was each frame taken at its nominal position? merge_select_fit cannot tell: its gradient fit
- * comes out short with noise or fine detail, and finds nothing for many good frames. Here
- * the reference greens are compared with the frame at the nominal position and one raw pixel
- * around it. A frame that matches clearly better elsewhere was not where the merge puts it. */
+/* Was each frame taken at its nominal position? The reference greens are compared with the frame
+ * at that position and one raw pixel around it. A frame that matches clearly better elsewhere
+ * was not where the merge puts it. */
 enum {
     MERGE_PLACES=9, MERGE_PLACE_NOMINAL=4, MERGE_PLACE_SAMPLES_LOG2=11, MERGE_PLACE_TILES=5,
     MERGE_PLACE_POINTS=MERGE_PROBE_TILES*MERGE_PROBE_POINTS, MERGE_PLACE_ROWS=2,

@@ -57,7 +57,7 @@ flowchart TD
 | JPEG | 14 位未压缩或早期 14 位无损压缩 NEF | 全尺寸 8 位 sRGB JPEG，保留可用的 EXIF 和方向 |
 | DNG | 14 位未压缩或早期 14 位无损压缩 NEF | 未压缩的 16 位线性 RGB DNG，保留拍摄白平衡供后期调整 |
 
-机内合成会先对齐原片。4 张和 8 张输出 8256 × 5504，16 张和 32 张输出 16512 × 11008。完成后，文件保存在原片所在卡根目录的 `Synthesis` 文件夹。进度百分比下方会提示「请不要退出此界面」。需要取消时，按 MENU 或点右上角的返回键。输出 TIF、NEFX、JPEG 或 DNG 时，若显示「已保存，部分照片位置有误」，表示文件已保存，但部分照片与预定位置不符，画面可能出现重影。下方数字为位置正确的张数和总张数。
+机内合成会检查每张原片的位置，再按预定位移合成。4 张和 8 张输出 8256 × 5504，16 张和 32 张输出 16512 × 11008。完成后，文件保存在原片所在卡根目录的 `Synthesis` 文件夹。进度百分比下方会提示「退出此页后停止合成」：打开其他菜单页、回放或拍摄都会停止合成，并删除未完成的文件。需要取消时，按 MENU 或点右上角的返回键。输出 TIF、NEFX、JPEG 或 DNG 时，若显示「已保存，部分照片位置有误」，表示文件已保存，但部分照片与预定位置不符，画面可能出现重影。下方数字为位置正确的张数和总张数。
 
 四张一组的实机合成耗时为 TIF **74.411 秒**、NEFX **75.011 秒**。
 
@@ -119,7 +119,7 @@ Go to **Photo Shooting Menu → Pixel shift shooting → In-camera merge** and s
 | JPEG | 14-bit uncompressed or a 14-bit lossless compressed series from an earlier version | Full-resolution 8-bit sRGB JPEG with available EXIF and orientation |
 | DNG | 14-bit uncompressed or a 14-bit lossless compressed series from an earlier version | Uncompressed 16-bit linear RGB DNG with the as-shot white balance available for editing |
 
-The camera aligns the originals before merging. With 4 or 8 shots it produces an 8256 × 5504 image, and with 16 or 32 shots it produces a 16512 × 11008 image. The result is saved in `Synthesis` at the root of the card holding the originals. The message below the percentage says that leaving the progress screen cancels the merge: opening another menu page, playback or shooting stops it and deletes the unfinished file. Press MENU or tap the back button in the top-right corner to cancel. With TIF, NEFX, JPEG and DNG, **Saved, some frames misplaced** means that the file was saved, but some shots do not match their planned position and the picture may show double edges. The numbers below give the shots in place and the shots in the series. A series whose shots differ in ISO, shutter speed, aperture, focal length or lens is not merged.
+The camera checks where each original was taken and merges it at its planned position. With 4 or 8 shots it produces an 8256 × 5504 image, and with 16 or 32 shots it produces a 16512 × 11008 image. The result is saved in `Synthesis` at the root of the card holding the originals. The message below the percentage says that leaving the progress screen cancels the merge: opening another menu page, playback or shooting stops it and deletes the unfinished file. Press MENU or tap the back button in the top-right corner to cancel. With TIF, NEFX, JPEG and DNG, **Saved, some frames misplaced** means that the file was saved, but some shots do not match their planned position and the picture may show double edges. The numbers below give the shots in place and the shots in the series. A series whose shots differ in ISO, shutter speed, aperture, focal length or lens is not merged.
 
 On-camera merge of a four-shot series took **74.411 seconds** for TIF and **75.011 seconds** for NEFX.
 

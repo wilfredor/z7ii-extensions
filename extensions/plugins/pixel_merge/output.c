@@ -43,7 +43,6 @@ struct merge_source {
     struct merge_offset position;
     unsigned position_valid;
     struct merge_alignment alignment;
-    unsigned short *carry;
     z72_u32 file[10];
     struct merge_reader reader;
 };
@@ -244,7 +243,7 @@ static int merge_open_source(struct merge_source *source,unsigned row,unsigned c
 
 static unsigned merge_first_row(const struct merge_alignment *plan)
 {
-    return (unsigned)(MERGE_TOP+plan->y-(plan->fy<0 ? MERGE_HALO : 0));
+    return (unsigned)(MERGE_TOP+plan->y);
 }
 
 static void merge_keep_sources_open(unsigned count,unsigned char *buffer)
@@ -422,14 +421,12 @@ static unsigned merge_read_band(struct merge_source *source,unsigned char *input
 }
 
 static unsigned merge_probe_source(struct merge_source *source,unsigned char *input,
-                                   unsigned short *raw,struct merge_probe_point *reference,
-                                   struct merge_probe_fit *fit,int *places,
+                                   unsigned short *raw,int *places,
                                    const struct merge_offset *nominal,int (*stop_requested)(void))
 {
     struct merge_lossless initial=source->compressed;
     unsigned status=MERGE_FILE_ERROR;
     if (merge_open_source(source,MERGE_TOP,input)) {
-
         status=0;
         for (unsigned band=0;band<MERGE_PROBE_BANDS;++band) {
             if (stop_requested()) {
@@ -438,10 +435,8 @@ static unsigned merge_probe_source(struct merge_source *source,unsigned char *in
             }
             status=merge_read_band(source,input,raw,MERGE_TOP+band*MERGE_ROWS,MERGE_ROWS);
             if (status) break;
-            merge_probe_band(raw,reference,fit);
             merge_place_band(raw,places,nominal);
             places+=MERGE_PLACE_BAND;
-            reference+=2*MERGE_PROBE_TILES*MERGE_PROBE_POINTS;
             if ((band&7u)==7) merge_sleep(1);
         }
     }
@@ -451,68 +446,27 @@ static unsigned merge_probe_source(struct merge_source *source,unsigned char *in
     return status;
 }
 
-/* *placed: the frames of the set less those that were not taken near their nominal position.
- * These are merged there all the same. */
+/* Every frame is merged at its nominal position, where the sensor lands to about a tenth of a
+ * pixel. *placed: the frames of the set less those that were clearly taken somewhere else. */
 static unsigned merge_align(unsigned count,unsigned scale,unsigned char *input,unsigned short *raw,
-                            struct merge_probe_point *reference,unsigned *placed,
+                            int *places,unsigned *placed,
                             int (*stop_requested)(void),void (*progress)(unsigned))
 {
-    enum { REFERENCE_POINTS=MERGE_PROBE_SAMPLES*MERGE_PROBE_TILES };
-    _Static_assert(REFERENCE_POINTS*sizeof(*reference)+MERGE_PROBE_BANDS*MERGE_PLACE_BAND*sizeof(int)<=
-                   MERGE_WIDTH*MERGE_ROWS*6 && !(REFERENCE_POINTS*sizeof(*reference)%sizeof(int)),
+    _Static_assert(MERGE_PROBE_BANDS*MERGE_PLACE_BAND*sizeof(*places)<=MERGE_WIDTH*MERGE_ROWS*6,
                    "Registration references fit in the minimum TIFF band");
-    int *places=(int *)(reference+REFERENCE_POINTS);
-    const struct merge_source *first=&merge_sources[0];
-    unsigned status=merge_probe_source(&merge_sources[0],input,raw,reference,0,places,0,stop_requested);
+    unsigned status=merge_probe_source(&merge_sources[0],input,raw,places,0,stop_requested);
     *placed=count;
     for (unsigned frame=0;frame<count && !status;++frame) {
         struct merge_source *source=&merge_sources[frame];
-        struct merge_alignment *plan=&source->alignment;
-        *plan=merge_nominal(frame,scale);
-        source->carry=0;
-        if (!frame) {
-            progress(5+merge_ratio(20,count));
-            continue;
-        }
-
-        struct merge_offset nominal=merge_nominal_offset(plan),initial=nominal,measured;
-        if (first->position_valid && source->position_valid) {
-            struct merge_offset recorded={source->position.x-first->position.x,
-                                          source->position.y-first->position.y};
-            if (merge_near(recorded,nominal,2*MERGE_SHIFT_LIMIT)) initial=recorded;
-        }
-        struct merge_probe_fit fit[MERGE_PROBE_TILES];
-        CALL(0x10361035u,void,void *,z72_u32)(fit,sizeof(fit));
-        CALL(0x10361035u,void,void *,z72_u32)(merge_places,sizeof(merge_places));
-        status=merge_probe_source(source,input,raw,reference,fit,places,&nominal,stop_requested);
-        if (!status && merge_place_displaced()) --*placed;
-        if (!status && merge_select_fit(fit,nominal,initial,&measured)) {
-
-            int fx=measured.x-nominal.x,fy=measured.y-nominal.y;
-            /* Preserve exact sensor samples when the correction is below the noise floor. */
-            plan->fx=merge_abs(fx)>1 ? fx : 0;
-            plan->fy=merge_abs(fy)>1 ? fy : 0;
+        source->alignment=merge_nominal(frame,scale);
+        if (frame) {
+            struct merge_offset nominal=merge_nominal_offset(&source->alignment);
+            CALL(0x10361035u,void,void *,z72_u32)(merge_places,sizeof(merge_places));
+            status=merge_probe_source(source,input,raw,places,&nominal,stop_requested);
+            if (!status && merge_place_displaced()) --*placed;
         }
         if (!status) progress(5+merge_ratio(20*(frame+1),count));
     }
-    return status;
-}
-
-static unsigned merge_read_aligned(struct merge_source *source,unsigned char *input,unsigned short *raw,
-                                   unsigned y)
-{
-    const struct merge_alignment *plan=&source->alignment;
-    unsigned row=merge_first_row(plan)+y;
-    if (!plan->fy) return merge_read_band(source,input,raw,row,MERGE_ROWS);
-    enum { CARRY_PIXELS=MERGE_HALO*MERGE_RAW_WIDTH, CARRY_BYTES=CARRY_PIXELS*2 };
-    unsigned status;
-    if (!y) {
-        status=merge_read_band(source,input,raw,row,MERGE_ROWS+MERGE_HALO);
-    } else {
-        __aeabi_memcpy4(raw,source->carry,CARRY_BYTES);
-        status=merge_read_band(source,input,raw+CARRY_PIXELS,row+MERGE_HALO,MERGE_ROWS);
-    }
-    if (!status) __aeabi_memcpy4(source->carry,raw+MERGE_ROWS*MERGE_RAW_WIDTH,CARRY_BYTES);
     return status;
 }
 
@@ -627,7 +581,7 @@ unsigned merge_write_image(const z72_u32 *ids,unsigned count,int (*stop_requeste
     }
     const unsigned scale=count>=16 ? 2u : 1u,repeated=(count==8 || count==32);
     const unsigned pixels=MERGE_WIDTH*MERGE_ROWS*scale*scale;
-    const unsigned band_bytes=pixels*6,raw_bytes=(MERGE_ROWS+MERGE_HALO)*MERGE_RAW_WIDTH*2;
+    const unsigned band_bytes=pixels*6,raw_bytes=MERGE_ROWS*MERGE_RAW_WIDTH*2;
     const unsigned workspace=band_bytes+raw_bytes+MERGE_INPUT_BYTES;
     int keep=count<=MERGE_KEEP_OPEN;
     unsigned readahead=0;
@@ -645,23 +599,11 @@ unsigned merge_write_image(const z72_u32 *ids,unsigned count,int (*stop_requeste
     unsigned char *input=(unsigned char *)raw+raw_bytes;
     merge_huffman(&merge_codes);
 
-    status=merge_align(count,scale,input,raw,(struct merge_probe_point *)band,used,stop_requested,progress);
+    status=merge_align(count,scale,input,raw,(int *)band,used,stop_requested,progress);
 
     if (status) {
         CALL(0x1034fe7fu,void,void *)(owner);
         return status;
-    }
-    unsigned carries=0;
-    for (unsigned frame=0;frame<count;++frame) carries+=merge_sources[frame].alignment.fy!=0;
-    void *carry_owner=0;
-    const unsigned carry_pixels=MERGE_HALO*MERGE_RAW_WIDTH;
-    unsigned short *carry=carries ? nx_alloc(carries*carry_pixels*2,&carry_owner) : 0;
-    for (unsigned frame=0;frame<count;++frame) {
-        struct merge_source *source=&merge_sources[frame];
-        if (source->alignment.fy && carry) {
-            source->carry=carry;
-            carry+=carry_pixels;
-        } else source->alignment.fy=0;
     }
     struct merge_ca ca;
     void *ca_owner=0;
@@ -720,11 +662,10 @@ unsigned merge_write_image(const z72_u32 *ids,unsigned count,int (*stop_requeste
                             break;
                         }
                         struct merge_source *source=&merge_sources[frame];
-                        status=merge_read_aligned(source,input,raw,y);
+                        status=merge_read_band(source,input,raw,merge_first_row(&source->alignment)+y,
+                                               MERGE_ROWS);
                         if (status) break;
-                        const unsigned short *samples=raw;
-                        if (source->alignment.fy<0) samples+=MERGE_HALO*MERGE_RAW_WIDTH;
-                        merge_accumulate(band,samples,&source->alignment,scale);
+                        merge_accumulate(band,raw,&source->alignment,scale);
                     }
 
                     rows=MERGE_ROWS*scale;
@@ -773,7 +714,6 @@ unsigned merge_write_image(const z72_u32 *ids,unsigned count,int (*stop_requeste
     }
     if (format_owner) CALL(0x1034fe7fu,void,void *)(format_owner);
     if (ca_owner) CALL(0x1034fe7fu,void,void *)(ca_owner);
-    if (carry_owner) CALL(0x1034fe7fu,void,void *)(carry_owner);
     CALL(0x1034fe7fu,void,void *)(owner);
     return status;
 }

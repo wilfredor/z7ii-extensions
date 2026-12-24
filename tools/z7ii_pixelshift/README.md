@@ -4,7 +4,8 @@ Desktop tool for the Nikon Z 7II pixel-shift and multi-frame super-resolution me
 the same merge sources as the camera module (`extensions/plugins/pixel_merge/core/`), plus
 two desktop-only modes used for comparison:
 
-- `legacy`: the current in-camera merge;
+- `legacy`: the in-camera merge of v0.42.0, which applies the shift it measures; the current
+  module uses the planned positions;
 - `reference`: a float implementation of the published method.
 
 With it you can merge real NEF bursts into DNG, make synthetic bursts with known ground

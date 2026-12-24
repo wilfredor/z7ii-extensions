@@ -5,8 +5,8 @@
 
 #include "burst.h"
 
-/* legacy: the existing in-camera algorithm. Uses the repository's own
- * extensions/plugins/pixel_merge/alignment.h and pixels.h verbatim (merge_nominal,
+/* legacy: the in-camera algorithm of v0.42.0. Uses alignment.h and pixels.h of that version
+ * verbatim from legacy_v042.h (merge_nominal,
  * merge_probe_band, merge_select_fit, merge_accumulate) with a desktop driver that
  * mirrors output.c (merge_align / merge_read_aligned / band loop). Output follows the
  * ps_sink contract (black subtracted, white -> 65535, camera RGB, no WB) so it is

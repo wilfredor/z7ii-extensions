@@ -10,6 +10,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <pthread.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -146,16 +148,26 @@ int safe_out_open(safe_out *o, const char *path, const char *mode)
     o->tmp = malloc(len);
     if (!o->tmp) goto fail;
     memcpy(o->tmp, o->path, dir);
+    /* No signal between creating the file and listing it for safe_out_abort. */
+    sigset_t ends, before;
+    sigemptyset(&ends);
+    sigaddset(&ends, SIGINT);
+    sigaddset(&ends, SIGTERM);
+    sigaddset(&ends, SIGHUP);
+    pthread_sigmask(SIG_BLOCK, &ends, &before);
     for (unsigned i = 0; i < 100 && fd < 0; ++i) {
         snprintf(o->tmp + dir, len - dir, "z7ps-%ld-%u.tmp", (long)getpid(), i);
         fd = open(o->tmp, O_RDWR | O_CREAT | O_EXCL, 0666);
         if (fd < 0 && errno != EEXIST) break;
     }
+    e = errno;
+    if (fd >= 0) abort_add(o->tmp);
+    pthread_sigmask(SIG_SETMASK, &before, 0);
+    errno = e;
     if (fd < 0) {
         if (exists && (errno == EACCES || errno == EPERM)) return open_direct(o, path, mode);
         goto fail;
     }
-    abort_add(o->tmp);
     if (exists) (void)fchmod(fd, st.st_mode & 0777);
     o->f = fdopen(fd, mode);
     if (o->f) return 0;

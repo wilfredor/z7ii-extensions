@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * legacy: desktop port of the existing in-camera pixel-shift merge.
+ * legacy: desktop port of the in-camera pixel-shift merge of v0.42.0, the baseline of the
+ * comparisons. The current module does not apply the measured shift any more.
  *
- * The algorithm itself is NOT reimplemented here: the repository's own
- * extensions/plugins/pixel_merge/pixels.h (which includes alignment.h) is included
- * verbatim, and this file only provides the driver that output.c provides on the
+ * The algorithm itself is NOT reimplemented here: legacy_v042.h holds alignment.h and
+ * pixels.h of that version verbatim, and this file only provides the driver that output.c provides on the
  * camera (merge_align / merge_probe_source / merge_read_aligned / band loop), reading
  * rows through the burst ps_source instead of the camera file API.
  *
@@ -27,19 +27,12 @@ enum {
     NX_IMAGE_LEFT = 16, NX_IMAGE_TOP = 8, NX_ROW_BYTES = (NX_RAW_WIDTH * 14 / 8 + 15) & ~15
 };
 
-/* pixels.h has camera-only helpers (merge_render, merge_srgb_sample) that this driver does
- * not use. Its ARM DSP inline assembly is guarded by __arm__ && __ARM_FEATURE_DSP, which is
- * never defined on x86_64 or arm64 (AArch64 defines __aarch64__), so the portable C path is
- * compiled on every desktop host. */
-#if defined(__arm__) && defined(__ARM_FEATURE_DSP)
-#error "legacy.c is a desktop driver; build pixels.h for the camera through output.c"
-#endif
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-function"
 #pragma GCC diagnostic ignored "-Wsign-compare"
 #endif
-#include "pixels.h"
+#include "legacy_v042.h"
 #if defined(__GNUC__)
 #pragma GCC diagnostic pop
 #endif

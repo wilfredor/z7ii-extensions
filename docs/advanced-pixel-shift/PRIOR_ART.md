@@ -661,8 +661,8 @@ repository; only general techniques are considered.
 - **Merge.** Translation only, drizzle with bilinear weights, integer 14-bit means. No
   brightness equalisation, motion handling, noise model or lens correction was found. It
   merges with the measured shifts, because the sensor of the Z 5 did not land where it was
-  told (`pxs_hires.inc:231-232`). Decision: **not useful**; the measured shift is already
-  used here when it is near the nominal one (F18, F23).
+  told (`pxs_hires.inc:231-232`). Decision: **not useful**; the Z 7II
+  lands within about 0.1 px of the plan (F18, F23).
 - **Capture.** The position command is sent again, up to four times, when the camera
   drops it (`pxs_capture.inc:1331-1365`), and a failed series shows a code with the shot
   number. Decision: **independent reimplementation** (F19, F20).
@@ -1130,8 +1130,8 @@ were checked and are fine. The cortex-a7 slave and cortex-a9 master targets
 
 ### F18. The standard formats do not warn about a displaced frame (high for a displaced series, fixed 2026-12-23)
 
-`output.c`, `merge_align`: each frame starts from `merge_nominal` and takes the measured
-shift only when `merge_select_fit` finds it within half a pixel of the nominal one. If the
+`output.c`, `merge_align`: each frame started from `merge_nominal` and took the measured
+shift only when `merge_select_fit` found it within half a pixel of the nominal one. If the
 sensor landed far away, TIF, NEFX, JPEG and DNG are merged at the nominal position, the
 result shows ghosts and the menu said it was saved. The advanced formats do report frames
 that did not align. Upstream issue 7 describes such series (about three times the expected
@@ -1155,7 +1155,8 @@ reported good series of straight edges. `tests/test_placement.c` covers edges an
 several angles, noise, a brightness change and displaced frames.
 
 First series on a camera (2026-12-24, sixteen shots, 14 mm, f/8, 2 s, ISO 64, indoors): the
-sensor reached all sixteen positions, 0.15 px or less from the plan by the desktop alignment,
+sensor reached all sixteen positions, 0.17 px or less from the plan on each axis (0.09 px RMS) by the
+desktop alignment,
 and the DNG has the same pixels as the host run of the same code. The notice said 8 of 16,
 wrongly: a curtain on the right third of the picture had moved, and three of the eight columns
 were enough. Now five are needed. That series gives 16 of 16, and the displaced handheld
@@ -1195,19 +1196,34 @@ sizes cannot be merged.
 step error from about 0.08 to 0.019 px (`docs/pixel-shift-measurements.md`). To be tried
 with 32 on a camera.
 
-### F23. The measured shift of the standard formats comes out short (confirmed on a camera, open)
+### F23. The measured shift of the standard formats comes out short (medium, fixed 2026-12-24)
 
-`alignment.h`, `merge_fit_tile_scaled` solves the shift from gradients of the noisy samples,
+`alignment.h`, `merge_fit_tile_scaled` solved the shift from gradients of the noisy samples,
 which pulls it toward zero. In a synthetic series from a sample NEF at base ISO, a shift of
-1 px measured 0.6 to 0.75 px, and at ISO 1600 almost 0. When the short value is still within
-half a pixel of the nominal one it replaces it, so a frame that was in place is merged up to
+1 px measured 0.6 to 0.75 px, and at ISO 1600 almost 0. When the short value was still within
+half a pixel of the nominal one it replaced it, so a frame that was in place was merged up to
 half a pixel off. The advanced formats use another alignment and are not affected.
 
 In the camera series of 2026-12-24 it accepted a value for one frame of fifteen: (-0.06, +0.06) px
-where the desktop alignment measures (+0.03, +0.52) and the plan is (0, +0.5). That frame was
-merged almost half a pixel off; the others used the plan, which was right to 0.15 px.
+where the desktop alignment measures (+0.03, +0.52) and the plan is (0, +0.5). The others used
+the plan, which was right to 0.17 px (0.09 px RMS).
 
-Action: replace the estimator, or use the plan alone, and compare on that series.
+Now every frame is merged at its planned position; a frame that is clearly elsewhere can be
+reported (F18). Four-shot synthetic series at ISO 64, except the last row:
+
+| Series | PSNR, measured shift | PSNR, planned position | Position error, measured | Position error, planned |
+| --- | ---: | ---: | ---: | ---: |
+| Test chart, sensor exact | 53.8 dB | 55.2 dB | 0.07 px | 0 px |
+| Test chart, 0.1 px jitter | 47.2 dB | 49.2 dB | 0.12 px | 0.11 px |
+| Test chart, 0.2 px jitter | 44.4 dB | 44.2 dB | 0.16 px | 0.23 px |
+| Photo, sensor exact | 58.6 dB | 58.0 dB | 0.37 px | 0 px |
+| Photo, 0.1 px jitter | 58.7 dB | 58.0 dB | 0.37 px | 0.11 px |
+| Photo, 0.1 px jitter, almost no noise | 68.8 dB | 72.9 dB | 0.29 px | 0.11 px |
+
+The measured shift scored higher on the noisy photo because its interpolation averages
+neighbouring samples: less noise, less detail. With a sensor that misses by 0.2 px or more and
+a subject of high contrast the measurement could still help; the camera series does not show
+such errors, and calibration (IBIS-calibration.md) is the way to correct them.
 
 ## 5. Camera safety notes
 

@@ -27,7 +27,6 @@ if(Z7PS_SANITIZE)
 endif()
 
 set(CORE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../extensions/plugins/pixel_merge/core)
-set(LEGACY_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../extensions/plugins/pixel_merge)
 
 # Portable core: the exact sources that build into the camera module.
 file(GLOB PS_CORE_SOURCES CONFIGURE_DEPENDS ${CORE_DIR}/*.c)
@@ -46,7 +45,6 @@ file(GLOB Z7PS_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/*.c)
 list(REMOVE_ITEM Z7PS_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/main.c)
 add_library(z7ps STATIC ${Z7PS_SOURCES})
 target_include_directories(z7ps PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src ${CORE_DIR})
-target_include_directories(z7ps PRIVATE ${LEGACY_DIR})
 target_link_libraries(z7ps PUBLIC ps_core m)
 find_package(Threads REQUIRED)
 target_link_libraries(z7ps PUBLIC Threads::Threads)

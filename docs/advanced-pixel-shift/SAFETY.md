@@ -1,6 +1,6 @@
 # Camera safety test battery
 
-**Nothing in this battery runs on a camera** (the first boot on one is in section 7). Every test below runs on the desktop (macOS),
+**Nothing in this battery runs on a camera** (what has run on one is in section 7). Every test below runs on the desktop (macOS),
 in QEMU Cortex-A7/A9 machines, or in the qemu-expeed `z7ii` machine with the stock C 1.70
 firmware members kept outside the repository. No raw file is part of the repository: the
 tests read local CC0 samples from raw.pixls.us (`Z72_0031.NEF` packed, `Z72_0027.NEF`
@@ -126,8 +126,8 @@ with `BOOTS=3` (22 of 22 scenarios). DNG, TIF and JPEG merges of a sixteen-shot 
 have the same pixels as before. The booted module is the one built by the GitHub workflow
 (`Z72APP.BIN`, 1,037,396 bytes, SHA-256
 `9ff979f30c8e81ef0a742104208b1c7712b3559dad7fa1cbcaeae6532d55be7b`). A failed series, a repeated
-position and the misplaced-frames notice have only been seen in simulation; this build has not
-been loaded on a camera yet.
+position and the message for them have only been seen in simulation. This build ran the first
+series and merge on a camera (section 7).
 
 ## 4. Findings not changed
 
@@ -172,7 +172,8 @@ been loaded on a camera yet.
   SD-first load order and SD errors were not tested. A card with an older `Z72APP.BIN` in the
   SD slot is loaded before the CFexpress card.
 - **Menus.** The six-row layout `0x1187c550`, the label rendering in each language, and the
-  row ID overlap above are checked only in emulation (screens and label tables).
+  row ID overlap above are checked in emulation (screens and label tables). On a camera one
+  merge has been started from the six-row page, in one language.
 - **Feature interaction.** `lens_exif` together with FTP auto-upload or the browser gallery,
   and a merge started while another feature owns capture, were analysed, not run.
 
@@ -212,7 +213,7 @@ been loaded on a camera yet.
 Report any hang, crash, wrong label or unexpected file with the camera state and the step;
 each one is something this battery could not reveal.
 
-## 7. First boot on a camera
+## 7. First boot, series and merge on a camera
 
 2026-12-23, one Nikon Z 7II, C 1.62 before the update.
 
@@ -226,7 +227,16 @@ each one is something this battery could not reveal.
 The branch keeps the upstream version number, so the screen alone does not tell this module
 from the v0.41.0 release; the checksum of the file on the card does.
 
-This covers the update, the load from CFexpress and one menu page. Shooting with the module,
-pixel-shift series, every in-camera merge format, `lens_exif`, repeated power cycles and long
-use are **not tested on a camera yet**. One start on one body does not show that the module is
-safe: the warnings and the order of steps in section 6 still apply.
+2026-12-24, same camera, on a tripod indoors: 14 mm, f/8, 2 s, ISO 64, sixteen shots, interval 0.
+The module was the build of section 3 with SHA-256 `9ff979f3...be7b`.
+
+| Step | Result |
+| --- | --- |
+| Pixel-shift series of sixteen shots | Sixteen packed 14-bit NEFs, tagged as one series. The desktop alignment puts every frame within 0.2 px of its planned position (0.09 px RMS per axis) |
+| In-camera merge to the standard DNG | 16512 x 11008, 1,090,586,624 bytes. The pixels are identical to those of the same code run on a computer with the same NEFs |
+| Result screen | "Saved, some frames misplaced": a false notice, corrected since (PRIOR_ART.md, F18). One frame was merged 0.45 px off by the measured shift, which is no longer applied (F23) |
+
+This covers the update, the load from CFexpress, one series and one merge format. The advanced
+formats, TIF, NEFX, JPEG, the 4, 8 and 32-shot series, `lens_exif`, repeated power cycles and
+long use are **not tested on a camera yet**. One session on one body does not show that the
+module is safe: the warnings and the order of steps in section 6 still apply.
