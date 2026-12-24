@@ -129,6 +129,15 @@ have the same pixels as before. The booted module is the one built by the GitHub
 position and the message for them have only been seen in simulation. This build ran the first
 series and merge on a camera (section 7).
 
+After the change to planned positions (PRIOR_ART.md F23, 2026-12-24) these passed: the 35 host
+tests, the quick card fault set, the power loss and fuzz tests of `lens_exif`, the camera/desktop
+pixel comparison on both sample NEFs, the stack check, static analysis, the module image and
+`boot_test.sh` with `BOOTS=3` (22 of 22 scenarios). `pixel_merge/core/` did not change, so its
+Cortex-A9/A7 emulation was not repeated. The booted module is the one built by the GitHub workflow
+(`Z72APP.BIN`, 1,035,284 bytes, SHA-256
+`441e2249f7f59f1e4797f605911db31d20f371eb30e6c9106e5be7697b14071f`). It has not been loaded on a
+camera yet.
+
 ## 4. Findings not changed
 
 | Finding | Why no change |
