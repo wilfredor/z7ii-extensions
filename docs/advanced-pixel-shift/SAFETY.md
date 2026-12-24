@@ -118,6 +118,17 @@ writes its XMP while the camera builds the NEF and keeps the file size; `lens_ex
 closed file, so the two do not overlap (read in the code, not run on a camera). This build has
 not been loaded on a camera yet.
 
+After F18, F19 and F20 (PRIOR_ART.md, 2026-12-23) these passed: the 35 host tests, which now
+include whole simulated series and the position check, the quick card fault set, the
+camera/desktop pixel comparison on both sample NEFs, the `lens_exif` rewrite, the core on
+emulated Cortex-A9/A7, the stack check, static analysis, the module image and `boot_test.sh`
+with `BOOTS=3` (22 of 22 scenarios). DNG, TIF and JPEG merges of a sixteen-shot synthetic series
+have the same pixels as before. The booted module is the one built by the GitHub workflow
+(`Z72APP.BIN`, 1,037,396 bytes, SHA-256
+`9ff979f30c8e81ef0a742104208b1c7712b3559dad7fa1cbcaeae6532d55be7b`). A failed series, a repeated
+position and the misplaced-frames notice have only been seen in simulation; this build has not
+been loaded on a camera yet.
+
 ## 4. Findings not changed
 
 | Finding | Why no change |
