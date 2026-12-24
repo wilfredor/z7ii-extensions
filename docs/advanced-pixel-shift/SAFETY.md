@@ -135,8 +135,8 @@ pixel comparison on both sample NEFs, the stack check, static analysis, the modu
 `boot_test.sh` with `BOOTS=3` (22 of 22 scenarios). `pixel_merge/core/` did not change, so its
 Cortex-A9/A7 emulation was not repeated. The booted module is the one built by the GitHub workflow
 (`Z72APP.BIN`, 1,035,284 bytes, SHA-256
-`441e2249f7f59f1e4797f605911db31d20f371eb30e6c9106e5be7697b14071f`). It has not been loaded on a
-camera yet.
+`441e2249f7f59f1e4797f605911db31d20f371eb30e6c9106e5be7697b14071f`). It repeated the merge of the
+first series on a camera the same day (section 7).
 
 ## 4. Findings not changed
 
@@ -244,8 +244,9 @@ The module was the build of section 3 with SHA-256 `9ff979f3...be7b`.
 | Pixel-shift series of sixteen shots | Sixteen packed 14-bit NEFs, tagged as one series. The desktop alignment puts every frame within 0.2 px of its planned position (0.09 px RMS per axis) |
 | In-camera merge to the standard DNG | 16512 x 11008, 1,090,586,624 bytes. The pixels are identical to those of the same code run on a computer with the same NEFs |
 | Result screen | "Saved, some frames misplaced": a false notice, corrected since (PRIOR_ART.md, F18). One frame was merged 0.45 px off by the measured shift, which is no longer applied (F23) |
+| The same series merged again on the camera with the corrected module (SHA-256 `441e2249...071f`, read back from the card) | 1,090,586,624 bytes. The whole file is identical to the one the same code makes on a computer from the same NEFs. The sixteen NEFs are unchanged after both merges |
 
-This covers the update, the load from CFexpress, one series and one merge format. The advanced
+This covers the update, the load of three builds from CFexpress, one series and one merge format. The advanced
 formats, TIF, NEFX, JPEG, the 4, 8 and 32-shot series, `lens_exif`, repeated power cycles and
 long use are **not tested on a camera yet**. One session on one body does not show that the
 module is safe: the warnings and the order of steps in section 6 still apply.
