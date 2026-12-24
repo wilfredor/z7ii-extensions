@@ -6,6 +6,12 @@ Open **Setup Menu → Custom firmware version** on the Nikon Z 7II to see the mo
 
 ![相机显示 SD 模块版本和宿主固件版本 / Camera menu showing the SD module version and host firmware revision](images/host-firmware-version.jpg)
 
+## 副 E6 按请求唤醒 / Second EXPEED 6 on-demand wake
+
+从 v0.42.0 起，使用 `1.70-r5` 和同一卡上的配对主、副模块时，副 E6 的共享任务在空闲时等待请求。鸟类、飞机、车辆 AF、增强人脸识别、增强动物识别和照片 3D LUT 共用这条唤醒路径。请同时更新 `Z72APP.BIN` 和 `Z72SLV.BIN`。Z 7 II 实机已验证自动待机恢复后的首次鸟类 AF 和 JPEG 3D LUT 出片。
+
+Starting with v0.42.0, the second EXPEED 6's shared worker waits for requests when idle on host `1.70-r5` with matching modules on the same card. Bird, Aircraft, and Vehicle AF, Enhanced face detection, Enhanced animal detection, and photo 3D LUTs share this wake path. Update both `Z72APP.BIN` and `Z72SLV.BIN` together. Testing on a Z 7 II verified Bird AF on the first AF-ON press after standby and JPEG capture with a 3D LUT.
+
 ## 导出日志 / Export log
 
 在设定菜单「自定义固件版本」下方选择「导出日志」。右侧显示保存结果。每次成功导出会在同一配置目录中新建一份 `Z72DGnnn.LOG`，其中包括版本、启动计时、对焦框和录像等诊断信息。
@@ -67,6 +73,10 @@ The `state` field in `[shoulder_countdown]` reports whether the exposure countdo
 飞机与车辆的 `[aircraft_af_perf]` 和 `[vehicle_af_perf]` 把主 E6 推理、副 E6 推理及往返耗时分别记录为 `local_*`、`slave_*` 和 `peer_*`，单位为微秒。鸟类和人物继续使用 `[bird_eye]` 与 `[people_af]`。[飞机实机计时](aircraft-af.md#v0410) · [车辆实机计时](vehicle-af.md#v0410)
 
 The `[aircraft_af_perf]` and `[vehicle_af_perf]` sections report main-processor inference, second-processor inference and complete round trips as `local_*`, `slave_*` and `peer_*`, in microseconds. Bird and People AF retain `[bird_eye]` and `[people_af]`. [Aircraft timing](aircraft-af.md#v0410) · [Vehicle timing](vehicle-af.md#v0410)
+
+从 v0.42.0 起，`[pet_af]` 分别记录副 E6 模型推理 `slave_*` 和主副核请求往返 `peer_*`，单位为微秒。`valid_heads`、`confirmed` 和 `applied` 分别记录单帧检查、两帧确认和提交原厂候选后的累计数量。 [增强动物识别实机计时](enhanced-animal-detection.md#实机计时)
+
+Starting with v0.42.0, `[pet_af]` reports second-processor inference (`slave_*`) and whole request round trips (`peer_*`) in microseconds. `valid_heads`, `confirmed`, and `applied` count candidates that pass single-frame checks, agree across two frames, and are submitted to Nikon AF, respectively. [Enhanced animal detection timing](enhanced-animal-detection.md#english)
 
 ## 版本更新 / Version history
 

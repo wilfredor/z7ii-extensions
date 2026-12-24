@@ -5,6 +5,10 @@
 #include "direct64.h"
 #include "../../sdk/core/subject_af_slave_task.h"
 #include "full_copy.h"
+#ifdef Z72_PHOTO_XPAN
+#include "../photo_xpan/jpeg_crop.h"
+#endif
+#include "film_glow.h"
 
 typedef uint32_t u32;
 #define WORD(a) (*(volatile u32 *)(a))
@@ -22,6 +26,7 @@ struct lut_peer z72_jpeg_mailbox;
 
 struct jpeg_rows { _Alignas(64) unsigned char data[2*STRIP_ROWS*MAX_WIDTH]; };
 static struct jpeg_rows capture_rows;
+static struct film_glow glow_field;
 static u32 processing,table_ready;
 /* Snapshotted by the JPEG caller and copied into each private tile job. */
 static u32 capture_weight,capture_workers;
@@ -126,7 +131,6 @@ static void copy_line(unsigned char *dst,const unsigned char *src,u32 bytes)
 
 #include "jpeg_dma.h"
 
-static void check_lease_owner(void);
 static void warm_worker(void);
 static const struct z72_af_slave_task warm_task=Z72_AF_SLAVE_TASK(warm_worker,2);
 
@@ -135,11 +139,7 @@ static const struct z72_af_slave_task warm_task=Z72_AF_SLAVE_TASK(warm_worker,2)
  * once at maximum size so switches never need a second slave buffer. */
 void z72_jpeg_reserve(void)
 {
-    if(!shared.ready) return;
-    if(shared.allocation.address) {
-        check_lease_owner();
-        return;
-    }
+    if(!shared.ready || shared.allocation.address) return;
     z72_slave_peer_invalidate(&shared.reserve,4);
     u32 sequence=shared.reserve;
     if(!sequence || sequence==shared.allocation.sequence) return;
@@ -167,10 +167,16 @@ static u32 capture_direct;
 
 /* Serialize the idle reaper and the JPEG owner, never lock out native
  * JPEG dispatch. A frame racing retirement can use the compressed path. */
-/* The AF service sleeps 5 ms between checks. Measure loss of ownership
- * with consecutive polls, independent of the warm worker's CNTFRQ. */
-enum { HEARTBEAT_MISSES=200 };
-static u32 lease_guard,last_beat,missed_beats;
+/* Both slave cores share the C 1.70 48 MHz physical counter. */
+enum { HEARTBEAT_TIMEOUT_TICKS=48000000u };
+static u32 lease_guard,last_beat,heartbeat_tick;
+
+static u32 heartbeat_now(void)
+{
+    u32 low,high;
+    __asm__ volatile("isb\n\tmrrc p15,0,%0,%1,c14" : "=&r"(low),"=&r"(high) :: "memory");
+    return low;
+}
 static void publish_lease(void)
 {
     shared.resident.held=loan.lease!=0;
@@ -182,7 +188,6 @@ static void release_resident(u32 cause)
     if(!loan.lease || direct_state==10) return;
     direct_close();
     shared.resident.release_cause=cause;
-    missed_beats=0;
 }
 
 /* Only the warm task consumes card blocks. The JPEG task cannot see
@@ -237,12 +242,12 @@ static void check_lease_owner(void)
     if(direct_state==9 && loan.lease) {
         z72_slave_peer_invalidate(&shared.heartbeat,4);
         u32 beat=shared.heartbeat;
-        if(beat!=last_beat) missed_beats=0;
-        else ++missed_beats;
+        u32 now=heartbeat_now();
+        if(beat!=last_beat) heartbeat_tick=now;
         last_beat=beat;
         z72_slave_peer_invalidate(&shared.control,sizeof(shared.control));
         u32 cause=(raw_ticket ? !raw_live() : !shared.control.enabled) ? 1 : !beat ? 2 :
-                  missed_beats>=HEARTBEAT_MISSES ? 3 : 0;
+                  now-heartbeat_tick>=HEARTBEAT_TIMEOUT_TICKS ? 3 : 0;
         if(cause) {
             release_resident(cause);
             publish_lease();
@@ -265,6 +270,7 @@ static void warm_worker(void)
     u32 generation=0,attempts=0,delay=0;
     for(;;) {
         CALL(0x10036009u,int,u32)(25);
+        check_lease_owner();
         z72_slave_peer_invalidate(&shared.stream,sizeof(shared.stream));
         u32 ticket=shared.stream.ticket;
         if(ticket) {
@@ -274,7 +280,7 @@ static void warm_worker(void)
             shared.resident.held=1;
             z72_slave_peer_clean(&shared.resident,sizeof(shared.resident));
             if(raw_live()) direct_begin(0,RAW_BYTES,raw_live);
-            missed_beats=0;
+            heartbeat_tick=heartbeat_now();
             publish_lease();
             raw_finish(direct_state==9);
             __atomic_store_n(&lease_guard,0,__ATOMIC_RELEASE);
@@ -307,7 +313,7 @@ static void warm_worker(void)
             z72_slave_peer_invalidate(jpeg_table,shared.control.bytes);
             raw_ticket=0;
             direct_begin(jpeg_table,shared.control.bytes,still_selected);
-            missed_beats=0;
+            heartbeat_tick=heartbeat_now();
         }
         publish_lease();
         __atomic_store_n(&lease_guard,0,__ATOMIC_RELEASE);
@@ -736,13 +742,21 @@ static void grade_grain_rows(const struct surface *s,u32 first,u32 count)
     __asm__ volatile("dsb sy" ::: "memory");
 }
 
+static void apply_glow(const struct surface *s,struct glow_settings glow)
+{
+    film_glow_apply(&glow_field,(void *)s->y,s->width,s->height,s->pitch_y,s->cached_y,glow,
+                    capture_rows.data,copy_line,z72_slave_peer_invalidate,z72_slave_peer_clean);
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+
 /* A false return leaves all pixels untouched. For Y3D4 a validated
  * lease is required before starting any LUT work. */
-static int grade_lut_surfaces(struct surface *surfaces,u32 count,u32 sequence)
+static int grade_lut_surfaces(struct surface *surfaces,u32 count,u32 sequence,struct glow_settings glow)
 {
     shared.direct_request=sequence;
     capture_direct=0;
-    int combined=surfaces[0].grain.seed!=0;
+    int grain=surfaces[0].grain.seed!=0;
+    int combined=glow.mode || grain;
     shared.busy=combined ? LUT_CHECKING : LUT_GRADING;
     z72_slave_peer_clean(&shared.busy,8);
     int own=!__atomic_exchange_n(&lease_guard,1,__ATOMIC_ACQUIRE);
@@ -771,9 +785,10 @@ static int grade_lut_surfaces(struct surface *surfaces,u32 count,u32 sequence)
         return 0;
     }
     if(combined) {
-        shared.busy=LUT_COMBINED_GRADING;
+        shared.busy=grain ? LUT_COMBINED_GRADING : LUT_GLOW_COMBINED_GRADING;
         z72_slave_peer_clean(&shared.busy,4);
     }
+    if(glow.mode) apply_glow(&surfaces[0],glow);
     u32 core=core_id();
     static u32 generation,fallback_generation;
     if(generation!=shared.control.generation) {
@@ -802,13 +817,13 @@ static int grade_lut_surfaces(struct surface *surfaces,u32 count,u32 sequence)
     shared.direct_request=0;
     z72_slave_peer_clean(&shared.busy,8);
     if(own) {
-        missed_beats=0;
+        heartbeat_tick=heartbeat_now();
         __atomic_store_n(&lease_guard,0,__ATOMIC_RELEASE);
     }
     return 1;
 }
 
-static enum lut_jpeg_gate grade_capture(u32 request,u32 level,u32 size,u32 bias)
+static enum lut_jpeg_gate grade_capture(u32 request,u32 level,u32 size,u32 bias,struct glow_settings glow)
 {
     if (!ram(request,0x10)) return LUT_JPEG_CONTEXT;
     u32 context=WORD(request+0xcu);
@@ -840,11 +855,13 @@ static enum lut_jpeg_gate grade_capture(u32 request,u32 level,u32 size,u32 bias)
             .seed=(sequence*0x85ebca6bu)|1u,.mask=amplitude*0x01010101u,.size=size,.bias=bias
         };
     }
-    if(!capture_weight || !grade_lut_surfaces(surfaces,count,sequence)) {
-        if(!level) return LUT_JPEG_SURFACE;
+    if(!capture_weight || !grade_lut_surfaces(surfaces,count,sequence,glow)) {
+        if(!level && !glow.mode) return LUT_JPEG_SURFACE;
         capture_weight=0;
-        shared.busy=LUT_FILM_GRADING;
+        shared.busy=level ? LUT_FILM_GRADING : LUT_GLOW_GRADING;
         z72_slave_peer_clean(&shared.busy,4);
+        if(glow.mode) apply_glow(&surfaces[0],glow);
+        if(!level) return LUT_JPEG_GRADED;
         if(surfaces[0].height>=2*HELPER_ROWS && !(surfaces[0].width&3u)) {
             start_helper(core_id());
             dma_check();
@@ -855,6 +872,14 @@ static enum lut_jpeg_gate grade_capture(u32 request,u32 level,u32 size,u32 bias)
     }
     return LUT_JPEG_GRADED;
 }
+
+#ifdef Z72_PHOTO_XPAN
+uint32_t z72_xpan_slave_crop_area(void)
+{
+    z72_slave_peer_invalidate(&shared.xpan_area,sizeof(shared.xpan_area));
+    return __atomic_load_n(&shared.xpan_area,__ATOMIC_ACQUIRE);
+}
+#endif
 
 static u32 jpeg(u32 request,u32 a,u32 b,u32 c)
 {
@@ -870,17 +895,22 @@ static u32 jpeg(u32 request,u32 a,u32 b,u32 c)
             (shared.control.bytes<=WIDE_LIMIT || shared.control.bytes==RAW_BYTES) ? weight : 0;
         z72_slave_peer_invalidate(&shared.grain,sizeof(shared.grain));
         u32 packed=__atomic_load_n(&shared.grain,__ATOMIC_ACQUIRE);
+        struct glow_settings glow=glow_unpack(packed);
         u32 level=packed&255u,size=(packed>>8)&255u,bias=(packed>>16)&255u;
         if(level>FILM_GRAIN_HIGH) level=FILM_GRAIN_OFF;
         if(!level || size<FILM_GRAIN_FINE || size>FILM_GRAIN_COARSE) size=FILM_GRAIN_FINE;
         if(!level || bias<FILM_GRAIN_BIAS_MIN || bias>FILM_GRAIN_BIAS_MAX) bias=FILM_GRAIN_BIAS_DEFAULT;
         capture_workers=(capture_weight ? shared.control.workers : 0u) | (level ? (packed>>24)&3u : 0u);
-        if(capture_weight || level) grade_capture(request,level,size,bias);
+        if(capture_weight || level || glow.mode) grade_capture(request,level,size,bias,glow);
         z72_slave_peer_clean(shared.helper,sizeof(shared.helper));
         shared.busy=LUT_IDLE;
         z72_slave_peer_clean(&shared.busy,4);
         __atomic_store_n(&processing,0,__ATOMIC_RELEASE);
     }
+#ifdef Z72_PHOTO_XPAN
+    if (shared.xpan_ready && z72_xpan_slave_crop_area())
+        return z72_xpan_slave_encode(request,a,b,c);
+#endif
     return CALL(NATIVE_JPEG,u32,u32,u32,u32,u32)(request,a,b,c);
 }
 
@@ -892,6 +922,9 @@ void z72_jpeg_start(void)
         if (WORD(slot-8u)!=1 || WORD(slot-4u) || WORD(slot)!=NATIVE_JPEG ||
             WORD(slot+12u)!=0x1012dc21u) return;
     }
+#ifdef Z72_PHOTO_XPAN
+    shared.xpan_ready=z72_xpan_slave_prepare();
+#endif
     z72_slave_peer_clean(&shared,sizeof(shared));
     for (u32 i=0;i<sizeof(full_jpeg_method)/sizeof(*full_jpeg_method);++i) {
         u32 slot=full_jpeg_method[i];

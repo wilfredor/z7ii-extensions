@@ -9,13 +9,16 @@ typedef z72_u32 u32;
 
 /* The subject worker accepts snapshots up to 125 ms old and its tracking
  * handoff rejects results older than 650 ms. Leave room for that handoff. */
-enum { PEER_WAIT_MS=500, PEER_POLL_MS=5 };
+enum { PEER_WAIT_MS=500, PEER_POLL_MS=5, PEER_WAKE_ATTEMPTS=3 };
 enum peer_result { PEER_LOCAL,PEER_MISS,PEER_HIT,PEER_TIMEOUT,PEER_CANCELLED };
 static struct z72_subject_af_mailbox *mailbox;
-static int host_r5;
+static int host_r5,peer_wake_supported;
 static u32 sequence,peer_version,bird_peer_ready,peer_busy;
 
 #include "subject_af_peer_timing.h"
+
+static struct af_perf pet_perf;
+static u32 pet_peer_skipped;
 
 #ifdef Z72_BIRD_S4
 /* Written and read on the main AF worker, only for completed bird replies. */
@@ -40,13 +43,13 @@ static struct z72_subject_af_mailbox *connect_peer(void)
     z72_slave_peer_invalidate(header,sizeof(*header));
     u32 version=header->version;
     if (header->protocol!=Z72_SUBJECT_AF_PEER_PROTOCOL ||
-        (version!=Z72_SUBJECT_AF_PEER_VERSION && version!=Z72_SUBJECT_AF_PEER_V2 &&
-         version!=Z72_SUBJECT_AF_PEER_BIRD_V1) ||
+        version<Z72_SUBJECT_AF_PEER_BIRD_V1 || version>Z72_SUBJECT_AF_PEER_VERSION ||
         header->bytes!=sizeof(struct z72_subject_af_mailbox)) return 0;
     struct z72_subject_af_mailbox *candidate=z72_slave_peer_alias((u32)header->mailbox,sizeof(*candidate));
     u32 offset=(u32)candidate-(u32)header;
     if (!candidate || offset<64u || offset>Z72_SLAVE_MAX_IMAGE-sizeof(*candidate)) return 0;
     peer_version=version;
+    peer_wake_supported=z72_slave_peer_wake_supported(header);
     __atomic_store_n(&bird_peer_ready,1,__ATOMIC_RELEASE);
     return candidate;
 }
@@ -57,13 +60,15 @@ static enum peer_result peer_detect(enum z72_subject_af_model model,const unsign
 {
     if (!mailbox) mailbox=connect_peer();
     if (!mailbox || (peer_version==Z72_SUBJECT_AF_PEER_BIRD_V1 && model!=Z72_SUBJECT_AF_BIRD) ||
-        (peer_version<Z72_SUBJECT_AF_PEER_VERSION && model==Z72_SUBJECT_AF_PEOPLE))
+        (peer_version<Z72_SUBJECT_AF_PEER_PEOPLE_V3 && model==Z72_SUBJECT_AF_PEOPLE) ||
+        (peer_version<Z72_SUBJECT_AF_PEER_PET_V4 && model==Z72_SUBJECT_AF_PET))
         return PEER_LOCAL;
 
     volatile struct z72_subject_af_peer_reply *reply=&mailbox->reply;
     z72_slave_peer_invalidate(reply,sizeof(*reply));
     /* A timed-out or cancelled request can still own the remote pixels. */
     if (reply->sequence!=sequence) {
+        if (peer_wake_supported) z72_slave_peer_notify();
 #ifdef Z72_BIRD_S4
         /* Don't run a second full-frame network on the GUI SoC while the
          * peer is still busy with a previous request. */
@@ -84,6 +89,7 @@ static enum peer_result peer_detect(enum z72_subject_af_model model,const unsign
     mailbox->request.sequence=sequence;
     z72_slave_peer_clean(&mailbox->request,sizeof(mailbox->request));
 
+    unsigned wake_attempts=peer_wake_supported ? PEER_WAKE_ATTEMPTS : 0;
     for (;;) {
         z72_slave_peer_invalidate(reply,sizeof(*reply));
         if (!current(epoch)) return PEER_CANCELLED;
@@ -102,6 +108,10 @@ static enum peer_result peer_detect(enum z72_subject_af_model model,const unsign
             if (!reply->found) return PEER_MISS;
             *hit=reply->hit;
             return PEER_HIT;
+        }
+        if (wake_attempts) {
+            --wake_attempts;
+            if (z72_slave_peer_notify()) wake_attempts=0;
         }
         CALL(0x103dc539u,void,u32)(PEER_POLL_MS);
     }
@@ -127,6 +137,25 @@ int z72_subject_af_peer_infer_with_data(enum z72_subject_af_model model,const un
 {
     enum peer_result result=try_peer(model,frame,roi,epoch,request_data,current,hit,0);
     return result==PEER_LOCAL ? -1 : result==PEER_HIT;
+}
+
+int z72_pet_af_peer_infer(const unsigned char *frame,const struct z72_subject_af_roi *roi,
+                         u32 epoch,int (*current)(u32),struct z72_subject_af_hit *hit)
+{
+    struct af_peer_sample sample={0};
+    enum peer_result result=try_peer(Z72_SUBJECT_AF_PET,frame,roi,epoch,0,current,hit,&sample);
+    if (result==PEER_LOCAL) {
+        __atomic_add_fetch(&pet_peer_skipped,1u,__ATOMIC_RELAXED);
+        return -1;
+    }
+    af_record_perf(&pet_perf,result,0,&sample,result==PEER_HIT);
+    return result==PEER_HIT ? 1 : result==PEER_MISS ? 0 : -1;
+}
+
+void z72_pet_af_peer_timing(struct z72_diagnostic_log *log)
+{
+    af_collect_perf(log,&pet_perf);
+    z72_diagnostics_u32(log,"peer_skipped",__atomic_load_n(&pet_peer_skipped,__ATOMIC_RELAXED));
 }
 
 int z72_subject_af_run_detector(const struct z72_subject_af_detector *detector,const unsigned char *frame,

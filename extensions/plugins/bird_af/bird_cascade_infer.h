@@ -56,19 +56,29 @@ static void bird_fixed_conv_rows(const int16_t *src,int16_t *dst,unsigned width,
                 output[c+2]=bird_fixed_activation((sums[2]+round)>>shift,relu);
                 output[c+3]=bird_fixed_activation((sums[3]+round)>>shift,relu);
             }
-            /* The heatmap can end with a single unpaired channel. */
-            if (complete!=out) {
-                int sum=layer->bias[complete];
-                const int16_t *taps=layer->weights+complete*columns;
-                for (unsigned j=0;j<columns;j+=2,taps+=8) {
+            /* Handle one to three unpaired outputs (pet eyes use two heatmaps). */
+            for (unsigned c=complete;c<out;++c) {
+                int sum=layer->bias[c];
+                const unsigned within=c&3u;
+                const int16_t *taps=layer->weights+(c-within)*columns+within*2;
 #if defined(__arm__)
-                    bird_word a=*(const bird_word *)(pixel+j),b=*(const bird_word *)taps;
-                    __asm__("smlad %0, %1, %2, %0" : "+r"(sum) : "r"(a),"r"(b));
-#else
-                    sum+=pixel[j]*taps[0]+pixel[j+1]*taps[1];
+                if (within==0) {
+                    for (unsigned j=0;j<columns;j+=2,taps+=8) {
+                        bird_word a=*(const bird_word *)(pixel+j),b=*(const bird_word *)taps;
+                        __asm__("smlad %0, %1, %2, %0" : "+r"(sum) : "r"(a),"r"(b));
+                    }
+                } else
 #endif
+                {
+                    for (unsigned j=0;j<columns;j+=2,taps+=8) {
+#if defined(__arm__)
+                        sum+=pixel[j]*taps[0]+pixel[j+1]*taps[1];
+#else
+                        sum+=pixel[j]*taps[0]+pixel[j+1]*taps[1];
+#endif
+                    }
                 }
-                output[complete]=bird_fixed_activation((sum+round)>>shift,relu);
+                output[c]=bird_fixed_activation((sum+round)>>shift,relu);
             }
         }
         return;

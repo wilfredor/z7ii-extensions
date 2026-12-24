@@ -22,13 +22,41 @@ void z72_subject_af_report_work(const struct z72_subject_af_work *work)
 #include "../../plugins/live_lut/isp_peer.h"
 #include "../../plugins/live_lut/lut_peer.h"
 #include "../../plugins/diagnostics/exception.h"
-__attribute__((used,section(".z72_peer"))) static const struct z72_isp_peer_directory peer={
+__attribute__((used,section(".z72_peer"))) static struct z72_isp_peer_directory peer={
     .subject_af={Z72_SUBJECT_AF_PEER_PROTOCOL,Z72_SUBJECT_AF_PEER_VERSION,sizeof(mailbox),&mailbox},
     .marker=ISP_PEER_DIRECTORY_MAGIC,
     .isp={ISP_PEER_PROTOCOL,ISP_PEER_VERSION,sizeof(z72_isp_slave_mailbox),&z72_isp_slave_mailbox},
     .jpeg={LUT_PEER_PROTOCOL,LUT_PEER_VERSION,sizeof(z72_jpeg_mailbox),&z72_jpeg_mailbox},
     .exception_magic=EXCEPTION_MAGIC,.exception=exception_snapshot
 };
+
+enum { CARD_SERVICE_RING_SLOT=0xc144f5a4u, CARD_SERVICE_RING=0xc14873d8u,
+       CARD_SERVICE_CALLBACK=CARD_SERVICE_RING+0xc638u, CARD_SERVICE_NATIVE=0x100b5d23u,
+       PEER_PACKET_EVENT=0x42070001u };
+static int worker_id;
+static u32 wake_enabled;
+
+static void receive_wake(u32 event,const u32 *packet)
+{
+    if (event==PEER_PACKET_EVENT && packet && packet[0]==Z72_SLAVE_WAKE_COMMAND &&
+        (packet[1]&0xffff00ffu)==8u) {
+        /* The RTOS retains an early wake until the worker calls tk_slp_tsk. */
+        if (CALL(0x1003f000u,int,int)(worker_id)>=0)
+            __atomic_store_n(&wake_enabled,1,__ATOMIC_RELEASE);
+        return;
+    }
+    CALL(CARD_SERVICE_NATIVE,void,u32,const u32 *)(event,packet);
+}
+
+static void install_wake(int id)
+{
+    if (*(const volatile u32 *)CARD_SERVICE_RING_SLOT!=CARD_SERVICE_RING) return;
+    worker_id=id;
+    u32 native=CARD_SERVICE_NATIVE;
+    if (__atomic_compare_exchange_n((u32 *)CARD_SERVICE_CALLBACK,&native,(u32)receive_wake,0,
+                                    __ATOMIC_RELEASE,__ATOMIC_RELAXED))
+        peer.wake_command=Z72_SLAVE_WAKE_COMMAND;
+}
 #else
 __attribute__((used,section(".z72_peer"))) static const struct z72_slave_peer_header peer={
     Z72_SUBJECT_AF_PEER_PROTOCOL,Z72_SUBJECT_AF_PEER_VERSION,sizeof(mailbox),&mailbox
@@ -66,10 +94,8 @@ static void process_frame(void)
     z72_subject_af_infer *infer=model<Z72_SUBJECT_AF_MODEL_COUNT ? z72_subject_af_slave_models[model] : 0;
     int found=0;
     int timed_model=z72_subject_af_has_inference_timing(model);
-    if (timed_model) {
-        mailbox.reply.inference_ticks=0;
-        mailbox.reply.inference_tag=Z72_SUBJECT_AF_TIMING_TAG;
-    }
+    mailbox.reply.inference_ticks=0;
+    mailbox.reply.inference_tag=timed_model ? Z72_SUBJECT_AF_TIMING_TAG : 0;
 #ifdef Z72_BIRD_S4
     mailbox.reply.work.tag=0;
 #endif
@@ -94,6 +120,8 @@ static void worker(void)
         process_frame();
 #ifdef Z72_ISP_SLAVE_SERVICE
         z72_jpeg_reserve();
+        if (__atomic_load_n(&wake_enabled,__ATOMIC_ACQUIRE) &&
+            CALL(0x1003edd0u,int,int)(-1)>=0) continue;
 #endif
         CALL(0x10036009u,int,u32)(5u);
     }
@@ -120,10 +148,14 @@ u32 z72_main(const struct z72_slave_api *api)
     z72_isp_slave_start();
     z72_jpeg_start();
 #endif
-    z72_slave_peer_clean(&peer,sizeof(peer));
     int id=CALL(0x1003bc3cu,int,const void *)(&task);
 #ifdef Z72_BIRD_S4
     if (id<0) id=CALL(0x1003bc3cu,int,const void *)(&unbound_task);
 #endif
-    return id<0 || CALL(0x1003c2f0u,int,int,u32)(id,0)<0;
+    if (id<=0 || CALL(0x1003c2f0u,int,int,u32)(id,0)<0) return 1;
+#ifdef Z72_ISP_SLAVE_SERVICE
+    install_wake(id);
+#endif
+    z72_slave_peer_clean(&peer,sizeof(peer));
+    return 0;
 }

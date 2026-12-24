@@ -41,3 +41,13 @@ The card that loaded `Z72APP.BIN` stores the favorites and their order in `EXTEN
 The module integrates the menu in RAM and saves favorite changes only to the card. The camera’s original favorites appear again after you power off, remove the module, and restart. While the module runs, **Choose tab** and **Recent Settings** are kept in RAM for the current session.
 
 See the [camera screenshots](#实机截图--camera-screenshots).
+
+## v0.42.0
+
+修复冷启动后首次进入「我的菜单」时，收藏项偶尔显示「无法开始即时取景。请稍候。」的问题。已在 Z 7 II 上多次冷启动，确认第一次进入时收藏标题正常显示。
+
+Fixed an issue where favorites could show “Unable to start live view. Please wait.” the first time My Menu was opened after a cold start. Verified on a Z 7 II across multiple cold starts.
+
+在照片取景中，扩展按键也可调用「我的菜单」和「访问我的菜单中的首项」。 [照片 f2 按钮自定义](f2-custom-controls.md#v0420)
+
+Extended buttons can open **My Menu** or **Access top item in My Menu** in photo live view. [Photo f2 Custom controls](f2-custom-controls.md#v0420)

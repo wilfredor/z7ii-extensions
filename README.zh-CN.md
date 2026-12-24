@@ -63,6 +63,7 @@ macOS 用户可在本机[构建 Z7II Tools 和五个独立命令行工具](tools
 | --- | --- |
 | [鸟类 AF](docs/bird-af.md) | 在自动区域或宽区域搜索鸟身、鸟头和鸟眼，眼点不可靠时沿用鸟头位置 |
 | [增强人脸识别](docs/enhanced-face-detection.md) | 在原厂识别基础上补检人头、人脸和眼点，支持人物自动区域、宽区域和 C1／C2 |
+| [增强动物识别](docs/enhanced-animal-detection.md) | 实验性猫狗头部补检，默认关闭，需要 1.70-r5 和配对主、副模块 |
 | [主体识别 AF 防遮挡](docs/subject-af-shield.md) | 照片 AF-S、AF-C 核对主体内部的测距点，减少树枝等前景干扰，默认关闭 |
 | [飞机 AF](docs/aircraft-af.md) | 照片 AF-S／AF-C 飞机识别，支持自动区域、宽区域及 C1／C2，附离线评估数据 |
 | [车辆 AF](docs/vehicle-af.md) | 照片 AF-S／AF-C 车辆识别，支持自动区域、宽区域及 C1／C2，附离线评估数据 |
@@ -85,6 +86,7 @@ macOS 用户可在本机[构建 Z7II Tools 和五个独立命令行工具](tools
 | [Viltrox 镜头元数据](docs/advanced-pixel-shift/LENS_METADATA.md) | 高级 DNG 为 Viltrox AF 35mm F1.2 LAB Z 和 AF 14mm F4.0 Air Z 写入规范镜头名称、LensInfo 及基于 Lensfun 的 DNG 操作码；可选设置 `lens_exif`「Viltrox lens name in NEF」（默认关闭）将 Exif 镜头名称写入 NEF。实验性功能。未经实机测试 |
 | [照片 3D LUT](docs/3d-lut.md) | 用 [Windows 转换器](releases/cube-to-lut.exe) 生成同名文件对，放入加载卡的 `LUT/`。L01–L16 支持 ISP 取景预览、256³ JPEG 直出、基础照片风格选择及强度调节 |
 | [胶片模拟](docs/film-simulation.md) | v0.41.0 新增。原厂优化校准和 3D LUT 的 JPEG 均可添加胶片颗粒，可调强度、粗细和中间调偏向 |
+| [柔光](docs/soft-glow.md) | v0.42.0 新增。可独立为 JPEG 添加黑柔或白柔，强度分弱、中、强三档 |
 | [风味灵活颜色](docs/flexible-color.md) | 在照片 i 菜单中预览加载卡上的 NP3 预设，使用独立的 B 插槽，开机恢复上次选择 |
 | [静音拍摄快门声音](docs/shutter-sound.md) | 从加载卡读取自定义 WAV，支持试听、五档音量和连拍播放设置 |
 
@@ -93,7 +95,7 @@ macOS 用户可在本机[构建 Z7II Tools 和五个独立命令行工具](tools
 | 功能 | 说明 |
 | --- | --- |
 | [构图辅助](docs/composition-reference.md) | 六格预览选图，支持从浏览器编辑上传，按键在照片取景中叠加参考图并可调整不透明度 |
-| [取景区域](docs/viewfinder-area.md) | LCD 和 EVF 支持七种照片取景遮幅，包括 65:24 XPAN，成片沿用原厂影像区域 |
+| [取景区域](docs/viewfinder-area.md) | LCD 和 EVF 支持七种照片取景遮幅，包括 65:24 XPAN。可开启图片裁切，让 JPEG 按所选画幅出图，并在 NEF 保存可撤销的裁切框 |
 | [星光视图](docs/starlight-view.md) | 在照片实时取景中提亮暗部，方便暗光构图 |
 | [照片拍摄加亮显示](docs/photo-highlights.md) | LCD 与取景器的独立照片斑马纹，支持两种图案和八档阈值 |
 | [曝光图表与水平仪](docs/histogram-horizon.md) | 照片取景和视频待机、录制可选直方图或亮度波形图。照片水平仪页支持图表同显 |
@@ -195,7 +197,7 @@ macOS 用户可在本机[构建 Z7II Tools 和五个独立命令行工具](tools
 
 ## AF 模型训练
 
-鸟类、飞机、车辆和人物的训练与数据增强脚本，附公开数据下载和离线评估说明。 [AF 模型训练](docs/af-model-training.md)
+鸟类、飞机、车辆、人物和猫狗的训练与数据增强脚本，附公开数据下载和离线评估说明。 [AF 模型训练](docs/af-model-training.md)
 
 ## 构建
 

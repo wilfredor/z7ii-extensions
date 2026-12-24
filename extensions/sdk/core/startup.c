@@ -19,6 +19,9 @@
 #include "graphics.h"
 #include "photo_status.h"
 #include "wireless.h"
+#include "host_version.h"
+#include "native_task.h"
+#include "slave_peer.h"
 
 static struct z72_menu_storage menu;
 
@@ -50,6 +53,19 @@ void z72_setup_menu_refresh_status(const struct z72_feature_setup *setup)
 }
 
 static int has_live_keys,has_live_idle;
+
+static void negotiate_slave_wake(void *unused)
+{
+    (void)unused;
+    /* R5 loads the companion after the main entry returns. A failed or missing
+     * companion must not leave a startup task polling for the rest of the boot. */
+    for (z72_u32 attempt=0;attempt<200u;++attempt) {
+        const volatile struct z72_slave_peer_header *header=z72_slave_peer_image();
+        if (header && (!z72_slave_peer_wake_supported(header) || z72_slave_peer_notify())) break;
+        if (attempt!=199u) ((void (*)(z72_u32))0x103dc539u)(100u);
+    }
+    for (;;) ((void (*)(void))0x101045f1u)(); /* tk_ext_tsk */
+}
 
 static z72_u32 dispatch_live_key(z72_u32 key,z72_u32 a,z72_u32 b,z72_u32 c)
 {
@@ -156,5 +172,11 @@ z72_u32 z72_main(const struct z72_api *api)
     }
     z72_live_update_hook_install(dispatch_live);
     z72_input_hook_install(dispatch_input);
+    if (z72_host_detect()==Z72_HOST_R5) {
+        static _Alignas(4) unsigned char descriptor[28];
+        static z72_u32 control[8];
+        const unsigned char *original=z72_native_task_template();
+        if (original) z72_native_task_start(original,descriptor,control,negotiate_slave_wake,2);
+    }
     return 0;
 }

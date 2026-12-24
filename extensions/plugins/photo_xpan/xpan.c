@@ -22,11 +22,12 @@ enum {
     VIEW_ORIGIN=0xb23cd1d0u, VIEW_END=0xb23cd1d4u,
     OSD_RAM_START=0xbd200000u, OSD_RAM_END=0xc3e00000u,
     MASTER_PAGE_TABLE=0xb2b74000u, UNCACHED_RAM_SECTION=0x14422u,
-    SHADE=0x81010101u
+    SHADE=0x81010101u,
+    MASK_BANDS=4
 };
 struct rect { u32 x0,y0,x1,y1; };
 struct viewport { u32 origin,end,extent; };
-struct backdrop { u32 address,size; struct rect mask[2]; };
+struct backdrop { u32 address,size; struct rect mask[MASK_BANDS]; };
 
 static const struct z72_inline_site osd_clear_site={
     .site=0x10635c34u,.original=0xfb14f554u,.continuation=0xbd30b009u,.island=0x100ffd28u
@@ -38,6 +39,9 @@ static u32 selected,activation,redraw_pending;
 static u32 restore_area;
 static int valid(u32 value) { return value<Z72_VIEW_COUNT; }
 static struct extension_settings_file config=Z72_EXTENSION_SETTINGS("XPANVIEW",0x314e5058u,valid);
+static u32 crop_enabled;
+static int valid_crop(u32 value) { return value<=1u; }
+static struct extension_settings_file crop_config=Z72_EXTENSION_SETTINGS("XPANCROP",0x31504358u,valid_crop);
 
 u32 z72_xpan_area(void) { return __atomic_load_n(&selected,__ATOMIC_ACQUIRE); }
 
@@ -135,7 +139,8 @@ static __attribute__((target("hwdiv"))) int viewport(u32 output,u32 size,struct 
     return 1;
 }
 
-static __attribute__((target("hwdiv"))) void bands(const struct viewport *view,u32 size,u32 area,struct rect mask[2])
+static __attribute__((target("hwdiv"))) void bands(const struct viewport *view,u32 size,u32 area,
+                                                  struct rect mask[MASK_BANDS])
 {
     static const unsigned char ratios[Z72_VIEW_COUNT][2]={
         [Z72_VIEW_XPAN]={65,24}, [Z72_VIEW_SQUARE]={1,1}, [Z72_VIEW_5_4]={5,4},
@@ -146,6 +151,18 @@ static __attribute__((target("hwdiv"))) void bands(const struct viewport *view,u
     const u32 x0=(u16)view->origin,x1=(u16)view->end,y0=view->origin>>16,y1=view->end>>16;
     const u32 left=x0*w/x_scale,right=(x1*w+x_scale/2u)/x_scale;
     const u32 top=y0*h/y_scale,bottom=(y1*h+y_scale/2u)/y_scale;
+    const u32 source_height=z72_xpan_live_source_height();
+    struct z72_aspect_crop window;
+    if (z72_aspect_crop(area,Z72_XPAN_SOURCE_WIDTH,source_height,&window)) {
+        const u32 sx=(window.left*(right-left)+Z72_XPAN_SOURCE_WIDTH/2u)/Z72_XPAN_SOURCE_WIDTH;
+        const u32 sy=(window.top*(bottom-top)+source_height/2u)/source_height;
+        mask[0]=(struct rect){left,top,right,top+sy};
+        mask[1]=(struct rect){left,bottom-sy,right,bottom};
+        mask[2]=(struct rect){left,top+sy,left+sx,bottom-sy};
+        mask[3]=(struct rect){right-sx,top+sy,right,bottom-sy};
+        return;
+    }
+    mask[2]=mask[3]=(struct rect){0};
     const u32 across=(x1-x0)*ratios[area][1],down=(y1-y0)*ratios[area][0];
     /* Fit the ratio inside the native photo viewport before projecting to the
      * OSD. Its horizontal and vertical pixel scales can differ. */
@@ -213,11 +230,26 @@ static int same_rect(const struct rect *a,const struct rect *b)
 
 static int visible_rect(const struct rect *r) { return r->x0<r->x1 && r->y0<r->y1; }
 
+static int visible_mask(const struct rect mask[MASK_BANDS])
+{
+    for (u32 i=0;i<MASK_BANDS;++i)
+        if (visible_rect(&mask[i])) return 1;
+    return 0;
+}
+
 static int has_backdrop(const volatile u32 *pixels,u32 width,const struct rect *mask)
 {
+    if (!visible_rect(mask)) return 0;
     const u32 y=(mask->y0+mask->y1)/2u,w=mask->x1-mask->x0;
     for (u32 i=1;i<=3;++i)
         if (pixels[y*width+mask->x0+w*i/4u]==SHADE) return 1;
+    return 0;
+}
+
+static int mask_drawn(const volatile u32 *pixels,u32 width,const struct rect mask[MASK_BANDS])
+{
+    for (u32 i=0;i<MASK_BANDS;++i)
+        if (has_backdrop(pixels,width,&mask[i])) return 1;
     return 0;
 }
 
@@ -281,7 +313,7 @@ static u32 draw(volatile u32 *message)
     const u32 area=z72_xpan_area();
     int paint=area!=Z72_VIEW_ORIGINAL && photo_live();
     u32 size=0;
-    struct rect mask[2];
+    struct rect mask[MASK_BANDS];
     const u32 address=active_canvas(&size);
     if (!address) return 0;
     const int scratch=address!=WORD(MAIN_OSD);
@@ -299,7 +331,7 @@ static u32 draw(volatile u32 *message)
         struct viewport view;
         if (!viewport(output,size,&view)) return 0;
         bands(&view,size,area,mask);
-        paint=visible_rect(&mask[0]);
+        paint=visible_mask(mask);
     }
     if (!paint && !last->address) return 0;
     const volatile u32 *source=(const volatile u32 *)message[5];
@@ -308,24 +340,25 @@ static u32 draw(volatile u32 *message)
     if (source[4] || source[5] || source[6] || x>=width || y>=height ||
         !w || !h || w>width-x || h>height-y) return 0;
     const struct rect clear={x,height-y-h,x+w,height-y};
-    const int erase=last->address && (!paint ||
-        !same_rect(&last->mask[0],&mask[0]) || !same_rect(&last->mask[1],&mask[1]));
+    int erase=last->address && !paint;
+    if (last->address && paint)
+        for (u32 i=0;i<MASK_BANDS;++i) erase|=!same_rect(&last->mask[i],&mask[i]);
     int seed=paint && (!last->address || erase);
-    struct rect dirty[2];
+    struct rect dirty[MASK_BANDS];
     int hit=0;
     if (paint) {
-        for (u32 i=0;i<2;++i) {
+        for (u32 i=0;i<MASK_BANDS;++i) {
             const struct rect *band=&mask[i];
             dirty[i]=(struct rect){larger(band->x0,clear.x0),larger(band->y0,clear.y0),
                 smaller(band->x1,clear.x1),smaller(band->y1,clear.y1)};
             hit|=visible_rect(&dirty[i]);
         }
         if (!seed)
-            seed=!has_backdrop(pixels,width,&mask[0]) && !has_backdrop(pixels,width,&mask[1]);
+            seed=!mask_drawn(pixels,width,mask);
         if (!hit && !seed && output!=Z72_LCD_OUTPUT) return 0;
     }
 
-    /* The first clear can be just one widget rectangle. Seed both entire bands
+    /* The first clear can be just one widget rectangle. Seed the whole mask
      * on the active canvas, preserving any widgets that have already painted. */
     u32 local[7]={message[0],message[1],message[2],(u32)z72_graphics_defer_completion,
                   message[4],message[5],0};
@@ -336,21 +369,24 @@ static u32 draw(volatile u32 *message)
     if (settled_output()!=output) goto complete;
     /* The LCD reference can clear the entire canvas for a widget update. */
     if (custom && paint && !seed)
-        seed=!has_backdrop(pixels,width,&mask[0]) && !has_backdrop(pixels,width,&mask[1]);
+        seed=!mask_drawn(pixels,width,mask);
     if (erase) {
-        shade_pixels(pixels,width,&last->mask[0],1);
-        shade_pixels(pixels,width,&last->mask[1],1);
+        for (u32 i=0;i<MASK_BANDS;++i)
+            if (visible_rect(&last->mask[i])) shade_pixels(pixels,width,&last->mask[i],1);
         last->address=0;
     }
     if (paint) {
-        for (u32 i=0;i<2;++i) {
+        for (u32 i=0;i<MASK_BANDS;++i) {
             const struct rect *box=seed ? &mask[i] : &dirty[i];
             if (visible_rect(box)) shade_pixels(pixels,width,box,0);
         }
     }
     __asm__ volatile("dsb sy" ::: "memory");
-    if (seed)
-        *last=(struct backdrop){address,size,{mask[0],mask[1]}};
+    if (seed) {
+        last->address=address;
+        last->size=size;
+        for (u32 i=0;i<MASK_BANDS;++i) last->mask[i]=mask[i];
+    }
 complete:
     message[6]=local[6];
     CALL(message[3],void,u32,u32)(0x42010062u,local[6]);
@@ -367,18 +403,18 @@ static u32 clear_osd(const void *request,u32 timeout)
     const u16 *dma=request;
     const u32 address=((const u32 *)request)[2],width=dma[1]/4u,height=dma[3];
     if (!osd_buffer(address)) return result;
-    struct rect mask[2];
+    struct rect mask[MASK_BANDS];
     struct viewport view;
     const u32 size=width|(height<<16);
     if (dma[0] || dma[1]!=dma[2] || (dma[1]&3u) || dma[6] || dma[7] ||
         !viewport(output,size,&view)) return result;
     bands(&view,size,area,mask);
-    if (!visible_rect(&mask[0])) return result;
+    if (!visible_mask(mask)) return result;
     volatile u32 *pixels=osd_pixels(address,size);
     if (!pixels) return result;
     /* Whole-canvas DMA clears bypass the queued graphics clear. At this call
      * site the GUI still owns its freshly cleared canvas. */
-    for (u32 i=0;i<2;++i)
+    for (u32 i=0;i<MASK_BANDS;++i)
         for (u32 y=mask[i].y0;y<mask[i].y1;++y)
             for (u32 x=mask[i].x0;x<mask[i].x1;++x)
                 pixels[y*width+x]=SHADE;
@@ -397,10 +433,13 @@ static void load(void)
 {
     const int area=extension_settings_select(&config);
     restore_area=area>0 ? (u32)area : Z72_VIEW_ORIGINAL;
+    __atomic_store_n(&crop_enabled,extension_settings_select(&crop_config)==1,__ATOMIC_RELEASE);
 }
 
 static void update(void)
 {
+    if (z72_xpan_jpeg_update())
+        __atomic_store_n(&redraw_pending,1,__ATOMIC_RELEASE);
     if (!restore_area && !__atomic_load_n(&redraw_pending,__ATOMIC_ACQUIRE)) return;
     const u32 output=settled_output();
     if (!output || !photo_live()) return;
@@ -441,7 +480,20 @@ int z72_xpan_save(u32 value)
     return 1;
 }
 
+int z72_xpan_crop_enabled(void) { return __atomic_load_n(&crop_enabled,__ATOMIC_ACQUIRE); }
+
+int z72_xpan_save_crop(u32 enabled)
+{
+    if (!valid_crop(enabled)) return 0;
+    if (enabled==(u32)z72_xpan_crop_enabled()) return 1;
+    if (!extension_settings_save(&crop_config,enabled)) return 0;
+    __atomic_store_n(&crop_enabled,enabled,__ATOMIC_RELEASE);
+    __atomic_store_n(&redraw_pending,1,__ATOMIC_RELEASE);
+    return 1;
+}
+
 __attribute__((visibility("hidden"))) const struct z72_feature z72_photo_xpan={
     .setup=&z72_xpan_menu,.load_settings=load,.after_live=update,.after_live_idle=update,
+    .before_card_peer=z72_xpan_nef_xmp_peer,
     .draw_content=draw
 };

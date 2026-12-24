@@ -281,6 +281,22 @@ static void delete_checked(void)
     replay(&state.favorites,&after,stock_delete_checked);
 }
 
+__attribute__((naked)) static void stock_create_widgets(const u32 *page __attribute__((unused)))
+{
+    __asm volatile("push.w {r4-r11,lr}\n ldr.w pc,1f\n .p2align 2\n 1: .word 0x10639a3b");
+}
+
+static void create_widgets(const u32 *page)
+{
+    if (enabled() && page[0]==(MAIN_PAGE<<16|2u) && page[10]==0xb1852f64u) {
+        /* The widget constructor copies titles before init_main rebuilds the
+         * native rows. Discard a canceled insertion before building them here. */
+        if (!state.scope) state.adding=0;
+        CALL(0x106982afu,void,void)();
+    }
+    stock_create_widgets(page);
+}
+
 static void init_main(const u32 *page)
 {
     if (!state.scope) {
@@ -314,6 +330,7 @@ static const struct {
     {{0x10697dd8u,0xf7a4b570u,0x4da2fa6au,0x100ffcc0u},(u32)rank},
     {{0x106974f6u,0xf240b5f0u,0x200237c4u,0x100ffcc8u},(u32)delete_one},
     {{0x10697cc0u,0xb08bb5f0u,0xf0364668u,0x100ffcd0u},(u32)delete_checked},
+    {{0x10639a36u,0x4ff0e92du,0x6a804606u,0x100ffce0u},(u32)create_widgets},
 };
 
 static int prepare_candidates(void)

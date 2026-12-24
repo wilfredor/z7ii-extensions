@@ -20,6 +20,7 @@ CORE = (
     "core/card_peer.c",
     "core/photo_capture_hooks.c",
     "core/subject_af.c",
+    "core/subject_af_face.c",
     "core/subject_af_peer.c",
     "core/nef_file.c",
     "core/reference_files.c",
@@ -85,6 +86,7 @@ FEATURES = {
         "flexible_color/shooting_menu.c", "flexible_color/lut_menu.c", "live_lut/full_master.c",
     ),
     "z72_film_simulation": ("flexible_color/film_menu.c", "live_lut/master_grain.c"),
+    "z72_soft_glow": ("flexible_color/glow_menu.c",),
     "z72_starlight_view": ("starlight_view/boost.c", "starlight_view/menu.c"),
     "z72_pixel_merge": ("pixel_merge/job.c", "pixel_merge/gallery.c", "pixel_merge/menu.c", "pixel_merge/output.c",
                         # ps_core (advanced DNG formats, see docs/advanced-pixel-shift/CAMERA_INTEGRATION.md)
@@ -114,7 +116,8 @@ FEATURES = {
     "z72_afc_feedback": ("afc_feedback/feedback.c", "afc_feedback/menu.c"),
     "z72_af_area_shortcut": ("af_area_shortcut/input.c", "af_area_shortcut/menu.c", "af_area_shortcut/settings.c"),
     "z72_f2_controls": ("f2_controls/controls.c", "f2_controls/native_input.c", "f2_controls/native_menu.c"),
-    "z72_photo_xpan": ("photo_xpan/xpan.c", "photo_xpan/menu.c"),
+    "z72_photo_xpan": ("photo_xpan/xpan.c", "photo_xpan/menu.c", "photo_xpan/jpeg.c",
+                       "photo_xpan/jpeg_playback.c", "photo_xpan/nef_xmp.c"),
     "z72_composition_reference": (
         "composition_reference/overlay.c", "composition_reference/menu.c",
         "composition_reference/picker.c", "composition_reference/settings.c",
@@ -128,6 +131,7 @@ FEATURES = {
     # Reacquisition consumes the live session published by subject_tracking.
     "z72_tracking_reacquire": ("tracking_reacquire/reacquire.c", "tracking_reacquire/menu.c"),
     "z72_people_af": ("people_af/people.c", "people_af/menu.c"),
+    "z72_pet_af": ("pet_af/pet.c", "pet_af/menu.c"),
     "z72_subject_shield": ("subject_shield/menu.c",),
     "z72_custom_wide_af": ("custom_wide_af/presets.c", "custom_wide_af/geometry.c",
                            "custom_wide_af/display.c", "custom_wide_af/menu.c"),
@@ -155,6 +159,7 @@ SLAVE_MODELS = (
     ("AIRCRAFT", "aircraft_af/detector.c", "z72_aircraft_af_infer"),
     ("VEHICLE", "vehicle_af/detect.c", "z72_vehicle_af_infer"),
     ("PEOPLE", "people_af/slave.c", "z72_people_af_infer"),
+    ("PET", "pet_af/head.c", "z72_pet_af_infer"),
 )
 
 def build_wireless(directory):
@@ -178,6 +183,8 @@ def build_wireless(directory):
 def build(*, defines=("Z72_BIRD_S4",)):
     sources = [SDK / name for name in CORE]
     sources.extend(EXTENSIONS / "plugins" / name for files in FEATURES.values() for name in files)
+    if "z72_photo_xpan" in FEATURES:
+        defines = (*defines, "Z72_PHOTO_XPAN")
     with tempfile.TemporaryDirectory(prefix="z72-feature-registry-") as temp:
         directory = Path(temp)
         if "z72_open_gate_playback" in FEATURES:
@@ -245,6 +252,9 @@ def build_slave(*, defines=("Z72_BIRD_S4",)):
         if "z72_flexible_color" in FEATURES:
             isp_sources = (plugins / "live_lut/direct_isp_slave.c", plugins / "live_lut/still_jpeg.c")
             defines = (*defines, "Z72_ISP_SLAVE_SERVICE")
+        if "z72_photo_xpan" in FEATURES:
+            isp_sources += (plugins / "photo_xpan/jpeg_slave.c",)
+            defines = (*defines, "Z72_PHOTO_XPAN")
         return module.build(SDK / "core/subject_af_slave.c", *(plugins / path for _, path, _ in SLAVE_MODELS),
                             registry, *isp_sources, slave=True, sdk_dir=SDK, include_dirs=(SDK / "core",),
                             defines=("Z72_SUBJECT_AF_SLAVE", *defines))

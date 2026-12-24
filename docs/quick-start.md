@@ -12,7 +12,7 @@
 
 装好兼容的宿主固件后，日常更新只需更换卡上模块。
 
-主模块支持 `1.70-r4` 和 `1.70-r5`。照片 3D LUT、胶片模拟，以及使用副 E6 的鸟类、飞机和车辆 AF，需要 `1.70-r5`。可在「设定菜单 → 自定义固件版本」查看已安装的宿主。 [双 E6 主体 AF](bird-af.md#v0320-双-expeed-6--dual-expeed-6)
+主模块支持 `1.70-r4` 和 `1.70-r5`。照片 3D LUT、胶片模拟，以及使用副 E6 的鸟类、飞机和车辆 AF，需要 `1.70-r5`。从 v0.42.0 起，实验性的增强动物识别也需要 `1.70-r5` 和配对主、副模块。可在「设定菜单 → 自定义固件版本」查看已安装的宿主。 [双 E6 主体 AF](bird-af.md#v0320-双-expeed-6--dual-expeed-6)
 
 ```mermaid
 flowchart TD
@@ -115,7 +115,7 @@ Back up your data, check the camera model, firmware version, and file checksums,
 
 Once a compatible host is installed, update the extensions by replacing the module on the memory card.
 
-The main module supports host firmware `1.70-r4` and `1.70-r5`. Photo 3D LUTs, Film simulation, and second-processor support for Bird, Aircraft, or Vehicle AF require `1.70-r5`. To check the installed host, open **Setup Menu → Custom firmware version**. [Dual EXPEED 6 subject AF](bird-af.md#v0320-双-expeed-6--dual-expeed-6)
+The main module supports host firmware `1.70-r4` and `1.70-r5`. Photo 3D LUTs, Film simulation, and second-processor support for Bird, Aircraft, or Vehicle AF require `1.70-r5`. Starting with v0.42.0, experimental Enhanced animal detection also requires `1.70-r5` and matching modules. To check the installed host, open **Setup Menu → Custom firmware version**. [Dual EXPEED 6 subject AF](bird-af.md#v0320-双-expeed-6--dual-expeed-6)
 
 ```mermaid
 flowchart TD

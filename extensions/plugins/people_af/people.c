@@ -3,7 +3,7 @@
 #include "subject_af.h"
 #include "subject_af_match.h"
 #include "diagnostics.h"
-#include "people_af_frame.h"
+#include "subject_af_face.h"
 #include "head_eyes.h"
 
 typedef z72_u32 u32;
@@ -11,18 +11,13 @@ typedef uint16_t u16;
 #define CALL(a,r,...) ((r (*)(__VA_ARGS__))(a))
 #define WORD(a) (*(volatile u32 *)(a))
 #define BYTE(a) (*(const volatile unsigned char *)(a))
-#define HALF(a) (*(const volatile u16 *)(a))
 #define LOAD(a) __atomic_load_n(&(a),__ATOMIC_ACQUIRE)
 #define STORE(a,v) __atomic_store_n(&(a),(v),__ATOMIC_RELEASE)
 #define INC(a) __atomic_add_fetch(&(a),1u,__ATOMIC_RELAXED)
 
 enum {
-    /* C 1.70: descriptor +8 -> matrix[0] -> task +0x14 -> stages[2].execute (+0x20). */
-    NATIVE_STAGE=0x10271bd5u, SLOT_200=0xb186b1acu, SLOT_203=0xb186bdacu,
-    FRAME_OWNER=0xb25ef020u, FLAG_EYES=0x40u,
-    RECORD_WORDS=28u, EYE_WORD=18u, EYE_STRIDE=5u,
-    CAPTURE_MS=65u, MAX_AGE_MS=180u, PATCH_SIDE=5u, PATCH_BYTES=PATCH_SIDE*PATCH_SIDE,
-    NATIVE_PEOPLE=1u
+    FLAG_EYES=0x40u, EYE_WORD=18u, EYE_STRIDE=5u,
+    CAPTURE_MS=65u, MAX_AGE_MS=180u, PATCH_SIDE=5u, PATCH_BYTES=PATCH_SIDE*PATCH_SIDE
 };
 enum { SNAPSHOT_IDLE, SNAPSHOT_FILLING, SNAPSHOT_READY, SNAPSHOT_BUSY };
 struct people_sample {
@@ -50,22 +45,11 @@ static u32 single_frames,head_runs,peer_hits,head_boxes,eye_boxes;
 
 static u32 property(u32 id) { return CALL(0x1063c7d5u,u32,u32)(id); }
 
-static u32 people_area(u32 focus)
-{
-    u32 menu=BYTE(0xb1824f0cu),playback=BYTE(0xb1828174u);
-    if (WORD(0xb25519b8u) || (menu>=1u && menu<=3u) || (playback>=1u && playback<=3u) ||
-        !z72_subject_af_focus_supported(focus)) return 0;
-    u32 area=property(Z72_SUBJECT_AF_AREA);
-    if (area!=Z72_SUBJECT_AF_AUTO && area!=Z72_SUBJECT_AF_WIDE) return 0;
-    u32 subject=property(area==Z72_SUBJECT_AF_WIDE ? Z72_SUBJECT_AF_WIDE_SUBJECT : Z72_SUBJECT_AF_AUTO_SUBJECT);
-    return subject==NATIVE_PEOPLE && !z72_subject_af_custom_mode() ? area : 0;
-}
-
 static int current(u32 epoch)
 {
     u32 focus=property(Z72_SUBJECT_AF_FOCUS);
     return epoch==people_af_enabled_epoch() && epoch && focus==snapshot.focus &&
-        people_area(focus)==snapshot.area;
+        z72_face_area(focus,Z72_FACE_PEOPLE)==snapshot.area;
 }
 
 static int box_valid(const struct face_hit *b)
@@ -341,7 +325,7 @@ static void apply(u32 job,const unsigned char *image,const struct people_sample 
         STORE(result_lock,0);
         return;
     }
-    volatile u16 *entry=(volatile u16 *)(job+0x1c8u);
+    volatile u16 *entry=(volatile u16 *)(job+Z72_FACE_ENTRIES);
     unsigned mask=0,width=from->box.width;
     if (sample->is_face) {
         const struct face_hit *a=&from->box,*b=&sample->box;
@@ -352,10 +336,7 @@ static void apply(u32 job,const unsigned char *image,const struct people_sample 
                 portrait_add(&result->eyes,b->width,sample->known_x,sample->known_y);
         width=b->width;
     } else {
-        for (unsigned i=0;i<RECORD_WORDS;++i) entry[i]=0;
-        entry[0]=(u16)((int)from->box.x+dx); entry[1]=(u16)((int)from->box.y+dy);
-        entry[2]=(u16)from->box.width; entry[3]=(u16)from->box.height;
-        entry[6]=1000u; entry[7]=1; entry[8]=1;
+        z72_face_write(job,(int)from->box.x+dx,(int)from->box.y+dy,from->box.width,from->box.height);
         INC(head_boxes);
         if (eye_stage) mask=result->mask;
     }
@@ -368,59 +349,48 @@ static void apply(u32 job,const unsigned char *image,const struct people_sample 
         INC(eye_boxes);
         if (mask!=3 && sample->known_x<0) INC(single_frames);
     }
-    if (!sample->is_face) WORD(job+0x1c4u)=1;
+    if (!sample->is_face) WORD(job+Z72_FACE_COUNT)=1;
     STORE(result_lock,0);
 }
 
-static u32 people_stage(u32 job)
+static void people_supplement(u32 job,u32 focus,u32 area)
 {
-    u32 native=CALL(NATIVE_STAGE,u32,u32)(job);
     u32 epoch=people_af_enabled_epoch();
-    if (!epoch) return native;
-    u32 focus=property(Z72_SUBJECT_AF_FOCUS),area=people_area(focus);
-    if (!area) return native;
-    u32 frame=WORD(job+0x180u),image=WORD(job+0xdcu);
+    if (!epoch) return;
     u32 kind=WORD(WORD(job+0x0cu)+4u);
-    if (people_af_frame(job,kind,frame,WORD(FRAME_OWNER),image,area)!=ASSOC_NO_RESULT)
-        return native;
-    u32 orientation=WORD(job+0x1b8u);
-    if (orientation>=8u || WORD(0xb186acc0u+4u*orientation)) return native;
-    u32 faces=WORD(job+0x1c4u);
-    if (faces>1) return native;
+    if (kind!=0x200u && kind!=0x203u) return;
+    u32 faces=WORD(job+Z72_FACE_COUNT);
+    if (faces>1) return;
     int eye_stage=(BYTE(job+0x1cu)&FLAG_EYES)!=0;
     struct people_sample sample={.epoch=epoch,.focus=focus,.area=area,
                                  .tick=z72_subject_af_tick(),.is_face=faces,.known_x=-1,.known_y=-1};
-    if (!z72_subject_af_roi_get(area,&sample.roi) ||
-        (area==Z72_SUBJECT_AF_WIDE &&
-         !z72_subject_af_contains(&sample.roi,HALF(job+0x19au),HALF(job+0x19cu)))) return native;
+    const unsigned char *image=z72_face_input(job,area,&sample.roi);
+    if (!image) return;
     if (faces) {
-        if (!eye_stage) return native;
-        const volatile u16 *entry=(const volatile u16 *)(job+0x1c8u);
+        if (!eye_stage) return;
+        const volatile u16 *entry=(const volatile u16 *)(job+Z72_FACE_ENTRIES);
         const volatile u16 *first=entry+EYE_WORD,*second=first+EYE_STRIDE;
-        if ((entry[4]&255u) || (has_eye(first) && has_eye(second))) return native;
+        if ((entry[4]&255u) || (has_eye(first) && has_eye(second))) return;
         sample.box=(struct face_hit){entry[0],entry[1],entry[2],entry[3],0};
-        if (!box_valid(&sample.box) || !z72_subject_af_contains(&sample.roi,sample.box.x,sample.box.y)) return native;
+        if (!box_valid(&sample.box) || !z72_subject_af_contains(&sample.roi,sample.box.x,sample.box.y)) return;
         if (has_eye(first) || has_eye(second)) {
             const volatile u16 *known=has_eye(first) ? first : second;
             sample.known_x=known[0]; sample.known_y=known[1];
         }
     }
-    apply(job,(const unsigned char *)image,&sample,eye_stage);
-    capture((const unsigned char *)image,&sample);
-    return native;
+    apply(job,image,&sample,eye_stage);
+    capture(image,&sample);
 }
 
 int people_af_ready(void)
 {
-    return WORD(SLOT_200)==NATIVE_STAGE && WORD(SLOT_203)==NATIVE_STAGE &&
-        WORD(0x10271bd4u)==0x4ff0e92du && WORD(0x10271bd8u)==0x68404604u;
+    return z72_face_stage_ready(Z72_FACE_PEOPLE);
 }
 
 void people_af_install(void)
 {
     if (!z72_subject_af_start_task(&task,2u,people_worker)) return;
-    STORE(WORD(SLOT_200),(u32)people_stage);
-    STORE(WORD(SLOT_203),(u32)people_stage);
+    z72_face_stage_register(Z72_FACE_PEOPLE,people_supplement);
 }
 
 static void collect(struct z72_diagnostic_log *log)

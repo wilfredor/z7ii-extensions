@@ -51,6 +51,15 @@ Starting with v0.33.1, you can keep your photo f2 assignments and turn on [Exten
 
 ## 版本更新 / Version history
 
+### v0.42.0
+
+- 修复照片 f2 中播放键与释放模式键互换后分配可能不生效，以及在释放模式选择页再次按播放键时误进入回放的问题。已通过 Z 7 II 实机验证。
+- Fixed the Playback and Release mode button swap in photo f2, including an issue where pressing the Playback button again while the release mode selector was open could start playback. Verified on a Z 7 II.
+- 修复删除键分配为「选择影像区域」时拨盘误调曝光、松键后调整界面可能停留的问题。已在 Z 7 II 上确认，按住删除键时前后拨盘都能切换画幅，松手后退出调整。 [#34](https://github.com/JKWTCN/z7ii-extensions/issues/34)
+- Fixed a Delete button issue where **Choose image area** could change exposure or stay active after release. Z 7 II testing confirmed that both command dials change the image area while the button is held and that the adjustment closes on release. [#34](https://github.com/JKWTCN/z7ii-extensions/issues/34)
+- 修复扩展按键分配为「我的菜单」或「访问我的菜单中的首项」时，在照片取景中按键无响应的问题。 [#37](https://github.com/JKWTCN/z7ii-extensions/issues/37)
+- Fixed **My Menu** and **Access top item in My Menu** assignments on extended buttons that failed to respond in photo live view. [#37](https://github.com/JKWTCN/z7ii-extensions/issues/37)
+
 ### v0.38.0
 
 - 上、下、左、右和 OK 可分别分配「按下」或「按住转拨盘」的功能。自定义在照片取景时生效。 [实机截图](#实机照片)

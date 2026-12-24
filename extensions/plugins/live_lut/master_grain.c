@@ -4,7 +4,12 @@
 #include "full_master.h"
 #include "full_copy.h"
 #include "film_grain.h"
+#include "film_glow.h"
 #include "slave_peer.h"
+#ifdef Z72_PHOTO_XPAN
+#include "../photo_xpan/jpeg_crop.h"
+#include "../photo_xpan/xpan.h"
+#endif
 
 typedef z72_u32 u32;
 #define WORD(a) (*(const volatile u32 *)(a))
@@ -15,7 +20,7 @@ typedef z72_u32 u32;
 enum { MAIN_JPEG=0x102b3363u, PAGE_TABLE=0xb2b74000u,
        MAX_WIDTH=8256, MAX_HEIGHT=5504, TILE_ROWS=32 };
 enum { IDLE, QUEUED, WORKING, DONE };
-enum { JPEG_IDLE, JPEG_PREPARING, JPEG_GRAINING, NOTICE_SLEEP_MS=8, NOTICE_POLLS=6 };
+enum { JPEG_IDLE, JPEG_PREPARING, JPEG_GRAINING, JPEG_GLOWING, NOTICE_SLEEP_MS=8, NOTICE_POLLS=6 };
 
 struct luma_surface { u32 address,width,height,pitch; int cached; };
 struct master_grain_tile {
@@ -24,14 +29,18 @@ struct master_grain_tile {
     _Alignas(64) unsigned char data[TILE_ROWS*MAX_WIDTH];
 };
 static struct master_grain_tile tiles[2];
+static struct film_glow glow_field;
 static _Alignas(64) unsigned char scratch[MAX_WIDTH];
 static u32 busy,notice_visible;
 static enum z72_inline_result hook=Z72_INLINE_BUSY;
 
 int full_master_grain_busy(void)
 {
-    return __atomic_load_n(&busy,__ATOMIC_ACQUIRE)==JPEG_GRAINING;
+    u32 activity=__atomic_load_n(&busy,__ATOMIC_ACQUIRE);
+    return activity==JPEG_GRAINING || activity==JPEG_GLOWING;
 }
+
+int full_master_glow_only(void) { return __atomic_load_n(&busy,__ATOMIC_ACQUIRE)==JPEG_GLOWING; }
 
 void full_master_grain_notice_visible(void)
 {
@@ -188,29 +197,44 @@ static u32 master_jpeg(u32 request)
                                              __ATOMIC_ACQUIRE,__ATOMIC_RELAXED)) {
         struct luma_surface surface;
         if(main_luma(request,&surface)) {
-            static u32 serial;
-            u32 amplitude=(2u<<(packed&255u))-1u;
-            struct film_grain grain={(++serial*0x85ebca6bu)|1u,amplitude*0x01010101u,
-                                     0,(packed>>8)&255u,(packed>>16)&255u};
+            u32 level=packed&255u;
+            struct glow_settings glow=glow_unpack(packed);
             __atomic_store_n(&notice_visible,0,__ATOMIC_RELAXED);
-            __atomic_store_n(&busy,JPEG_GRAINING,__ATOMIC_RELEASE);
+            __atomic_store_n(&busy,level ? JPEG_GRAINING : JPEG_GLOWING,__ATOMIC_RELEASE);
             /* Give the GUI a chance to run before the master encoder fills
              * its core with grain work. Always proceed if a native panel
              * keeps the notice hidden or the GUI does not get a turn. */
             u32 polls=0;
             for(;polls<NOTICE_POLLS && !__atomic_load_n(&notice_visible,__ATOMIC_ACQUIRE);++polls)
                 CALL(0x103dc539u,void,u32)(NOTICE_SLEEP_MS);
-            master_grain(&surface,grain,packed>>24);
+            if(glow.mode)
+                film_glow_apply(&glow_field,(void *)surface.address,surface.width,surface.height,
+                                surface.pitch,surface.cached,glow,scratch,copy_bytes,
+                                z72_slave_peer_invalidate,z72_slave_peer_clean);
+            if(level) {
+                static u32 serial;
+                u32 amplitude=(2u<<level)-1u;
+                struct film_grain grain={(++serial*0x85ebca6bu)|1u,amplitude*0x01010101u,
+                                         0,(packed>>8)&255u,(packed>>16)&255u};
+                master_grain(&surface,grain,(packed>>24)&3u);
+            }
+            __asm__ volatile("dsb sy" ::: "memory");
         }
         __atomic_store_n(&busy,JPEG_IDLE,__ATOMIC_RELEASE);
     }
+#ifdef Z72_PHOTO_XPAN
+    const u32 area=z72_xpan_capture_area();
+    if (area)
+        return z72_xpan_crop_jpeg(request,MAIN_JPEG,0xb1800000u,0xb5f00000u,area);
+#endif
     return CALL(MAIN_JPEG,u32,u32)(request);
 }
 
-void full_master_grain_install(void)
+int full_master_grain_install(void)
 {
     static const struct z72_inline_site site={
         .site=0x102c7948u,.original=0xfd0bf7ebu,.continuation=0x141cf8d4u,.island=0x100ffd30u
     };
     if(hook==Z72_INLINE_BUSY) hook=z72_inline_call_install(&site,(u32)master_jpeg);
+    return hook==Z72_INLINE_READY;
 }

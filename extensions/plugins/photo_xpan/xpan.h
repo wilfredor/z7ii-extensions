@@ -1,16 +1,20 @@
 /* SPDX-License-Identifier: MIT */
 #ifndef Z72_PHOTO_XPAN_H
 #define Z72_PHOTO_XPAN_H
+#include "aspect.h"
 #include "features.h"
-
-enum z72_viewfinder_area {
-    Z72_VIEW_ORIGINAL=0, Z72_VIEW_XPAN=1, /* Existing XPANVIEW.CFG values. */
-    Z72_VIEW_SQUARE, Z72_VIEW_5_4, Z72_VIEW_4_3, Z72_VIEW_16_9,
-    Z72_VIEW_2_1, Z72_VIEW_239_100, Z72_VIEW_COUNT
-};
 
 z72_u32 z72_xpan_area(void);
 int z72_xpan_save(z72_u32 value);
 extern __attribute__((visibility("hidden"))) const struct z72_feature_setup z72_xpan_menu;
+
+int z72_xpan_crop_enabled(void);
+int z72_xpan_save_crop(z72_u32 enabled);
+int z72_xpan_jpeg_update(void);
+z72_u32 z72_xpan_capture_area(void);
+z72_u32 z72_xpan_live_source_height(void);
+int z72_xpan_jpeg_playback_ready(void);
+int z72_xpan_nef_xmp_ready(void);
+void z72_xpan_nef_xmp_peer(z72_u32 event,z72_u32 packet);
 
 #endif

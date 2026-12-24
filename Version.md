@@ -8,19 +8,49 @@
 
 建议更新到 `1.70-r5`宿主, `1.70-r5`增加了对另外一颗 e6 的控制. [快速开始](https://github.com/JKWTCN/z7ii-extensions/blob/main/docs/quick-start.md)
 
-当前 v0.41.0 主模块支持 `1.70-r4` 和 `1.70-r5` 宿主。要使用照片 3D LUT、胶片模拟，或让鸟类、飞机、车辆 AF 和增强人脸识别使用副 E6，需使用 `1.70-r5`，并在同一卡根目录放置配对的 `Z72APP.BIN` 和 `Z72SLV.BIN`。 [快速开始](https://github.com/JKWTCN/z7ii-extensions/blob/main/docs/quick-start.md)
+当前 v0.42.0 主模块支持 `1.70-r4` 和 `1.70-r5` 宿主。要使用照片 3D LUT、胶片模拟、增强动物识别，或让鸟类、飞机、车辆 AF 和增强人脸识别使用副 E6，需使用 `1.70-r5`，并在同一卡根目录放置配对的 `Z72APP.BIN` 和 `Z72SLV.BIN`。 [快速开始](https://github.com/JKWTCN/z7ii-extensions/blob/main/docs/quick-start.md)
 
 USB 外接识别请下载 ZBridge。 [下载与连接说明](https://github.com/JKWTCN/z7ii-extensions/blob/main/docs/usb-external-af.md)
 
 We recommend updating to host firmware `1.70-r5`, which adds support for controlling the second EXPEED 6 processor. [Quick Start](https://github.com/JKWTCN/z7ii-extensions/blob/main/docs/quick-start.md#english)
 
-The v0.41.0 main module supports host firmware `1.70-r4` and `1.70-r5`. To use photo 3D LUTs or Film simulation, or to enable the second EXPEED 6 for Bird, Aircraft, Vehicle AF, or Enhanced face detection, use `1.70-r5` and place matching `Z72APP.BIN` and `Z72SLV.BIN` files in the root of the same card. [Quick Start](https://github.com/JKWTCN/z7ii-extensions/blob/main/docs/quick-start.md#english)
+The v0.42.0 main module supports host firmware `1.70-r4` and `1.70-r5`. To use photo 3D LUTs, Film simulation, or Enhanced animal detection, or to enable the second EXPEED 6 for Bird, Aircraft, Vehicle AF, or Enhanced face detection, use `1.70-r5` and place matching `Z72APP.BIN` and `Z72SLV.BIN` files in the root of the same card. [Quick Start](https://github.com/JKWTCN/z7ii-extensions/blob/main/docs/quick-start.md#english)
 
 For USB external recognition, install ZBridge. [Download and setup](https://github.com/JKWTCN/z7ii-extensions/blob/main/docs/usb-external-af.md#english)
 
 <!-- release-compatibility:end -->
 
 <!-- 将新版本放在宿主固件要求下方、已有版本上方，使用 `## vX.Y.Z` 或 `## vX.Y.Z-preview.N` 作为标题。 -->
+
+## v0.42.0
+
+- 新增实验性的「照片拍摄菜单 → 增强动物识别」，默认 OFF。使用 1.70-r5 和配对主、副模块时，副 E6 使用 #28 的 Q9 头部权重补检猫狗。已在 Z 7 II 上测得副核推理和往返耗时，补检带来的对焦收益待验证。 [增强动物识别](docs/enhanced-animal-detection.md)
+- Added experimental **Photo Shooting Menu → Enhanced animal detection**, off by default. With host 1.70-r5 and matching modules, the second EXPEED 6 runs the Q9 cat and dog head detector contributed in #28. Inference and round-trip timings were measured on a Z 7 II. Focusing benefits remain unverified. [Enhanced animal detection](docs/enhanced-animal-detection.md#english)
+- 赞美 [ADTouGou](https://github.com/ADTouGou) 贡献猫狗 AF 模型、Q9 定点权重及离线训练和回放工具。 [PR #28](https://github.com/JKWTCN/z7ii-extensions/pull/28)
+- Thanks to [ADTouGou](https://github.com/ADTouGou) for contributing the cat and dog AF models, Q9 weights, and offline training and replay tools. [PR #28](https://github.com/JKWTCN/z7ii-extensions/pull/28)
+
+- 「照片拍摄菜单 → 取景区域」新增「图片裁切」开关，默认 OFF。打开后，JPEG 按所选画幅裁切，NEF 保存可撤销的 XMP 裁切框，并保留原厂 RAW 像素和内嵌预览。取景区域选「原厂」时，右侧显示 `3:2`。七种画幅已通过 Z 7 II 实拍核对，Lightroom 可套用 NEF 裁切。 [取景区域](docs/viewfinder-area.md)
+- **Photo Shooting Menu → Viewfinder area** adds **Image crop**, off by default. When enabled, JPEGs are cropped to the selected ratio and NEF files carry a reversible XMP crop. NEF retains its Nikon RAW pixels and embedded previews. The right-hand value displays `3:2` for **Original**. All seven ratios were checked on a Z 7 II, and Lightroom applied the NEF crop. [Viewfinder area](docs/viewfinder-area.md#english)
+
+- 新增「照片拍摄菜单 → 柔光」。可独立使用黑柔或白柔，强度分弱、中、强三档，适用于 JPEG 和 NEF+JPEG 的 JPEG 主图。开启时使用单张，自拍每次拍一张。已通过 Z 7 II 实机验证。 [柔光](docs/soft-glow.md)
+- Added standalone **Soft glow** to the Photo Shooting Menu. Black mist and White mist have Weak, Medium, and Strong settings for the main JPEG in JPEG or NEF+JPEG capture. Soft glow uses single-frame release and limits the self-timer to one photo per countdown. Verified on a Z 7 II. [Soft glow](docs/soft-glow.md#english)
+
+- 风味灵活颜色新增 `filmic_fabio` 和 `vitalityfilm`（机内显示 `mangofilm`）的 NP3 校准。Z 7 II 复拍的平均 ΔE76 分别从 8.69 降至 2.67、从 6.52 降至 3.71。 [风味灵活颜色](docs/flexible-color.md#v0420)
+- Flexible Color adds verified NP3 calibrations for `filmic_fabio` and `vitalityfilm` (shown as `mangofilm` on the camera). Mean ΔE76 in Z 7 II retests fell from 8.69 to 2.67 and from 6.52 to 3.71, respectively. [Flexible Color](docs/flexible-color.md#v0420)
+
+- 开启胶片颗粒后，连拍切为单张，自拍每次拍一张。胶片颗粒、3D LUT 和柔光均停用后，相机在拍摄空闲时恢复原来的连拍档位和自拍张数。 [胶片模拟](docs/film-simulation.md)
+- Enabling film grain switches continuous release to single frame and limits the self-timer to one photo per countdown. When film grain, 3D LUTs, and Soft glow are all off, the camera restores the previous continuous release speed and self-timer shot count once capture is idle. [Film simulation](docs/film-simulation.md#english)
+- 修复冷启动后首次进入「我的菜单」时，收藏项偶尔显示「无法开始即时取景。请稍候。」的问题。已通过 Z 7 II 实机复测。 [我的菜单](docs/my-menu.md#v0420)
+- Fixed an issue where favorites could show “Unable to start live view. Please wait.” the first time My Menu was opened after a cold start. Verified on a Z 7 II. [My Menu](docs/my-menu.md#v0420)
+
+- 修复照片 f2 的删除键画幅快捷操作。按住删除键时，前后拨盘均可切换画幅，松手后退出。同时修复扩展按键调用「我的菜单」和「访问我的菜单中的首项」无响应的问题。 [照片 f2 按钮自定义](docs/f2-custom-controls.md#v0420)
+- Fixed the Delete button image-area shortcut in photo f2. Both command dials change the image area while Delete is held, and releasing it closes the adjustment. Also fixed extended buttons assigned to **My Menu** or **Access top item in My Menu**. [Photo f2 Custom controls](docs/f2-custom-controls.md#v0420)
+
+- 修复照片 f2 的播放键与释放模式键互换，包括在释放模式选择页再次按播放键时误进入回放的问题。已通过 Z 7 II 实机验证。 [照片 f2 按钮自定义](docs/f2-custom-controls.md#v0420)
+- Fixed the Playback and Release mode button swap in photo f2, including repeat presses of the Playback button in the release mode selector. Verified on a Z 7 II. [Photo f2 Custom controls](docs/f2-custom-controls.md#v0420)
+
+- 副 E6 共享任务改为按请求唤醒，取消配对模块的 5 ms 空闲轮询。自动待机恢复后的首次鸟类 AF 与 JPEG 3D LUT 出片已通过 Z 7 II 实机验证。请成对更新主、副模块。 [副 E6 按请求唤醒](docs/firmware-version.md#副-e6-按请求唤醒--second-expeed-6-on-demand-wake)
+- The second EXPEED 6's shared worker now wakes on demand, removing its 5 ms idle polling with matching modules. Bird AF on the first AF-ON press after standby and JPEG capture with a 3D LUT were verified on a Z 7 II. Update both modules together. [Second EXPEED 6 on-demand wake](docs/firmware-version.md#副-e6-按请求唤醒--second-expeed-6-on-demand-wake)
 
 ## v0.41.0
 

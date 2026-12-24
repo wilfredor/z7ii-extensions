@@ -1328,10 +1328,12 @@ static void cloud_jpeg_notice(void)
     u32 label=0;
     if(activity==FULL_JPEG_FILM || activity==FULL_JPEG_COMBINED)
         label=cloud_film_notice_label(activity==FULL_JPEG_COMBINED);
+    else if(activity==FULL_JPEG_GLOW || activity==FULL_JPEG_GLOW_COMBINED)
+        label=cloud_glow_notice_label(activity==FULL_JPEG_GLOW_COMBINED);
     else if(activity==FULL_JPEG_LUT || status==1 || (status==2 && (!last_error || now-last_error<2000)))
         label=lut_label+status;
     if(!label && !posted) return;
-    int master_notice=activity==FULL_JPEG_FILM && full_master_grain_busy();
+    int master_notice=(activity==FULL_JPEG_FILM || activity==FULL_JPEG_GLOW) && full_master_grain_busy();
     u32 menu=CLOUD_BYTE(0xb1824f0cu),playback=CLOUD_BYTE(0xb1828174u);
     int show=label && cloud_photo_mode() && !(menu>=1 && menu<=3) &&
              !(playback>=1 && playback<=3) && !cloud_picker_is_active();

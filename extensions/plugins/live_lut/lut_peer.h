@@ -14,7 +14,7 @@ enum {
 };
 
 enum { LUT_PEER_PROTOCOL=0x4c32375au,
-       LUT_PEER_VERSION=44,
+       LUT_PEER_VERSION=47,
        FULL_ROWS=16, FULL_WIDTH=8256, LUT_STRENGTH_MAX=10, LUT_WEIGHT_FULL=256 };
 
 static inline unsigned lut_strength_weight(unsigned step)
@@ -22,7 +22,8 @@ static inline unsigned lut_strength_weight(unsigned step)
     return (step*LUT_WEIGHT_FULL+LUT_STRENGTH_MAX/2)/LUT_STRENGTH_MAX;
 }
 /* Every nonzero state keeps the master from replacing the table. */
-enum { LUT_IDLE, LUT_CHECKING, LUT_GRADING, LUT_FILM_GRADING, LUT_COMBINED_GRADING };
+enum { LUT_IDLE, LUT_CHECKING, LUT_GRADING, LUT_FILM_GRADING, LUT_COMBINED_GRADING,
+       LUT_GLOW_GRADING, LUT_GLOW_COMBINED_GRADING };
 enum lut_jpeg_gate {
     LUT_JPEG_UNSEEN, LUT_JPEG_CONTEXT, LUT_JPEG_OUTPUT, LUT_JPEG_ALREADY_SUBMITTED,
     LUT_JPEG_MODE, LUT_JPEG_SURFACE, LUT_JPEG_GRADED
@@ -52,7 +53,7 @@ struct lut_peer {
         uint32_t enabled;
         uint32_t workers,generation,bytes,ticket,weight;
     } control;
-    /* Photo GUI publishes strength, size, bias and its worker mask in bytes 0–3. */
+    /* Grain strength, size and bias in bytes 0–2. Byte 3 holds the worker mask and glow settings. */
     _Alignas(64) uint32_t grain;
     _Alignas(64) uint32_t ready;
     _Alignas(64) uint32_t busy;
@@ -68,6 +69,10 @@ struct lut_peer {
     _Alignas(64) struct { uint32_t ticket,sent,seed,checksum; } stream;
     _Alignas(64) struct { uint32_t ticket,received,ready; } ack;
     _Alignas(64) unsigned char packed[2*RAW_CHUNK+255];
+#ifdef Z72_PHOTO_XPAN
+    _Alignas(64) uint32_t xpan_area;
+    _Alignas(64) uint32_t xpan_ready;
+#endif
 };
 
 /* The relocated mailbox only requires 64-byte alignment. Both address

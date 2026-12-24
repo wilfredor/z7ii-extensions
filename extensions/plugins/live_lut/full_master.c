@@ -9,6 +9,7 @@
 #include "extension_settings.h"
 #include "host_version.h"
 #include "full_pixels.h"
+#include "glow_settings.h"
 #include "direct64.h"
 #include "slave_peer.h"
 #include "shutter_input.h"
@@ -23,10 +24,11 @@ static u32 *table,*remote_table;
 static u32 candidate_bytes;
 static u32 enabled,worker_mask,loaded,requested,changing,selected;
 static u32 base_paused,lookup_wanted;
-static u32 grain_enabled;
+static u32 grain_enabled,glow_mode,glow_strength=GLOW_MEDIUM;
 static u32 grain_level=FILM_GRAIN_MEDIUM;
 static u32 grain_size=FILM_GRAIN_FINE,grain_bias=FILM_GRAIN_BIAS_DEFAULT;
-static u32 single_required,release_hook_ready,blocked_full_press;
+static u32 lut_selected,blocked_full_press;
+static enum z72_inline_result release_hook=Z72_INLINE_BUSY;
 enum { RELEASE_SINGLE=0, RELEASE_CONTINUOUS=1, RELEASE_TIMER=4, TIMER_SHOT_COUNT=0x111c };
 enum { SAVED_TIMER_COUNT, SAVED_BURST, SAVED_RELEASE_WORDS };
 static u32 saved_release[SAVED_RELEASE_WORDS],release_retry_after;
@@ -56,6 +58,17 @@ u32 full_grain_enabled(void)
 void full_set_grain(u32 value)
 {
     __atomic_store_n(&grain_enabled,value,__ATOMIC_RELEASE);
+}
+
+u32 full_glow_mode(void) { return __atomic_load_n(&glow_mode,__ATOMIC_ACQUIRE); }
+void full_set_glow_mode(u32 value) { __atomic_store_n(&glow_mode,value,__ATOMIC_RELEASE); }
+u32 full_glow_strength(void) { return __atomic_load_n(&glow_strength,__ATOMIC_ACQUIRE); }
+void full_set_glow_strength(u32 value) { __atomic_store_n(&glow_strength,value,__ATOMIC_RELEASE); }
+
+static u32 active_glow(void)
+{
+    u32 mode=full_glow_mode();
+    return mode ? (mode<<GLOW_MODE_SHIFT) | (full_glow_strength()<<GLOW_STRENGTH_SHIFT) : 0;
 }
 
 u32 full_grain_level(void)
@@ -88,9 +101,14 @@ __attribute__((naked,noinline)) static u32 native_release_write(u32 property,u32
     __asm__ volatile("push.w {r4-r8,lr}\n ldr.w pc,1f\n .p2align 2\n1: .word 0x103e37e1");
 }
 
+static int full_lut_selected(void)
+{
+    return __atomic_load_n(&lut_selected,__ATOMIC_ACQUIRE);
+}
+
 static int full_requires_single(void)
 {
-    return __atomic_load_n(&single_required,__ATOMIC_ACQUIRE) && cloud_photo_mode();
+    return (full_lut_selected() || full_grain_enabled() || full_glow_mode()) && cloud_photo_mode();
 }
 
 static u32 release_write(u32 property,u32 value)
@@ -104,6 +122,15 @@ static u32 release_write(u32 property,u32 value)
     return native_release_write(property,value);
 }
 
+static int install_release_hook(void)
+{
+    if (release_hook==Z72_INLINE_BUSY) {
+        if (!z72_shutter_input_ready() || !z72_shutter_input_install()) return 0;
+        release_hook=z72_inline_entry_install(&release_write_site,(u32)release_write);
+    }
+    return release_hook==Z72_INLINE_READY;
+}
+
 static int full_single_release(void)
 {
     u32 mode=z72_photo_property(Z72_PHOTO_RELEASE_MODE);
@@ -115,7 +142,7 @@ static int full_single_release(void)
 int full_guard_shutter(u32 callback)
 {
     enum { FULL_UP=0x1022aa25u, FULL_DOWN=0x1022aa5du };
-    /* Pair a blocked press with its release, even if the user exits the LUT. */
+    /* Pair a blocked press with its release across changes to the photo effects. */
     if (callback==FULL_UP) {
         int blocked=blocked_full_press;
         blocked_full_press=0;
@@ -488,6 +515,8 @@ static void assist(unsigned index)
 static void assist0(void *unused) { (void)unused; assist(0); }
 static void assist1(void *unused) { (void)unused; assist(1); }
 
+static int remote_wake_supported;
+
 static int connect_jpeg(void)
 {
     if(remote) return 1;
@@ -504,29 +533,43 @@ static int connect_jpeg(void)
     if(!peer || offset<64 || offset>Z72_SLAVE_MAX_IMAGE-sizeof(*peer)) return 0;
     z72_slave_peer_invalidate(&peer->ready,4);
     if(!peer->ready) return 0;
+    remote_wake_supported=directory->wake_command==Z72_SLAVE_WAKE_COMMAND;
     remote=peer;
     return 1;
 }
 
+#ifdef Z72_PHOTO_XPAN
+int full_xpan_jpeg_set(uint32_t area)
+{
+    if (!connect_jpeg()) return 0;
+    z72_slave_peer_invalidate(&remote->xpan_ready,sizeof(remote->xpan_ready));
+    if (!remote->xpan_ready) return 0;
+    __atomic_store_n(&remote->xpan_area,area,__ATOMIC_RELEASE);
+    z72_slave_peer_clean(&remote->xpan_area,sizeof(remote->xpan_area));
+    return 1;
+}
+#endif
+
 int full_grain_ready(void)
 {
-    return connect_jpeg();
+    return connect_jpeg() && install_release_hook();
 }
 
-/* Only the photo GUI writes these settings after startup, on their own
- * cache line. LUT changes and release restrictions use the LUT control. */
+/* Only the photo GUI writes these settings after startup, on their own cache line. */
 void full_update_grain(void)
 {
     static int attempted;
     u32 level=active_grain_level();
-    if(!remote && (!level || !connect_jpeg())) return;
+    u32 glow=active_glow();
+    if(!remote && (!(level || glow) || !connect_jpeg())) return;
+    if((level || glow) && release_hook!=Z72_INLINE_READY) return;
     if(level && !attempted) {
         start_workers();
         attempted=1;
     }
-    if(level) full_master_grain_install();
+    if(level || glow) full_master_grain_install();
     u32 workers=__atomic_load_n(&worker_mask,__ATOMIC_ACQUIRE);
-    u32 packed=level | (full_grain_size()<<8) | (full_grain_bias()<<16) | (workers<<24);
+    u32 packed=level | (full_grain_size()<<8) | (full_grain_bias()<<16) | (workers<<24) | glow;
     if(remote->grain==packed) return;
     __atomic_store_n(&remote->grain,packed,__ATOMIC_RELEASE);
     z72_slave_peer_clean(&remote->grain,sizeof(remote->grain));
@@ -534,13 +577,14 @@ void full_update_grain(void)
 
 uint32_t full_master_grain_settings(void)
 {
-    /* The alternate master encoder gets its own grain-only path.
+    /* The alternate master encoder gets its own luma effects path.
      * The existing LUT transaction still owns L-slot color processing. */
-    if(full_requires_single() && cloud_lut_strength()) return 0;
+    if(full_lut_selected() && cloud_photo_mode() && cloud_lut_strength()) return 0;
     u32 level=active_grain_level();
-    if(!level) return 0;
+    u32 glow=active_glow();
+    if(!level && !glow) return 0;
     return level | (full_grain_size()<<8) | (full_grain_bias()<<16) |
-           (__atomic_load_n(&worker_mask,__ATOMIC_ACQUIRE)<<24);
+           (__atomic_load_n(&worker_mask,__ATOMIC_ACQUIRE)<<24) | glow;
 }
 
 /* Validate every variable-length reference before either E6 uses the
@@ -619,7 +663,7 @@ int full_available(const char *filename)
 static void update_enabled(u32 paused)
 {
     int want=selected && selected==loaded;
-    __atomic_store_n(&single_required,want,__ATOMIC_RELEASE);
+    __atomic_store_n(&lut_selected,want,__ATOMIC_RELEASE);
     int photo=want && !changing && cloud_photo_mode();
     u32 active=photo && !paused && full_single_release();
     /* The worker and its peer lease can stay live while JPEG dispatch is paused. */
@@ -691,7 +735,7 @@ static int restore_release_property(u32 property,u32 value)
 
 static void restore_release(u32 count)
 {
-    if (full_requires_single() || __atomic_load_n(&enabled,__ATOMIC_ACQUIRE)) return;
+    if (full_requires_single() || __atomic_load_n(&enabled,__ATOMIC_ACQUIRE) || full_master_grain_busy()) return;
     if (remote) {
         z72_slave_peer_invalidate(&remote->busy,4);
         if (remote->busy!=LUT_IDLE) return;
@@ -699,7 +743,7 @@ static void restore_release(u32 count)
     u32 timer=saved_release[SAVED_TIMER_COUNT];
     if (timer && (!count || count>9 || (count==1 && !z72_photo_set_property(TIMER_SHOT_COUNT,timer)))) return;
     u32 burst=saved_release[SAVED_BURST];
-    /* Follow the stock release menu order, including a timer chosen within L. */
+    /* Clear any timer chosen while limited, following the stock release menu order. */
     if (burst && (!restore_release_property(Z72_PHOTO_SELF_TIMER,0) ||
                   !restore_release_property(Z72_PHOTO_RELEASE_MODE,RELEASE_CONTINUOUS) ||
                   !restore_release_property(Z72_PHOTO_CONTINUOUS_MODE,burst-1))) return;
@@ -711,6 +755,7 @@ void full_update_release(void)
 {
     int want=full_requires_single();
     if ((!want && !saved_release[SAVED_TIMER_COUNT] && !saved_release[SAVED_BURST]) || z72_photo_powering_off()) return;
+    if (want && !install_release_hook()) return;
     u32 count=z72_photo_property(TIMER_SHOT_COUNT);
     if (!want || count!=1 || !full_single_release()) {
         u32 (*pressed)(u32)=FN(0x1022cfa7u,u32,u32);
@@ -721,21 +766,24 @@ void full_update_release(void)
         }
         if (!limit_release(count)) return;
     }
-    if (__atomic_load_n(&enabled,__ATOMIC_ACQUIRE)) return;
+    if (!full_lut_selected() || __atomic_load_n(&enabled,__ATOMIC_ACQUIRE)) return;
     FN(0x103d5919u,void,u32 *)(cloud_style_mutex);
-    if (full_requires_single()) update_enabled(__atomic_load_n(&base_paused,__ATOMIC_ACQUIRE));
+    if (full_lut_selected() && cloud_photo_mode()) update_enabled(__atomic_load_n(&base_paused,__ATOMIC_ACQUIRE));
     FN(0x103d58fbu,void,u32 *)(cloud_style_mutex);
 }
 
 enum full_jpeg_activity full_jpeg_activity(void)
 {
+    if(full_master_glow_only()) return FULL_JPEG_GLOW;
     if(full_master_grain_busy()) return FULL_JPEG_FILM;
     int lut=__atomic_load_n(&enabled,__ATOMIC_ACQUIRE);
-    if(!remote || (!lut && !full_grain_enabled())) return FULL_JPEG_IDLE;
+    if(!remote || (!lut && !full_grain_enabled() && !full_glow_mode())) return FULL_JPEG_IDLE;
     z72_slave_peer_invalidate(&remote->busy,4);
     u32 busy=*(volatile u32 *)&remote->busy;
     if(busy==LUT_COMBINED_GRADING) return FULL_JPEG_COMBINED;
     if(busy==LUT_FILM_GRADING) return FULL_JPEG_FILM;
+    if(busy==LUT_GLOW_COMBINED_GRADING) return FULL_JPEG_GLOW_COMBINED;
+    if(busy==LUT_GLOW_GRADING) return FULL_JPEG_GLOW;
     return lut && busy==LUT_GRADING ? FULL_JPEG_LUT : FULL_JPEG_IDLE;
 }
 
@@ -748,6 +796,7 @@ static int reserve_table(void)
     if(!sequence) sequence=1;
     remote->reserve=sequence;
     z72_slave_peer_clean(&remote->reserve,4);
+    unsigned wake_attempts=remote_wake_supported ? 3u : 0;
     for(u32 i=0;i<100;++i) {
         z72_slave_peer_invalidate(&remote->allocation,sizeof(remote->allocation));
         u32 address=remote->allocation.address;
@@ -756,6 +805,10 @@ static int reserve_table(void)
             return remote_table!=0;
         }
         if(remote->allocation.sequence==sequence) return 0;
+        if(wake_attempts) {
+            --wake_attempts;
+            if(z72_slave_peer_notify()) wake_attempts=0;
+        }
         FN(0x103dc539u,void,u32)(5);
     }
     return 0;
@@ -780,13 +833,9 @@ int full_prepare(const char *filename,u32 hash,u32 slot)
     u32 empty=0;
     if(!remote || z72_photo_capture_owned(0) || !__atomic_compare_exchange_n(&requested,&empty,slot,0,
                                                __ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) return 0;
-    if(!release_hook_ready) {
-        if(!z72_shutter_input_ready() || !z72_shutter_input_install() ||
-           z72_inline_entry_install(&release_write_site,(u32)release_write)!=Z72_INLINE_READY) {
-            __atomic_store_n(&requested,0,__ATOMIC_RELEASE);
-            return 0;
-        }
-        release_hook_ready=1;
+    if(!install_release_hook()) {
+        __atomic_store_n(&requested,0,__ATOMIC_RELEASE);
+        return 0;
     }
     if(loaded==slot && remote->control.bytes!=RAW_BYTES) return 1;
     if(reserve_table()) {

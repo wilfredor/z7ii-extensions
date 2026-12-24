@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "f2_menu.h"
+#include "display_state.h"
 #include "extension_settings.h"
 #include "live_hooks.h"
 #include "menu_font.h"
@@ -11,7 +12,7 @@ typedef z72_u32 u32;
 enum {
     PLAY=1, RELEASE=2, PLAY_LABEL=0x3fd, RELEASE_LABEL=0x45f,
     PLAY_ICON=0x133a, RELEASE_ICON=0x1303, DELETE_ICON=0x186,
-    PLAY_MASK=2, RELEASE_MASK=0x08000000,
+    PLAY_MASK=2, DELETE_MASK=0x4000, RELEASE_MASK=0x08000000,
     R1_BUTTONS=7, NAV_RELEASE_SHIFT=16,
     UP_ICON=0xe7, DOWN_ICON=0xe5, LEFT_ICON=0xe6, RIGHT_ICON=0xe4, OK_ICON=0x691,
     REAR_COVER_IMAGE=Z72_F2_LEGACY_EXTRA_BUTTONS, RELEASE_BUTTON_IMAGE, NAV_HIGHLIGHT_IMAGE,
@@ -78,23 +79,59 @@ static const struct z72_f2_action play_action={
     .next=&release_action,.buttons=((1u<<Z72_F2_UP_BUTTON)-1u)&~3u
 };
 
+static int rear_shortcut_context(void)
+{
+    u32 menu=Z72_DISPLAY_BYTE(0xb1824f0cu),playback=Z72_DISPLAY_BYTE(0xb1828174u);
+    /* APPLV receives button reports independently of the live display state. */
+    return !Z72_DISPLAY_WORD(0xb25519b8u) && !Z72_DISPLAY_BYTE(0xb1821b18u) &&
+        Z72_DISPLAY_WORD(0xb202f728u)==0xb1821b1cu && !Z72_DISPLAY_WORD(0xb181dabcu) &&
+        !(menu>=1 && menu<=3) && !(playback>=1 && playback<=3);
+}
+
+static int release_mode_page(void)
+{
+    u32 app=Z72_DISPLAY_BYTE(0xb1821b18u),page=Z72_DISPLAY_BYTE(0xb20327b4u);
+    if (Z72_DISPLAY_WORD(0xb25519b8u) || page<0x2e || page>0x30) return 0;
+    /* Both the i-menu app and the adjustment app host the C 1.70 release pages. */
+    if (app==3 || app==4) return Z72_DISPLAY_WORD(0xb202f728u+4*app)==0xb1821a08u;
+    return (app==0x10 || app==0x11) && Z72_DISPLAY_WORD(0xb202f728u+4*app)==0xb1823430u;
+}
+
 static u32 route(u32 packet,u32 a,u32 b,u32 c)
 {
     static u32 nav_claimed;
-    if (!packet || !z72_f2_photo_context()) {
-        nav_claimed=0;
-        return Z72_INPUT_NATIVE(packet,a,b,c);
-    }
+    static u32 rear_bindings[2];
+    int shooting=packet && z72_f2_photo_context();
+    if (!shooting) nav_claimed=0;
+    if (!packet) return Z72_INPUT_NATIVE(packet,a,b,c);
     const u32 *source=(const u32 *)packet;
-    u32 held=0,previous=0,consumed=0,borrowed=z72_fn_borrowed();
+    u32 menu_delete=shooting ? z72_fn_menu_switches(packet) : 0;
+    u32 held=(menu_delete&1u) ? DELETE_MASK : 0;
+    u32 previous=(menu_delete&2u) ? DELETE_MASK : 0;
+    u32 borrowed=z72_fn_borrowed();
+    /* The dial task already received these edges. APPLV reads the stock
+     * Fn assignments and could use a borrowed edge to open My Menu. */
+    u32 consumed=z72_fn_dial_borrowed(borrowed);
+    int rear_context=shooting || rear_shortcut_context();
     for (u32 button=0;button<Z72_F2_BUTTONS;++button) {
-        if (borrowed&(1u<<button)) continue;
+        int rear=button==Z72_F2_PLAY_BUTTON || button==Z72_F2_RELEASE_BUTTON;
+        if ((!shooting && !rear) || (borrowed&(1u<<button))) continue;
         int down=z72_f2_held(packet,button),was_down=z72_f2_was_held(packet,button);
         if (!down && !was_down) continue;
-        if (button>=Z72_F2_NATIVE_BUTTONS && z72_f2_active_target(&z72_fn_action,button)) continue;
-        u32 bit=0;
-        if (play_target(button) && z72_f2_active_target(&play_action,button)) bit=PLAY_MASK;
-        else if (release_target(button) && z72_f2_active_target(&release_action,button)) bit=RELEASE_MASK;
+        u32 binding=button>=Z72_F2_NATIVE_BUTTONS ? z72_f2_active_target(&z72_fn_action,button) : 0;
+        int direct_play=(rear || button>=Z72_F2_UP_BUTTON) && binding==Z72_FN_PLAYBACK+1;
+        u32 bit=rear && was_down ? rear_bindings[button-Z72_F2_PLAY_BUTTON] : 0;
+        int shortcuts=!rear || rear_context;
+        if (rear ? z72_f2_pressed(packet,button) : !binding || direct_play) {
+            if (shortcuts && (direct_play || (play_target(button) && z72_f2_active_target(&play_action,button))))
+                bit=PLAY_MASK;
+            else if ((shortcuts || (button==Z72_F2_PLAY_BUTTON && release_mode_page())) &&
+                     release_target(button) && z72_f2_active_target(&release_action,button))
+                bit=RELEASE_MASK;
+        }
+        /* Deliver the matching release even if the press changed the app or display. */
+        if (rear) rear_bindings[button-Z72_F2_PLAY_BUTTON]=down ? bit : 0;
+        if (!bit && (!shooting || binding)) continue;
         int assigned=bit || (button>=Z72_F2_NATIVE_BUTTONS && z72_f2_has_assignment(button));
         if (button>=Z72_F2_UP_BUTTON) {
             u32 key=1u<<button;
@@ -109,7 +146,7 @@ static u32 route(u32 packet,u32 a,u32 b,u32 c)
         if (down) held|=bit;
         if (was_down) previous|=bit;
     }
-    if (!consumed) return Z72_INPUT_NATIVE(packet,a,b,c);
+    if (!consumed && !menu_delete) return Z72_INPUT_NATIVE(packet,a,b,c);
 
     /* 1053b44c copies 0x174 input bytes to the APPLV work packet. Run
      * observers on the physical input, then forward a private packet so

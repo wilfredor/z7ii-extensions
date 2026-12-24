@@ -106,5 +106,6 @@ extern const struct z72_feature_setup cloud_lut_menu;
 extern const struct z72_menu_font cloud_lut_font;
 void cloud_lut_load_settings(void);
 u32 cloud_film_notice_label(int combined);
+u32 cloud_glow_notice_label(int combined);
 
 #endif

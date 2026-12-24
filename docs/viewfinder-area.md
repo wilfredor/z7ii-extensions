@@ -1,20 +1,27 @@
 # 取景区域
 
-**照片拍摄菜单 → 取景区域**为后屏（LCD）和电子取景器（EVF）的照片实时取景提供居中遮幅。此功能列入 v0.41.0。
+**照片拍摄菜单 → 取景区域**为后屏（LCD）和电子取景器（EVF）的照片实时取景提供居中遮幅。
 
-进入菜单时，列表聚焦当前设置。选择 **原厂**（默认）可恢复原厂取景，也可以选择 **1:1、5:4、4:3、16:9、2:1、2.39:1 或 65:24 XPAN**。按 OK 保存。父菜单右侧显示 `--`。返回或取消时保留原设置。
+- **取景区域**可以选择 **原厂**（默认），或 **1:1、5:4、4:3、16:9、2:1、2.39:1、65:24 XPAN**。选择「原厂」时，右侧状态显示 `3:2`，实际取景沿用原厂「选择影像区域」。
+- **图片裁切**从 v0.42.0 起提供。默认 **OFF**，画幅只用于取景遮幅。设为 **ON** 时，JPEG 主图按取景画幅裁切，NEF 写入可重置的 XMP 裁切框，并保留原厂 RAW 像素和内嵌预览。Lightroom 可套用或重置此裁切。机内普通回放可能先显示原厂内嵌预览，放大独立 JPG 时可查看裁后的主图。
 
-JPEG、NEF 的尺寸和画幅，以及机内预览和回放，都沿用原厂「选择影像区域」的设置。
+进入任一子菜单时会聚焦当前选项。按 OK 保存，右侧状态随之刷新。返回或取消时保留原设置。图片裁切适用于原厂 FX 或 16:9 影像区域下的 JPEG L、NEF L，需使用 `1.70-r5` 宿主及同一卡上的配对主、副模块。
 
-设置保存在加载 `Z72APP.BIN` 的卡上。exFAT 使用 `EXTENSIONS/XPANVIEW.CFG`，FAT32 使用 `Z72EXT/XPANVIEW.CFG`。同一卡上的旧 XPAN 设置可继续使用。
+画幅与开关分别保存为 `XPANVIEW.CFG` 和 `XPANCROP.CFG`，位于加载 `Z72APP.BIN` 的卡上的 `EXTENSIONS/`（exFAT）或 `Z72EXT/`（FAT32）。同一卡上已保存的画幅设置可继续使用。
 
 ## 实机截图
 
 ### 菜单 / Menus
 
-| 照片拍摄菜单 / Photo Shooting Menu | 取景区域选项 / Viewfinder area options |
+设置页截图中，「取景区域」为原厂 `3:2`，「图片裁切」已手动开启。 The settings screenshot shows Nikon's original `3:2` framing with Image crop enabled.
+
+| 照片拍摄菜单 / Photo Shooting Menu | 取景区域设置 / Viewfinder area settings |
 | --- | --- |
-| <img src="images/viewfinder-area/shooting-menu.png" alt="取景区域菜单项，右侧显示两短横 / Viewfinder area highlighted in the Photo Shooting Menu" width="350"> | <img src="images/viewfinder-area/ratio-menu.png" alt="取景区域的原厂选项及七种画幅 / Viewfinder area list with Original selected and seven ratios" width="350"> |
+| <img src="images/viewfinder-area/shooting-menu-v0420.png" alt="照片拍摄菜单中的取景区域 / Viewfinder area highlighted in the Photo Shooting Menu" width="350"> | <img src="images/viewfinder-area/crop-settings.png" alt="取景区域显示 3:2，图片裁切显示 ON / Viewfinder area reads 3:2 and Image crop is set to ON" width="350"> |
+
+**取景区域选项 / Viewfinder area options**
+
+<img src="images/viewfinder-area/ratio-menu-v0420.png" alt="取景区域的原厂选项及七种画幅 / Viewfinder area list with Original selected and seven ratios" width="350">
 
 ### 取景画幅 / Framing ratios
 
@@ -30,12 +37,13 @@ JPEG、NEF 的尺寸和画幅，以及机内预览和回放，都沿用原厂「
 
 ## English
 
-**Photo Shooting Menu → Viewfinder area** adds a centered framing mask to photo live view on the rear monitor and EVF. This feature is part of v0.41.0.
+**Photo Shooting Menu → Viewfinder area** adds a centered framing mask to photo live view on the rear monitor and EVF.
 
-The menu opens on the current selection. Choose **Original** (default) to restore Nikon framing, or select **1:1, 5:4, 4:3, 16:9, 2:1, 2.39:1, or 65:24 XPAN**. Press OK to save. The parent menu displays `--`. Back and Cancel keep the previous selection.
+- **Viewfinder area** offers **Original** (default), **1:1, 5:4, 4:3, 16:9, 2:1, 2.39:1, and 65:24 XPAN**. The right-hand value reads `3:2` for Original, and Nikon's **Choose image area** governs the framing.
+- **Image crop** was added in v0.42.0 and defaults to **OFF**, limiting the framing mask to live view. With the switch **ON**, the main JPEG matches the selected framing and the NEF contains a reversible XMP crop. Nikon RAW pixels and embedded previews are preserved. Lightroom can apply or reset the crop. Standard camera playback may first show the Nikon embedded preview. Zoom into the standalone JPEG to view the cropped main image.
 
-Nikon's **Choose image area** setting continues to control JPEG and NEF dimensions and framing, in-camera previews, and playback.
+Each submenu opens on the saved selection. Press OK to save and refresh the value. Back and Cancel keep the previous selection. Image crop supports JPEG Large and NEF Large with Nikon FX or 16:9 image area. It requires host firmware `1.70-r5` and matching main and companion modules on the same card.
 
-The camera saves the setting on the card that loaded `Z72APP.BIN`, under `EXTENSIONS/XPANVIEW.CFG` on exFAT or `Z72EXT/XPANVIEW.CFG` on FAT32. Existing XPAN settings on that card carry over.
+The framing selection and switch are saved in `XPANVIEW.CFG` and `XPANCROP.CFG` on the card that loaded `Z72APP.BIN`, under `EXTENSIONS/` on exFAT or `Z72EXT/` on FAT32. Existing framing settings on that card carry over.
 
 See the [camera screenshots](#实机截图).

@@ -104,6 +104,17 @@ The table compares how the camera and NX Studio render version 0310 Flexible Col
 
 ## 版本更新 / Version history
 
+### v0.42.0
+
+[NP3 校准库](../extensions/plugins/flexible_color/calibration/Z72NPCAL.BIN)新增 `filmic_fabio.NP3` 和 `vitalityfilm.NP3`（机内显示 `mangofilm`），共 115 条记录。复拍时每张机内 JPEG 均与同次曝光的 NEF 在 NX Studio 中套用原始 NP3 后的显影结果对照。
+
+The [NP3 calibration library](../extensions/plugins/flexible_color/calibration/Z72NPCAL.BIN) adds `filmic_fabio.NP3` and `vitalityfilm.NP3` (shown as `mangofilm` on the camera), bringing the total to 115 records. Each Z 7 II JPEG was compared with the NEF from the same exposure developed in NX Studio using the original preset.
+
+| NP3 | 原拍 → 复拍 / Before → retest | 平均 / Mean ΔE76 | 第 95 百分位 / 95th percentile ΔE76 |
+| --- | --- | ---: | ---: |
+| `filmic_fabio.NP3` | DSC_6989 → DSC_6992 | 8.69 → 2.67 | 14.20 → 5.07 |
+| `vitalityfilm.NP3` | DSC_6990 → DSC_6991 | 6.52 → 3.71 | 12.40 → 8.20 |
+
 ### v0.39.3
 
 机身兼容的 0300 NP3 可以直接放在加载卡的 `CUSTOMPC` 中，从 B 槽选用。相机沿用原厂参数和自定义曲线，机内 C 槽保持独立。0310 灵活色彩新增对非全范围输入曲线的支持，保留原采样位置和端点。已在 Z 7II 实机确认 0300 的 `KODAK TRI-X 400` 和 `FUJI PROVIA 100F` 均可显示、选用、取景和直出，`filmic_fabio.NP3` 和原有 C 槽也通过回归。

@@ -61,6 +61,10 @@ python -B "$t/validate_eye.py" "$data/CUB_200_2011" "$run/eye" --joint "$run/sca
 
 飞机使用 FGVC-Aircraft、KI4Flight 和 MBAOD。车辆使用 CompCars、Stanford Cars 和 MBAOD。训练说明列出数据准备、增强、权重导出及 Q9 定点回放命令。 Both workflows include data preparation, augmentation, weight export, and Q9 replay. [飞机训练 / Aircraft](../tools/aircraft_af/README.md) · [车辆训练 / Vehicles](../tools/vehicle_detector/README.md)
 
+## 宠物（猫狗）/ Pets (cats and dogs)
+
+猫狗检测沿用鸟类粗检网络 `Detector(False)`，支持整身框（`--target body`）与头部框（`--target head`）独立训练。公开数据源覆盖 Oxford-IIIT Pet、Stanford Dogs、Tsinghua Dogs（GitHub）以及用于正样本和负背景校准的 COCO 2017。 [宠物训练 / Pets](../tools/pet_af/README.md)
+
 ## 人物 / People
 
 使用 CrowdHuman 训练独立人头模型，使用 WIDER FACE 训练独立人脸和眼点模型，眼点需要 RetinaFace 关键点。脚本内包含裁切、翻转和曝光增强。这里的输出用于独立模型的离线比较。发布版使用另行训练并经低照度校准的联合头脸 FPN。

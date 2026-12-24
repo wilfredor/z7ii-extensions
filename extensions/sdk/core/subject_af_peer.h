@@ -7,16 +7,20 @@
 #define Z72_SUBJECT_AF_PEER_PROTOCOL 0x46414442u
 #define Z72_SUBJECT_AF_TIMING_TAG 0x324d5441u
 enum { Z72_SUBJECT_AF_COUNTER_MHZ=48 };
-enum { Z72_SUBJECT_AF_PEER_BIRD_V1=1u, Z72_SUBJECT_AF_PEER_V2=2u, Z72_SUBJECT_AF_PEER_VERSION=3u };
+enum {
+    Z72_SUBJECT_AF_PEER_BIRD_V1=1u, Z72_SUBJECT_AF_PEER_V2=2u,
+    Z72_SUBJECT_AF_PEER_PEOPLE_V3=3u, Z72_SUBJECT_AF_PEER_PET_V4=4u,
+    Z72_SUBJECT_AF_PEER_VERSION=Z72_SUBJECT_AF_PEER_PET_V4
+};
 
 enum z72_subject_af_model {
     Z72_SUBJECT_AF_LOCAL, Z72_SUBJECT_AF_BIRD, Z72_SUBJECT_AF_AIRCRAFT, Z72_SUBJECT_AF_VEHICLE,
-    Z72_SUBJECT_AF_PEOPLE, Z72_SUBJECT_AF_MODEL_COUNT
+    Z72_SUBJECT_AF_PEOPLE, Z72_SUBJECT_AF_PET, Z72_SUBJECT_AF_MODEL_COUNT
 };
 
 static inline int z72_subject_af_has_inference_timing(enum z72_subject_af_model model)
 {
-    return model==Z72_SUBJECT_AF_AIRCRAFT || model==Z72_SUBJECT_AF_VEHICLE;
+    return model==Z72_SUBJECT_AF_AIRCRAFT || model==Z72_SUBJECT_AF_VEHICLE || model==Z72_SUBJECT_AF_PET;
 }
 
 struct z72_subject_af_peer_request {
@@ -49,7 +53,7 @@ struct z72_subject_af_peer_reply {
     struct z72_subject_af_work work;
 #endif
     /* Optional telemetry in the unused reply cache line tail. Legacy peers
-     * leave the tag unset. Only aircraft and vehicle replies publish it. */
+     * and untimed models leave the tag unset. */
     uint32_t inference_ticks,inference_tag;
 };
 _Static_assert(sizeof(struct z72_subject_af_peer_reply)<=64,"AF reply must fit one cache line");
@@ -72,6 +76,7 @@ extern __attribute__((visibility("hidden"))) z72_subject_af_infer *const
     z72_subject_af_slave_models[Z72_SUBJECT_AF_MODEL_COUNT];
 
 struct z72_subject_af_detector;
+struct z72_diagnostic_log;
 int z72_subject_af_bird_peer_ready(void);
 /* Worker-only. Returns -1 if the companion or requested model is unavailable. */
 int z72_subject_af_peer_infer_with_data(enum z72_subject_af_model model,const unsigned char *frame,
@@ -86,5 +91,9 @@ static inline int z72_subject_af_peer_infer(enum z72_subject_af_model model,cons
 int z72_subject_af_run_detector(const struct z72_subject_af_detector *detector,const unsigned char *frame,
                                 const struct z72_subject_af_roi *roi,uint32_t epoch,uint32_t source_tick,
                                 struct z72_subject_af_hit *hit);
+/* The pet worker runs the model on the companion. -1 means no result to consume. */
+int z72_pet_af_peer_infer(const unsigned char *frame,const struct z72_subject_af_roi *roi,
+                         uint32_t epoch,int (*current)(uint32_t),struct z72_subject_af_hit *hit);
+void z72_pet_af_peer_timing(struct z72_diagnostic_log *log);
 
 #endif
