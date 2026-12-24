@@ -6,7 +6,8 @@
  *  1. Every frame of a 4 and 16-shot series at its nominal position, on scenes with detail in
  *     every direction, straight edges and stripes at several angles, plain noise and a
  *     brightness change: no frame may be reported.
- *  2. The same frames one to three raw pixels away: all reported on a textured scene, and on
+ *  2. The same with the right 3/8 of the picture moved, as by a curtain: none reported.
+ *  3. The same frames one to three raw pixels away: all reported on a textured scene, and on
  *     straight edges when the shift crosses them.
  */
 #include <math.h>
@@ -26,6 +27,7 @@ enum { MERGE_RAW_WIDTH = 8288, MERGE_LEFT = 16, MERGE_TOP = 8, MERGE_ROWS = 8 };
 
 enum scene { TEXTURE, SOFT, EDGES, STRIPES, FLAT, ROOFLINE };
 struct view { enum scene scene; double angle, noise, gain; };
+static double curtain;   /* how far the right 3/8 of the picture moved, raw px */
 
 static uint64_t rng = 88172645463325252ull;
 static double uniform(void)
@@ -85,7 +87,8 @@ static void band(const struct view *v, unsigned b, double ox, double oy, int is_
         for (int n = 0; n < MERGE_PLACE_POINTS; ++n)
             for (int k = -6; k <= 6; ++k) {
                 int c = MERGE_LEFT + 17 + 32 * n + k;
-                double s = radiance(v, c - ox, MERGE_TOP + (int)b * MERGE_ROWS + r - oy);
+                double cx = !is_reference && n >= MERGE_PLACE_POINTS * 5 / 8 ? curtain : 0;
+                double s = radiance(v, c - ox - cx, MERGE_TOP + (int)b * MERGE_ROWS + r - oy);
                 if (!((r + c) & 1)) s *= r & 1 ? 0.7 : 0.5;   /* RGGB, a warm grey */
                 s = s * (is_reference ? 1 : v->gain) + v->noise * gaussian();
                 raw[r * MERGE_RAW_WIDTH + c] = (unsigned short)(s < 0 ? 0 : s > 16383 ? 16383 : s);
@@ -125,7 +128,7 @@ int main(void)
     unsigned bad = 0;
     for (unsigned s = 0; s < sizeof scenes / sizeof *scenes; ++s) {
         const struct view *v = &scenes[s].v;
-        unsigned alarms = 0, frames = 0, missed = 0, moved = 0;
+        unsigned alarms = 0, moving = 0, frames = 0, missed = 0, moved = 0;
         take_reference(v);
         for (unsigned scale = 1; scale <= 2; ++scale)
             for (unsigned f = 1; f < (scale == 2 ? 16u : 4u); ++f) {
@@ -133,6 +136,9 @@ int main(void)
                 struct merge_offset nominal = merge_nominal_offset(&plan);
                 ++frames;
                 alarms += (unsigned)displaced(v, nominal, 0, 0);
+                curtain = f & 1 ? 1 : -1.5;
+                moving += (unsigned)displaced(v, nominal, 0, 0);
+                curtain = 0;
                 const int vertical = v->scene == EDGES && v->angle == 0, horizontal = v->scene == EDGES && v->angle > 1.5;
                 if (scale == 1 || (s && !vertical && !horizontal)) continue;
                 for (unsigned e = 0; e < sizeof errors / sizeof *errors; ++e) {
@@ -141,9 +147,9 @@ int main(void)
                     missed += !displaced(v, nominal, errors[e][0], errors[e][1]);
                 }
             }
-        printf("%-24s in place: %u of %u reported; displaced: %u of %u missed\n", scenes[s].name, alarms,
-               frames, missed, moved);
-        bad += alarms + missed;
+        printf("%-24s in place: %u, with a curtain: %u of %u reported; displaced: %u of %u missed\n", scenes[s].name, alarms,
+               moving, frames, missed, moved);
+        bad += alarms + moving + missed;
     }
     printf(bad ? "FAILED\n" : "OK\n");
     return bad != 0;

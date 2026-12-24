@@ -4,7 +4,7 @@
  * the reference greens are compared with the frame at the nominal position and one raw pixel
  * around it. A frame that matches clearly better elsewhere was not where the merge puts it. */
 enum {
-    MERGE_PLACES=9, MERGE_PLACE_NOMINAL=4, MERGE_PLACE_SAMPLES_LOG2=11, MERGE_PLACE_TILES=3,
+    MERGE_PLACES=9, MERGE_PLACE_NOMINAL=4, MERGE_PLACE_SAMPLES_LOG2=11, MERGE_PLACE_TILES=5,
     MERGE_PLACE_POINTS=MERGE_PROBE_TILES*MERGE_PROBE_POINTS, MERGE_PLACE_ROWS=2,
     MERGE_PLACE_BAND=MERGE_PLACE_ROWS*MERGE_PLACE_POINTS
 };
@@ -78,5 +78,7 @@ static int merge_place_displaced(void)
         displaced+=nominal>other+(other>>3);
         placed+=other>nominal+(nominal>>3);
     }
+    /* A displaced frame moves everywhere. A curtain or a tree that moves can fill a third of
+     * the picture, so more than half of its width must agree. */
     return displaced>=MERGE_PLACE_TILES && displaced>placed;
 }

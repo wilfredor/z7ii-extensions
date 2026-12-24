@@ -1154,7 +1154,15 @@ The filter must answer alike on a green site and beside it: a first version that
 reported good series of straight edges. `tests/test_placement.c` covers edges and stripes at
 several angles, noise, a brightness change and displaced frames.
 
-It is a notice; the file is saved and its pixels do not change. Not run on real series.
+First series on a camera (2026-12-24, sixteen shots, 14 mm, f/8, 2 s, ISO 64, indoors): the
+sensor reached all sixteen positions, 0.15 px or less from the plan by the desktop alignment,
+and the DNG has the same pixels as the host run of the same code. The notice said 8 of 16,
+wrongly: a curtain on the right third of the picture had moved, and three of the eight columns
+were enough. Now five are needed. That series gives 16 of 16, and the displaced handheld
+series above are still reported, with all eight columns.
+
+It is a notice; the file is saved and its pixels do not change. In a dim or plain scene few
+columns can tell, and then a displaced frame is not reported.
 
 ### F19. A lost position command ends the series (medium, fixed 2026-12-23)
 
@@ -1187,7 +1195,7 @@ sizes cannot be merged.
 step error from about 0.08 to 0.019 px (`docs/pixel-shift-measurements.md`). To be tried
 with 32 on a camera.
 
-### F23. The measured shift of the standard formats comes out short (to be confirmed on a camera, open)
+### F23. The measured shift of the standard formats comes out short (confirmed on a camera, open)
 
 `alignment.h`, `merge_fit_tile_scaled` solves the shift from gradients of the noisy samples,
 which pulls it toward zero. In a synthetic series from a sample NEF at base ISO, a shift of
@@ -1195,7 +1203,11 @@ which pulls it toward zero. In a synthetic series from a sample NEF at base ISO,
 half a pixel of the nominal one it replaces it, so a frame that was in place is merged up to
 half a pixel off. The advanced formats use another alignment and are not affected.
 
-Action: compare with a real sixteen-shot series before changing it.
+In the camera series of 2026-12-24 it accepted a value for one frame of fifteen: (-0.06, +0.06) px
+where the desktop alignment measures (+0.03, +0.52) and the plan is (0, +0.5). That frame was
+merged almost half a pixel off; the others used the plan, which was right to 0.15 px.
+
+Action: replace the estimator, or use the plan alone, and compare on that series.
 
 ## 5. Camera safety notes
 

@@ -37,7 +37,7 @@ Two rows were added to the merge **Output format** page, after the four legacy f
 - The standard formats (TIF, NEFX, JPEG, DNG) merge every frame. Before that,
   `pixel_merge/placement.h` compares each frame with the first one at its nominal position and
   at the eight positions one raw pixel around it, in the bands already read for the alignment.
-  A frame that matches clearly better elsewhere in at least three of the eight columns counts
+  A frame that matches clearly better elsewhere in at least five of the eight columns counts
   as displaced, and the result screen shows "Saved, some frames misplaced" with `placed/N`.
   With little texture or much noise it stays silent.
 - Robustness checks, each with its own result label (all formats unless noted):
