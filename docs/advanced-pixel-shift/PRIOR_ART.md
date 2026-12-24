@@ -2,7 +2,7 @@
 
 ## 1. Purpose and method
 
-This document records a source-level study of eight external projects that
+This document records a source-level study of ten external projects that
 touch the advanced pixel-shift pipeline for the Nikon Z 7II: NEF decoding,
 noise modelling, frame alignment, multi-frame merging, highlight handling,
 DNG writing with OpcodeList3 lens opcodes, and camera-side module constraints.
@@ -82,6 +82,8 @@ Examined versions:
 | Adobe DNG SDK | DNG SDK License Agreement (permissive, not MIT); DNG spec patent licence | No (notices and Adobe terms would travel) | Reference; `dng_validate` as conformance oracle |
 | ExifTool | Same terms as Perl (Artistic or GPL); GPL-3 LICENSE file | No | Reference and validation oracle for NEF metadata and lens blocks |
 | Aspeculum | MIT | Yes, but there is no code | Reference only for camera-side constraints and recovery facts |
+| WonderLantern Z 5 | MIT with Commons Clause and extra terms | No | Ideas only, written independently: resend a lost position, report a failed series |
+| z5-sapp-rescue | MIT for the documents and offline tools | No camera-side program is published | Reference only; not usable on a Z 7II today |
 
 No external code is present in the repository today. A grep for OpenCV,
 Intel License and Willow Garage notices finds nothing, and the existing
@@ -645,6 +647,45 @@ Components (all `@85d2f44`):
   `xioi/z6iifw_patch` has two GPL-3.0 files. Relevant to the emulation
   work. Decision: **reference only**.
 
+### 3.9 WonderLantern Z 5 (pixel shift)
+
+Read on 2026-12-23 `@a2ef69a`, after the v0.42.0 merge. Nothing of it was run. Licence:
+MIT with the Commons Clause and extra terms (`LICENSE`), so no code can enter this
+repository; only general techniques are considered.
+
+- **24-shot mode.** `src/card_module/pxs_capture.inc:506-533`: four sub-pixel phases of
+  the four-position square (16 distinct positions) plus one phase shot twice more. The
+  16-shot series here already covers the same 16 positions, so 24 shots would add no new
+  sample, only about 1.8 dB less noise than 16; 32 shots give 3 dB with even coverage.
+  Its "96 MP" is the 2x grid of a 24 MP sensor. Decision: **not useful**.
+- **Merge.** Translation only, drizzle with bilinear weights, integer 14-bit means. No
+  brightness equalisation, motion handling, noise model or lens correction was found. It
+  merges with the measured shifts, because the sensor of the Z 5 did not land where it was
+  told (`pxs_hires.inc:231-232`). Decision: **not useful**; the measured shift is already
+  used here when it is near the nominal one (F18).
+- **Capture.** The position command is sent again, up to four times, when the camera
+  drops it (`pxs_capture.inc:1331-1365`), and a failed series shows a code with the shot
+  number. Decision: **independent reimplementation** (F19, F20).
+- **E31.** Their code for a rejected release; one cause was a shot count of zero in the
+  remote-control session they shoot through. The capture here does not use that path.
+
+### 3.10 z5-sapp-rescue
+
+Read on 2026-12-23 `@e361fcb`. Its author reports restoring, from a card and without
+opening the camera, a Z 5 whose main firmware had been damaged on purpose. The camera-side
+program is not published and the result was not checked here.
+
+The method needs an intact boot loader with a card path, the firmware of the sub-processor
+that watches the buttons, and addresses and identifiers of that model. None of them is
+known for the Z 7II: the boot loader is not part of Nikon's update package, and no member
+of the package mentions such a path. The Z 7II also has a second EXPEED 6, which the
+method does not cover. Decision: **reference only**; a camera that cannot reach its menus
+is a case for service (section 5).
+
+Possible work without any risk for a camera: look in the sub-processor image of the
+package for a start-up key combination, and run the update in the emulator to log which
+flash ranges it writes.
+
 ## 4. Findings that affect the current implementation
 
 Severity is the estimated effect on Z 7II output or camera stability. Items
@@ -1086,6 +1127,43 @@ checked by `extensions/tools/module.py:14, 78-79`) and the output drive
 (`output.c:527` is replaced by the source NEF drive at `output.c:545-546`)
 were checked and are fine. The cortex-a7 slave and cortex-a9 master targets
 (`tools/build_slave.py:38`, `tools/build.py:74`) match `DESIGN.md:21-23`.
+
+### F18. The standard formats fall back to the nominal shift without a warning (high for a displaced series, open)
+
+`output.c`, `merge_align`: each frame starts from `merge_nominal` and takes the measured
+shift only when `merge_select_fit` finds it within half a pixel of the nominal one. If the
+sensor landed far away, TIF, NEFX, JPEG and DNG are merged at the nominal position, the
+result shows ghosts and the menu says it was saved. The advanced formats do report frames
+that did not align. Upstream issue 7 describes such series (about three times the expected
+shift) with an early version.
+
+Action: count the frames that fell back and say so in the final message. A frame with
+little texture also falls back, so this must be a notice, not an error.
+
+### F19. A lost position command ends the series (medium, open)
+
+`capture.c`, `pixel_capture_grid`: outside calibration the first `wait_position` that
+fails ends the series. Whether the Z 7II ever drops the command is not known.
+
+Action: send the position again once or twice before giving up, and record it.
+
+### F20. A failed series shows no message (medium, open)
+
+`capture.c`, `pixel_worker`: a normal series that fails returns to idle. The only trace is
+that its NEFs are not tagged, so the merge list does not show them.
+
+Action: show the stage and the shot number.
+
+### F21. FX and size L are not checked before a series (low, open)
+
+The help text asks for them, but the series starts without checking, and other areas or
+sizes cannot be merged.
+
+### F22. The drift-resistant order is used only with 16 shots (low, open)
+
+`PIXEL_COLUMN_ORDER_SHOTS` limits the column order to 16 shots, where it cut the mean Y
+step error from about 0.08 to 0.019 px (`docs/pixel-shift-measurements.md`). To be tried
+with 32 on a camera.
 
 ## 5. Camera safety notes
 

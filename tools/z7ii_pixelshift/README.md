@@ -273,12 +273,19 @@ The module must be built with upstream LLVM clang, as the top-level README says.
 (tested with 20.1.8): with it the v0.41.0 sources give the released `Z72APP.BIN` and
 `Z72SLV.BIN` byte for byte. LLVM 21 and 23 stop at `movie_open_gate.c:100`
 (`-Wunterminated-string-initialization` under `-Wextra -Werror`). Set `LLVM_BIN` and `LLD` when
-LLVM 20 is not the default. `build_modules.py` calls plain `clang` and `ld.lld`, so with
+LLVM 20 is not the default. Without LLVM 20 at hand, the **Build Z7II card modules** workflow
+of the repository builds both files on GitHub; its companion module for v0.42.0 is the released
+one byte for byte. `build_modules.py` calls plain `clang` and `ld.lld`, so with
 Apple clang first on `PATH` the upstream sources do not build: `movie_open_gate` stops with
 `-Winteger-overflow`/`-Wsign-compare` errors, and with that file skipped the link fails on
 `__aeabi_memcpy`, emitted by Apple clang 17 for `sdk/core/subject_af_peer.c` and
 `pixel_shift/capture.c` and not provided by `sdk/core/runtime.c`. Both happen at upstream
 `3fa532f` as well; `check_image.py` refuses Apple clang with a clear message instead.
+
+Figures after the merge with v0.42.0 (GitHub workflow): file 1,034,760 bytes, image 1,022,016,
+BSS 10,194,444, image + BSS 11,216,460 (margins 3,159,544 and 1,366,452 bytes), 3,170
+relocations, entry `0xc0`, 56 features; 445 labels. `releases/latest` (v0.42.0): 959,184 bytes,
+BSS 10,166,132.
 
 Figures after the merge with v0.41.0 (clang 20.1.8): file 1,009,164 bytes, image 996,864, BSS
 9,972,492, image + BSS 10,969,356 (margins 3,185,140 and 1,613,556 bytes), 3,059 relocations,

@@ -108,6 +108,16 @@ the stack check, the module image and `boot_test.sh` with `BOOTS=3` (22 of 22 sc
 the LLVM 20.1.8 module). The in-camera merge was not run in the emulator, for the reason in
 section 5.
 
+After the merge with v0.42.0 (2026-12-23) these were repeated: the 33 host tests, the quick card
+and power fault set, the camera/desktop pixel comparison on both sample NEFs, the `lens_exif`
+rewrite, the core on emulated Cortex-A9/A7, the stack check, static analysis, the module image
+and `boot_test.sh` with `BOOTS=3` (22 of 22 scenarios). The booted module is the one built by the
+GitHub workflow (`Z72APP.BIN`, 1,034,760 bytes, SHA-256
+`b8ee9c0946fd091389c5e989d9e11358666b5c5c7823b3a91f5f461ff81c2104`). The Image crop of v0.42.0
+writes its XMP while the camera builds the NEF and keeps the file size; `lens_exif` works on the
+closed file, so the two do not overlap (read in the code, not run on a camera). This build has
+not been loaded on a camera yet.
+
 ## 4. Findings not changed
 
 | Finding | Why no change |
