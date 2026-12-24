@@ -758,6 +758,16 @@ camera.
 - **Regression cases** of what these found are plain unit tests: `tests/test_fuzz_regress.c`
   and `test_wb_range` in `tests/test_nef_io.c`. Results: RESULTS.md, "Sanitizers and fuzzing".
 
+## Pixel shift series test (camera code, host only)
+
+`scripts/series_harness/run.sh [WORKDIR]` builds `extensions/plugins/pixel_shift/capture.c` for
+the host with its registers and firmware calls redirected (`harness.c`) and runs whole series
+of 4 to 32 shots against a simulated sensor, shutter, card and live view: positions lost, refused
+or never answered, a stuck sensor, failed releases, tags and restores, the user ending the
+series, power off, and the messages in the three menu languages. The timing is simulated and the
+sensor is a simple model, so it checks the decisions of the code, not the camera. It runs in
+`ctest` as `pixel_shift_series`.
+
 ## Card and power fault tests (camera code, host only)
 
 `scripts/card_fault_harness/run.sh WORKDIR [PACKED_NEF [LOSSLESS_NEF]]` builds the camera

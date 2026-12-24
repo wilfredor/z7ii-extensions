@@ -4,6 +4,7 @@
 #include "card_read.h"
 #include "pixel_grid.h"
 #include "pixels.h"
+#include "placement.h"
 
 static _Alignas(64) unsigned char nx_scan[NX_SCAN_BYTES];
 
@@ -422,7 +423,8 @@ static unsigned merge_read_band(struct merge_source *source,unsigned char *input
 
 static unsigned merge_probe_source(struct merge_source *source,unsigned char *input,
                                    unsigned short *raw,struct merge_probe_point *reference,
-                                   struct merge_probe_fit *fit,int (*stop_requested)(void))
+                                   struct merge_probe_fit *fit,int *places,
+                                   const struct merge_offset *nominal,int (*stop_requested)(void))
 {
     struct merge_lossless initial=source->compressed;
     unsigned status=MERGE_FILE_ERROR;
@@ -437,6 +439,8 @@ static unsigned merge_probe_source(struct merge_source *source,unsigned char *in
             status=merge_read_band(source,input,raw,MERGE_TOP+band*MERGE_ROWS,MERGE_ROWS);
             if (status) break;
             merge_probe_band(raw,reference,fit);
+            merge_place_band(raw,places,nominal);
+            places+=MERGE_PLACE_BAND;
             reference+=2*MERGE_PROBE_TILES*MERGE_PROBE_POINTS;
             if ((band&7u)==7) merge_sleep(1);
         }
@@ -447,14 +451,20 @@ static unsigned merge_probe_source(struct merge_source *source,unsigned char *in
     return status;
 }
 
+/* *placed: the frames of the set less those that were not taken near their nominal position.
+ * These are merged there all the same. */
 static unsigned merge_align(unsigned count,unsigned scale,unsigned char *input,unsigned short *raw,
-                            struct merge_probe_point *reference,
+                            struct merge_probe_point *reference,unsigned *placed,
                             int (*stop_requested)(void),void (*progress)(unsigned))
 {
-    _Static_assert(MERGE_PROBE_SAMPLES*MERGE_PROBE_TILES*sizeof(*reference)<=MERGE_WIDTH*MERGE_ROWS*6,
-                   "Registration reference fits in the minimum TIFF band");
+    enum { REFERENCE_POINTS=MERGE_PROBE_SAMPLES*MERGE_PROBE_TILES };
+    _Static_assert(REFERENCE_POINTS*sizeof(*reference)+MERGE_PROBE_BANDS*MERGE_PLACE_BAND*sizeof(int)<=
+                   MERGE_WIDTH*MERGE_ROWS*6 && !(REFERENCE_POINTS*sizeof(*reference)%sizeof(int)),
+                   "Registration references fit in the minimum TIFF band");
+    int *places=(int *)(reference+REFERENCE_POINTS);
     const struct merge_source *first=&merge_sources[0];
-    unsigned status=merge_probe_source(&merge_sources[0],input,raw,reference,0,stop_requested);
+    unsigned status=merge_probe_source(&merge_sources[0],input,raw,reference,0,places,0,stop_requested);
+    *placed=count;
     for (unsigned frame=0;frame<count && !status;++frame) {
         struct merge_source *source=&merge_sources[frame];
         struct merge_alignment *plan=&source->alignment;
@@ -473,7 +483,9 @@ static unsigned merge_align(unsigned count,unsigned scale,unsigned char *input,u
         }
         struct merge_probe_fit fit[MERGE_PROBE_TILES];
         CALL(0x10361035u,void,void *,z72_u32)(fit,sizeof(fit));
-        status=merge_probe_source(source,input,raw,reference,fit,stop_requested);
+        CALL(0x10361035u,void,void *,z72_u32)(merge_places,sizeof(merge_places));
+        status=merge_probe_source(source,input,raw,reference,fit,places,&nominal,stop_requested);
+        if (!status && merge_place_displaced()) --*placed;
         if (!status && merge_select_fit(fit,nominal,initial,&measured)) {
 
             int fx=measured.x-nominal.x,fy=measured.y-nominal.y;
@@ -613,7 +625,6 @@ unsigned merge_write_image(const z72_u32 *ids,unsigned count,int (*stop_requeste
         return merge_write_advanced(count,format,&color,metadata,temp,final,stop_requested,progress,
                                     used);
     }
-    *used=count;
     const unsigned scale=count>=16 ? 2u : 1u,repeated=(count==8 || count==32);
     const unsigned pixels=MERGE_WIDTH*MERGE_ROWS*scale*scale;
     const unsigned band_bytes=pixels*6,raw_bytes=(MERGE_ROWS+MERGE_HALO)*MERGE_RAW_WIDTH*2;
@@ -634,7 +645,7 @@ unsigned merge_write_image(const z72_u32 *ids,unsigned count,int (*stop_requeste
     unsigned char *input=(unsigned char *)raw+raw_bytes;
     merge_huffman(&merge_codes);
 
-    status=merge_align(count,scale,input,raw,(struct merge_probe_point *)band,stop_requested,progress);
+    status=merge_align(count,scale,input,raw,(struct merge_probe_point *)band,used,stop_requested,progress);
 
     if (status) {
         CALL(0x1034fe7fu,void,void *)(owner);

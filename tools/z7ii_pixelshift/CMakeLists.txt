@@ -204,6 +204,11 @@ if(TARGET z7ii-pixelshift)
   add_test(NAME host_loader_fuzz COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/scripts/host_loader_fuzz/run.sh 20000)
   set_tests_properties(host_loader_fuzz PROPERTIES TIMEOUT 300
                        PASS_REGULAR_EXPRESSION "all checks held")
+  # Whole pixel shift series (extensions/plugins/pixel_shift/capture.c) against a simulated
+  # sensor, shutter and live view, a second.
+  add_test(NAME pixel_shift_series COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/scripts/series_harness/run.sh)
+  set_tests_properties(pixel_shift_series PROPERTIES TIMEOUT 120
+                       PASS_REGULAR_EXPRESSION "series harness: OK")
   # Emulated Z 7II boots with the module (qemu-expeed, stock firmware members from a local
   # copy; exit 77 = skipped when they are not configured, see emu/boot/boot_test.sh): opt in.
   option(Z7PS_EMU_BOOT "add the emulated camera boot test (emu/boot/boot_test.sh)" OFF)

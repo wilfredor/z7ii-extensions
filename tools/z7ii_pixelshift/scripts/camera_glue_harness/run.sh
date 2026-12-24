@@ -144,6 +144,13 @@ iso=$(exiftool -s3 -ExifIFD:ISO "$NEF")
 "$BIN" synth --output "$W/chart" --frames 4 --scene chart --iso "$iso" --template "$NEF" > "$W/synth.log" 2>&1 ||
   "$BIN" synth --output "$W/chart" --frames 4 --scene chart --iso "$iso" >> "$W/synth.log" 2>&1
 OTHER="$W/chart/SYN_00.NEF"
+# Standard formats: every frame is merged, and used/N leaves out the ones that were not taken at
+# their position (placement.h, menu.c "Saved, some frames misplaced").
+S="$W/chart/SYN_0"
+check "standard dng x4, frames in place" "status=0 *used=4/4 *" \
+  "$("$W/harness" dng 4 "${S}0.NEF" "${S}1.NEF" "${S}2.NEF" "${S}3.NEF" 2>/dev/null | grep status || true)"
+check "standard dng x4, two frames exchanged" "status=0 *used=2/4 *" \
+  "$("$W/harness" dng 4 "${S}0.NEF" "${S}3.NEF" "${S}2.NEF" "${S}1.NEF" 2>/dev/null | grep status || true)"
 rm -f "$W/chart"/SYN_0[123].NEF
 partial=(); for _ in $(seq $((FRAMES - 2))); do partial+=("$NEF"); done; partial+=("$OTHER")
 for alg in fast adaptive; do

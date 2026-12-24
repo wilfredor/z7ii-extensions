@@ -662,7 +662,7 @@ repository; only general techniques are considered.
   brightness equalisation, motion handling, noise model or lens correction was found. It
   merges with the measured shifts, because the sensor of the Z 5 did not land where it was
   told (`pxs_hires.inc:231-232`). Decision: **not useful**; the measured shift is already
-  used here when it is near the nominal one (F18).
+  used here when it is near the nominal one (F18, F23).
 - **Capture.** The position command is sent again, up to four times, when the camera
   drops it (`pxs_capture.inc:1331-1365`), and a failed series shows a code with the shot
   number. Decision: **independent reimplementation** (F19, F20).
@@ -1128,31 +1128,53 @@ checked by `extensions/tools/module.py:14, 78-79`) and the output drive
 were checked and are fine. The cortex-a7 slave and cortex-a9 master targets
 (`tools/build_slave.py:38`, `tools/build.py:74`) match `DESIGN.md:21-23`.
 
-### F18. The standard formats fall back to the nominal shift without a warning (high for a displaced series, open)
+### F18. The standard formats do not warn about a displaced frame (high for a displaced series, fixed 2026-12-23)
 
 `output.c`, `merge_align`: each frame starts from `merge_nominal` and takes the measured
 shift only when `merge_select_fit` finds it within half a pixel of the nominal one. If the
 sensor landed far away, TIF, NEFX, JPEG and DNG are merged at the nominal position, the
-result shows ghosts and the menu says it was saved. The advanced formats do report frames
+result shows ghosts and the menu said it was saved. The advanced formats do report frames
 that did not align. Upstream issue 7 describes such series (about three times the expected
 shift) with an early version.
 
-Action: count the frames that fell back and say so in the final message. A frame with
-little texture also falls back, so this must be a notice, not an error.
+Counting the frames that `merge_select_fit` rejects is not usable as a warning: in synthetic
+sixteen-shot series with every frame in place it rejects a third of them or more (F23). The fix
+is a separate check, `pixel_merge/placement.h`: the reference greens against the frame at the
+nominal position and one raw pixel around it, with the same smoothing on both. On synthetic
+series from a sample NEF and from the test chart:
 
-### F19. A lost position command ends the series (medium, open)
+| Series | Frames | Reported |
+| --- | ---: | ---: |
+| In place: noise up to ISO 6400, motion, flicker, clipping, 0.12 px jitter | 108 | 0 |
+| Displaced by 1 to 3 px, base ISO | 14 | 14 |
+| Exchanged frames, 1 to 2 px, base ISO | 6 | 6 |
+| Displaced by 1 to 1.5 px, ISO 400, low-contrast scene | 3 | 0 |
+
+The filter must answer alike on a green site and beside it: a first version that did not
+reported good series of straight edges. `tests/test_placement.c` covers edges and stripes at
+several angles, noise, a brightness change and displaced frames.
+
+It is a notice; the file is saved and its pixels do not change. Not run on real series.
+
+### F19. A lost position command ends the series (medium, fixed 2026-12-23)
 
 `capture.c`, `pixel_capture_grid`: outside calibration the first `wait_position` that
-fails ends the series. Whether the Z 7II ever drops the command is not known.
+failed ended the series. Whether the Z 7II ever drops the command is not known.
 
-Action: send the position again once or twice before giving up, and record it.
+Now the position is sent up to three times. Each time the capture waits until the bus is idle
+and the sensor is settled, and it stops at once if a reply is pending, if the user ends the
+series or if the camera powers off. Calibration rounds keep their own rule, because they
+record what the sensor did.
 
-### F20. A failed series shows no message (medium, open)
+### F20. A failed series shows no message (medium, fixed 2026-12-23)
 
-`capture.c`, `pixel_worker`: a normal series that fails returns to idle. The only trace is
+`capture.c`, `pixel_worker`: a normal series that failed returned to idle. The only trace was
 that its NEFs are not tagged, so the merge list does not show them.
 
-Action: show the stage and the shot number.
+Now live view shows the reason and the shot number for ten seconds, in the menu language
+(`calibration_hud.h`). Nothing is shown when the user ends the series.
+`tools/z7ii_pixelshift/scripts/series_harness` runs whole series of the real `capture.c`
+against a simulated sensor, shutter and live view, and covers F19 and F20.
 
 ### F21. FX and size L are not checked before a series (low, open)
 
@@ -1164,6 +1186,16 @@ sizes cannot be merged.
 `PIXEL_COLUMN_ORDER_SHOTS` limits the column order to 16 shots, where it cut the mean Y
 step error from about 0.08 to 0.019 px (`docs/pixel-shift-measurements.md`). To be tried
 with 32 on a camera.
+
+### F23. The measured shift of the standard formats comes out short (to be confirmed on a camera, open)
+
+`alignment.h`, `merge_fit_tile_scaled` solves the shift from gradients of the noisy samples,
+which pulls it toward zero. In a synthetic series from a sample NEF at base ISO, a shift of
+1 px measured 0.6 to 0.75 px, and at ISO 1600 almost 0. When the short value is still within
+half a pixel of the nominal one it replaces it, so a frame that was in place is merged up to
+half a pixel off. The advanced formats use another alignment and are not affected.
+
+Action: compare with a real sixteen-shot series before changing it.
 
 ## 5. Camera safety notes
 

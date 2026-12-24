@@ -23,7 +23,7 @@ enum merge_label {
     MERGE_PREVIOUS, MERGE_NEXT, MERGE_BLANK, MERGE_JPEG_LABEL,
     MERGE_DNG_LABEL, MERGE_STAY, MERGE_DNG_FAST_LABEL, MERGE_DNG_ADAPTIVE_LABEL,
     MERGE_NOT_ALIGNED, MERGE_SAVED_PARTIAL,
-    MERGE_NO_MEMORY, MERGE_CARD_READ, MERGE_SERIES_DIFFER,
+    MERGE_NO_MEMORY, MERGE_CARD_READ, MERGE_SERIES_DIFFER, MERGE_SAVED_DISPLACED,
     MERGE_LABEL_COUNT
 };
 
@@ -58,6 +58,7 @@ static const unsigned short *label(z72_u32 language,z72_u32 index)
             u"DNG advanced: fast",u"DNG advanced: adaptive",
             u"Frames not aligned, not saved",u"Saved, not all frames aligned",
             u"Not enough memory",u"Memory card read error",u"Shooting settings differ",
+            u"Saved, some frames misplaced",
         },
         {
             u"机内合成",u"正在读取照片组",u"没有完整的照片组",u"输出格式",
@@ -69,6 +70,7 @@ static const unsigned short *label(z72_u32 language,z72_u32 index)
             u"DNG advanced: fast",u"DNG advanced: adaptive",
             u"照片未对齐，未保存",u"已保存，有照片未对齐",
             u"内存不足",u"存储卡读取错误",u"照片拍摄设定不同",
+            u"已保存，部分照片位置有误",
         },
         {
             u"機內合成",u"正在讀取相片組",u"沒有完整的相片組",u"輸出格式",
@@ -80,6 +82,7 @@ static const unsigned short *label(z72_u32 language,z72_u32 index)
             u"DNG advanced: fast",u"DNG advanced: adaptive",
             u"相片未對位，未儲存",u"已儲存，有相片未對位",
             u"記憶體不足",u"記憶卡讀取錯誤",u"相片拍攝設定不同",
+            u"已儲存，部分相片位置有誤",
         }
     };
     return labels[language][index];
@@ -282,11 +285,13 @@ static void merge_menu_update(void)
         else if (state.result==MERGE_FILE_ERROR) status=MERGE_CARD_READ;
         else if (state.result==MERGE_SERIES_ERROR) status=MERGE_SERIES_DIFFER;
         else if (state.result) status=MERGE_FAILED;
-        else if (state.used<state.frames) status=MERGE_SAVED_PARTIAL;
+        else if (state.used<state.frames)
+            status=state.ca==MERGE_CA_NOT_USED ? MERGE_SAVED_PARTIAL : MERGE_SAVED_DISPLACED;
         else status=state.ca==MERGE_CA_APPLIED || state.ca==MERGE_CA_NOT_USED ? MERGE_SAVED : MERGE_NO_CA;
         /* After an alignment shortfall the second line shows "used/frames" instead of the
          * percentage (both at most 32). */
-        int count=!merging && !state.cancel && (status==MERGE_NOT_ALIGNED || status==MERGE_SAVED_PARTIAL);
+        int count=!merging && !state.cancel && (status==MERGE_NOT_ALIGNED ||
+            status==MERGE_SAVED_PARTIAL || status==MERGE_SAVED_DISPLACED);
         unsigned first=count ? state.used : state.percent;
         char percentage[8],*end=percentage;
         if (first>=100) *end++=(char)('0'+first/100%10);
