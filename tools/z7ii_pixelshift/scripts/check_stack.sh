@@ -100,7 +100,7 @@ while read -r kind src; do
     pids=()
   fi
 done < "$W/units.txt"
-for p in "${pids[@]}"; do wait "$p" || fail=1; done
+for p in ${pids[@]+"${pids[@]}"}; do wait "$p" || fail=1; done
 if [ "$fail" -ne 0 ]; then echo "check_stack: FAILED (compile)"; exit 1; fi
 echo "check_stack: ${#stems[@]} units built for $CPU"
 
