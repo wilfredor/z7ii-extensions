@@ -21,9 +21,66 @@ static struct af_perf pet_perf;
 static u32 pet_peer_skipped;
 
 #ifdef Z72_BIRD_S4
+static struct {
+    u32 reports,body_pass,head_pass,eye_ran,eye_lock,last_state,last_geom_ok;
+    u32 head_ge_m900,head_ge_m840,head_ge_m800,head_ge_m720,head_ge_m600;
+    int32_t body_max_q9,head_max_q9,eye_max_q9;
+    int32_t last_body_q9,last_head_q9,last_eye_l_q9,last_eye_r_q9;
+} pet_diag = {.body_max_q9=-32768,.head_max_q9=-32768,.eye_max_q9=-32768};
+
+static void pet_diag_record(const struct z72_subject_af_work *w)
+{
+    if (w->tag!=Z72_PET_WORK_TAG) return;
+    int32_t body_q9=(int16_t)(w->rows&0xffffu);
+    int32_t head_q9=(int16_t)(w->rows>>16);
+    int32_t eye_l_q9=(int16_t)(w->assisted&0xffffu);
+    int32_t eye_r_q9=(int16_t)(w->assisted>>16);
+    u32 flags=w->core_mask;
+    __atomic_add_fetch(&pet_diag.reports,1u,__ATOMIC_RELAXED);
+    if (flags&1u) __atomic_add_fetch(&pet_diag.body_pass,1u,__ATOMIC_RELAXED);
+    if (flags&2u) __atomic_add_fetch(&pet_diag.head_pass,1u,__ATOMIC_RELAXED);
+    if (flags&4u) {
+        __atomic_add_fetch(&pet_diag.eye_ran,1u,__ATOMIC_RELAXED);
+        int32_t em=(eye_l_q9+eye_r_q9)>>1;
+        if (em>pet_diag.eye_max_q9) pet_diag.eye_max_q9=em;
+    }
+    if (flags&8u) __atomic_add_fetch(&pet_diag.eye_lock,1u,__ATOMIC_RELAXED);
+    if (head_q9>=-900) __atomic_add_fetch(&pet_diag.head_ge_m900,1u,__ATOMIC_RELAXED);
+    if (head_q9>=-840) __atomic_add_fetch(&pet_diag.head_ge_m840,1u,__ATOMIC_RELAXED);
+    if (head_q9>=-800) __atomic_add_fetch(&pet_diag.head_ge_m800,1u,__ATOMIC_RELAXED);
+    if (head_q9>=-720) __atomic_add_fetch(&pet_diag.head_ge_m720,1u,__ATOMIC_RELAXED);
+    if (head_q9>=-600) __atomic_add_fetch(&pet_diag.head_ge_m600,1u,__ATOMIC_RELAXED);
+    if (body_q9>pet_diag.body_max_q9) pet_diag.body_max_q9=body_q9;
+    if (head_q9>pet_diag.head_max_q9) pet_diag.head_max_q9=head_q9;
+    pet_diag.last_body_q9=body_q9;
+    pet_diag.last_head_q9=head_q9;
+    pet_diag.last_eye_l_q9=eye_l_q9;
+    pet_diag.last_eye_r_q9=eye_r_q9;
+    pet_diag.last_geom_ok=(flags>>4)&1u;
+    pet_diag.last_state=(flags>>5)&3u;
+}
+
+static void pet_diag_i32(struct z72_diagnostic_log *log,const char *key,int32_t v)
+{
+    char buf[16];
+    int n=0;
+    u32 u;
+    if (v<0) { buf[n++]='-'; u=0u-(u32)v; } else { u=(u32)v; }
+    char tmp[12];
+    int m=0;
+    do { tmp[m++]=(char)('0'+(u%10u)); u/=10u; } while (u && m<12);
+    while (m>0) buf[n++]=tmp[--m];
+    buf[n]='\0';
+    z72_diagnostics_text(log,key,buf);
+}
+#endif
+
+#ifdef Z72_BIRD_S4
 /* Written and read on the main AF worker, only for completed bird replies. */
 static struct z72_subject_af_work bird_work;
 const struct z72_subject_af_work *z72_subject_af_bird_work(void) { return &bird_work; }
+static struct z72_subject_af_peer_eye bird_eye;
+const struct z72_subject_af_peer_eye *z72_subject_af_bird_eye(void) { return &bird_eye; }
 /* Only the portrait worker submits people requests and consumes this snapshot. */
 static struct z72_subject_af_work people_work;
 const struct z72_subject_af_work *z72_subject_af_people_work(void) { return &people_work; }
@@ -102,8 +159,12 @@ static enum peer_result peer_detect(enum z72_subject_af_model model,const unsign
                 if (sample->slave_report) sample->slave_ticks=reply->inference_ticks;
             }
 #ifdef Z72_BIRD_S4
-            if (model==Z72_SUBJECT_AF_BIRD) bird_work=reply->work;
+            if (model==Z72_SUBJECT_AF_BIRD) {
+                bird_work=reply->work;
+                bird_eye=reply->eye;
+            }
             if (model==Z72_SUBJECT_AF_PEOPLE) people_work=reply->work;
+            if (model==Z72_SUBJECT_AF_PET) { struct z72_subject_af_work pw=reply->work; pet_diag_record(&pw); }
 #endif
             if (!reply->found) return PEER_MISS;
             *hit=reply->hit;
@@ -140,10 +201,10 @@ int z72_subject_af_peer_infer_with_data(enum z72_subject_af_model model,const un
 }
 
 int z72_pet_af_peer_infer(const unsigned char *frame,const struct z72_subject_af_roi *roi,
-                         u32 epoch,int (*current)(u32),struct z72_subject_af_hit *hit)
+                         u32 epoch,u32 mode,int (*current)(u32),struct z72_subject_af_hit *hit)
 {
     struct af_peer_sample sample={0};
-    enum peer_result result=try_peer(Z72_SUBJECT_AF_PET,frame,roi,epoch,0,current,hit,&sample);
+    enum peer_result result=try_peer(Z72_SUBJECT_AF_PET,frame,roi,epoch,mode,current,hit,&sample);
     if (result==PEER_LOCAL) {
         __atomic_add_fetch(&pet_peer_skipped,1u,__ATOMIC_RELAXED);
         return -1;
@@ -156,6 +217,27 @@ void z72_pet_af_peer_timing(struct z72_diagnostic_log *log)
 {
     af_collect_perf(log,&pet_perf);
     z72_diagnostics_u32(log,"peer_skipped",__atomic_load_n(&pet_peer_skipped,__ATOMIC_RELAXED));
+#ifdef Z72_BIRD_S4
+    z72_diagnostics_u32(log,"dbg_reports",__atomic_load_n(&pet_diag.reports,__ATOMIC_RELAXED));
+    z72_diagnostics_u32(log,"dbg_body_pass",__atomic_load_n(&pet_diag.body_pass,__ATOMIC_RELAXED));
+    z72_diagnostics_u32(log,"dbg_head_pass",__atomic_load_n(&pet_diag.head_pass,__ATOMIC_RELAXED));
+    z72_diagnostics_u32(log,"dbg_eye_ran",__atomic_load_n(&pet_diag.eye_ran,__ATOMIC_RELAXED));
+    z72_diagnostics_u32(log,"dbg_eye_lock",__atomic_load_n(&pet_diag.eye_lock,__ATOMIC_RELAXED));
+    z72_diagnostics_u32(log,"dbg_head_ge_m900",__atomic_load_n(&pet_diag.head_ge_m900,__ATOMIC_RELAXED));
+    z72_diagnostics_u32(log,"dbg_head_ge_m840",__atomic_load_n(&pet_diag.head_ge_m840,__ATOMIC_RELAXED));
+    z72_diagnostics_u32(log,"dbg_head_ge_m800",__atomic_load_n(&pet_diag.head_ge_m800,__ATOMIC_RELAXED));
+    z72_diagnostics_u32(log,"dbg_head_ge_m720",__atomic_load_n(&pet_diag.head_ge_m720,__ATOMIC_RELAXED));
+    z72_diagnostics_u32(log,"dbg_head_ge_m600",__atomic_load_n(&pet_diag.head_ge_m600,__ATOMIC_RELAXED));
+    pet_diag_i32(log,"dbg_body_max_q9",pet_diag.body_max_q9);
+    pet_diag_i32(log,"dbg_head_max_q9",pet_diag.head_max_q9);
+    pet_diag_i32(log,"dbg_eye_max_q9",pet_diag.eye_max_q9);
+    pet_diag_i32(log,"dbg_last_body_q9",pet_diag.last_body_q9);
+    pet_diag_i32(log,"dbg_last_head_q9",pet_diag.last_head_q9);
+    pet_diag_i32(log,"dbg_last_eye_l_q9",pet_diag.last_eye_l_q9);
+    pet_diag_i32(log,"dbg_last_eye_r_q9",pet_diag.last_eye_r_q9);
+    z72_diagnostics_u32(log,"dbg_last_geom_ok",pet_diag.last_geom_ok);
+    z72_diagnostics_u32(log,"dbg_last_state",pet_diag.last_state);
+#endif
 }
 
 int z72_subject_af_run_detector(const struct z72_subject_af_detector *detector,const unsigned char *frame,

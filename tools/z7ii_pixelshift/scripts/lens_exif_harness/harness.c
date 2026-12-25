@@ -87,7 +87,7 @@ void *harness_call(unsigned long a)
 unsigned harness_word(unsigned long a) { fprintf(stderr,"harness: word 0x%lx\n",a); abort(); }
 
 static const char *names[LENS_EXIF_RESULTS]={
-    "written","current","other","layout","open","changed","append","reopen","commit","stopped"
+    "written","current","other","layout","open","changed","append","reopen","commit","stopped","memory"
 };
 
 int main(int argc,char **argv)

@@ -6,14 +6,17 @@
 
 enum { EXCEPTION_MAGIC=0x45584331u, EXCEPTION_BYTES=0x60000u };
 
-/* The stock reader forces the last byte to NUL. Require the actual terminator
- * so a power loss during programming cannot export the erased tail. */
-static inline uint32_t exception_length(const volatile unsigned char *data)
+/* An erased byte can follow a usable prefix when writing was interrupted. */
+static inline uint32_t exception_length(const volatile unsigned char *data,int *complete)
 {
-    if (data[0]!=0x1b) return 0;
+    *complete=0;
+    if (!data || data[0]!=0x1b) return 0;
     for (uint32_t i=1;i<EXCEPTION_BYTES;++i) {
-        if (!data[i]) return i;
-        if (data[i]==0xff) break;
+        unsigned char byte=data[i];
+        if (!byte || byte==0xff) {
+            *complete=!byte;
+            return i;
+        }
     }
     return EXCEPTION_BYTES;
 }

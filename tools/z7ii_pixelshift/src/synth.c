@@ -181,7 +181,11 @@ static void *pfor_worker(void *arg)
 
 static void parallel_for(size_t n, size_t chunk, range_fn fn, void *ctx)
 {
+#ifdef _SC_NPROCESSORS_ONLN
     long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+#else
+    long ncpu = 4;
+#endif
     int nt = ncpu > 0 ? (int)ncpu : 1;
     if (nt > 8) nt = 8;
     if (chunk == 0) chunk = 1;

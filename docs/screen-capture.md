@@ -44,6 +44,11 @@ Based on tylermcm’s contribution. [PR #13](https://github.com/JKWTCN/z7ii-exte
 
 ## 版本更新 / Version history
 
+### v0.43.0
+
+- 实时取景截图保留同时显示的多个主体框。切换箭头所在图层如果在采样时刷新，截图仍可保存取景画面和识别框。 [实机截图](subject-af-multiple-boxes.md#实机截图)
+- Live-view captures preserve multiple subject detection boxes. If the arrow layer changes during capture, the preview and focus boxes can still be saved. [On-camera screenshots](subject-af-multiple-boxes.md#实机截图)
+
 ### v0.37.0
 
 - 修复组合模块开机后首次截图可能无响应，以及菜单和照片回放截图失败或带有取景残留对焦框的问题。取景截图保留可见的主体识别框及其颜色，回放截图包含当前显示的照片。已在 Z 7 II 实机验证开机后首次按 Fn1、取景黄色识别框、菜单和照片回放截图。

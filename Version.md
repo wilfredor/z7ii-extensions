@@ -8,19 +8,113 @@
 
 建议更新到 `1.70-r5`宿主, `1.70-r5`增加了对另外一颗 e6 的控制. [快速开始](https://github.com/JKWTCN/z7ii-extensions/blob/main/docs/quick-start.md)
 
-当前 v0.42.0 主模块支持 `1.70-r4` 和 `1.70-r5` 宿主。要使用照片 3D LUT、胶片模拟、增强动物识别，或让鸟类、飞机、车辆 AF 和增强人脸识别使用副 E6，需使用 `1.70-r5`，并在同一卡根目录放置配对的 `Z72APP.BIN` 和 `Z72SLV.BIN`。 [快速开始](https://github.com/JKWTCN/z7ii-extensions/blob/main/docs/quick-start.md)
+当前 v0.44.0 主模块支持 `1.70-r4` 和 `1.70-r5` 宿主。要使用照片 3D LUT、胶片模拟、增强动物识别，或让像素变化合成、鸟类、飞机、车辆 AF 和增强人脸识别使用副 E6，需使用 `1.70-r5`，并在同一卡根目录放置配对的 `Z72APP.BIN` 和 `Z72SLV.BIN`。 [快速开始](https://github.com/JKWTCN/z7ii-extensions/blob/main/docs/quick-start.md)
 
 USB 外接识别请下载 ZBridge。 [下载与连接说明](https://github.com/JKWTCN/z7ii-extensions/blob/main/docs/usb-external-af.md)
 
 We recommend updating to host firmware `1.70-r5`, which adds support for controlling the second EXPEED 6 processor. [Quick Start](https://github.com/JKWTCN/z7ii-extensions/blob/main/docs/quick-start.md#english)
 
-The v0.42.0 main module supports host firmware `1.70-r4` and `1.70-r5`. To use photo 3D LUTs, Film simulation, or Enhanced animal detection, or to enable the second EXPEED 6 for Bird, Aircraft, Vehicle AF, or Enhanced face detection, use `1.70-r5` and place matching `Z72APP.BIN` and `Z72SLV.BIN` files in the root of the same card. [Quick Start](https://github.com/JKWTCN/z7ii-extensions/blob/main/docs/quick-start.md#english)
+The v0.44.0 main module supports host firmware `1.70-r4` and `1.70-r5`. To use photo 3D LUTs, Film simulation, or Enhanced animal detection, or to enable the second EXPEED 6 for pixel shift merging, Bird, Aircraft, Vehicle AF, or Enhanced face detection, use `1.70-r5` and place matching `Z72APP.BIN` and `Z72SLV.BIN` files in the root of the same card. [Quick Start](https://github.com/JKWTCN/z7ii-extensions/blob/main/docs/quick-start.md#english)
 
 For USB external recognition, install ZBridge. [Download and setup](https://github.com/JKWTCN/z7ii-extensions/blob/main/docs/usb-external-af.md#english)
 
 <!-- release-compatibility:end -->
 
 <!-- 将新版本放在宿主固件要求下方、已有版本上方，使用 `## vX.Y.Z` 或 `## vX.Y.Z-preview.N` 作为标题。 -->
+
+## v0.44.0
+
+- 修复从 SD 冷启动后，首次在照片 i 菜单按 OK 打开「设定优化校准」时可能缺少 L 槽的问题。已通过 Z 7 II 实机验证。 [照片 3D LUT](docs/3d-lut.md#v0440)
+- Fixed missing L slots when opening **Set Picture Control** with **OK** from the photo i menu for the first time after a cold boot from SD. Verified on a Z 7 II. [Photo 3D LUTs](docs/3d-lut.md#v0440)
+
+- 照片 f2 的「切换对焦旋向（长按）」支持全部 13 个可分配按下动作的机身按键，涵盖 5 个原厂按键和 8 个扩展按键。删除键、播放键和释放模式键已通过 Z 7 II 实机验证。 [照片 f2 按钮自定义](docs/f2-custom-controls.md#v0440) · [Issue #33](https://github.com/JKWTCN/z7ii-extensions/issues/33)
+- **Toggle focus direction (hold)** supports all 13 body buttons with individual press assignments in photo f2, covering five stock and eight extension assignments. Delete, Playback, and Release mode were verified on a Z 7 II. [Photo f2 Custom controls](docs/f2-custom-controls.md#v0440)
+- 补全照片 f2 简体中文「方向键（上／下／左／右）」的「键」字。
+- Restored the missing character in the Simplified Chinese labels for all four photo f2 direction assignments.
+- 灵活色彩校准库新增 `PORTRA-400.NP3` R2，共 116 条记录。同一暖光场景的 Z 7 II 实拍平均 ΔE76 从 14.74 降至 3.77。 [灵活色彩校准](docs/flexible-color.md#v0440)
+- Added `PORTRA-400.NP3` R2 to the Flexible Color calibration library, bringing the total to 116 records. Mean ΔE76 in Z 7 II photos of the same warm-lit scene fell from 14.74 to 3.77. [Flexible Color calibration](docs/flexible-color.md#v0440)
+
+- 新增「照片拍摄菜单 → 日期水印」，默认关闭。支持四种内置格式、`STAMPSTYLE.TXT` 自定义样式，以及机内调整大小、位置、边距和 RGB 颜色。水印适用于 JPEG、NEF+JPEG 的独立 JPG 和机内回放预览，支持竖拍和 XPAN 裁切。已通过 Z 7 II 实机验证。 [日期水印](docs/date-stamp.md)
+- **Photo Shooting Menu → Date stamp** adds four built-in formats, custom `STAMPSTYLE.TXT` styles, and in-camera size, position, margin, and RGB controls. It is off by default. Stamps appear in JPEGs, separate JPEGs from NEF+JPEG capture, and camera playback previews, with placement for portrait shots and XPAN crop. Verified on a Z 7 II. [Date stamp](docs/date-stamp.md#english)
+- 修复 Open Gate 待机和录像中拍照花屏，以及待机拍照后退回同帧率 1080p 的问题。已通过 Z 7 II 实机验证。 [Open Gate 视频](docs/movie-open-gate.md#v0440)
+- Fixed corrupted photos in Open Gate standby and during recording. Taking a photo in standby now preserves the selected 1372P setting. Verified on a Z 7 II. [Open Gate video](docs/movie-open-gate.md#v0440)
+
+- 像素变化拍摄新增快速和自适应两种高级 DNG。TIF、NEFX、JPEG、普通 DNG 和两种高级 DNG 均支持双 E6，需搭配 `1.70-r5` 宿主及配对的主副模块。相同四张原片的 NEFX 实测由单 E6 的 77.206 秒缩短至双 E6 的 64.400 秒。 [像素变化拍摄](docs/pixel-shift.md#单-e6-与双-e6-实机合成对照--single-and-dual-e6-camera-timings) · [PR #38](https://github.com/JKWTCN/z7ii-extensions/pull/38)
+- Pixel shift adds fast and adaptive advanced DNG modes. Both advanced modes and TIF, NEFX, JPEG, and standard DNG support dual EXPEED 6 with the `1.70-r5` host and matching main and secondary modules. The same four frames took 77.206 s to merge as NEFX on a single E6 and 64.400 s with dual E6. [Pixel shift timings](docs/pixel-shift.md#单-e6-与双-e6-实机合成对照--single-and-dual-e6-camera-timings)
+- 新增「补写照片镜头品牌」，默认关闭。开启后，保留已有品牌。NEF 的品牌字段缺失或为空、JPEG 的品牌字段为空且有可用空间时，根据可识别的镜头型号补全。 [照片镜头品牌](docs/advanced-pixel-shift/LENS_METADATA.md)
+- **Fill photo lens brand** is off by default and preserves existing values. With a recognized lens model, it fills a missing or blank brand in NEF, or a blank brand in JPEG when the file has room for the value. [Photo lens metadata](docs/advanced-pixel-shift/LENS_METADATA.md)
+- 提供 `z7ii-pixelshift` Windows x64 命令行工具，支持在电脑上合成像素变化拍摄的 NEF 并输出高级 DNG。SD 发布包及工具包均随附第三方许可声明。 [工具下载](releases/z7ii-pixelshift-windows-x64.zip) · [使用说明](tools/z7ii_pixelshift/README.md)
+- Added the `z7ii-pixelshift` Windows x64 command-line tool for merging pixel-shift NEF series into advanced DNG on a computer. Third-party notices are included with the SD package and the tool. [Download](releases/z7ii-pixelshift-windows-x64.zip) · [Usage](tools/z7ii_pixelshift/README.md)
+
+- 设定菜单新增「优雅动画」，默认关闭。开启后可滑动浏览竖向菜单，松手后列表逐渐减速，轻触即可停下。已在 Z 7 II 实机验证。 [菜单惯性滚动](docs/menu-scroll.md) · [PR #46](https://github.com/JKWTCN/z7ii-extensions/pull/46)
+- **Setup Menu → Elegant animation** enables inertial scrolling in vertical lists. Flick to scroll and tap to stop. Off by default and verified on a Z 7 II. [Menu scrolling](docs/menu-scroll.md#english) · [PR #46](https://github.com/JKWTCN/z7ii-extensions/pull/46)
+- 设定菜单新增「播放时保持 LCD 显示」和「菜单中保持 LCD 显示」，两项默认关闭。「自动显示开关」模式下可分别避免眼感应器将回放或完整菜单切到取景器。已在 Z 7 II 实机验证。 [LCD 保持显示](docs/lcd-hold.md) · [PR #47](https://github.com/JKWTCN/z7ii-extensions/pull/47)
+- Two Setup Menu switches keep playback or full menus on the LCD when the eye sensor is covered in Automatic display switch mode. Both default to off and were verified on a Z 7 II. [LCD hold](docs/lcd-hold.md#english) · [PR #47](https://github.com/JKWTCN/z7ii-extensions/pull/47)
+- 缩减菜单表和快门音效的静态内存占用，释放约 618 KiB。
+- Reduced static memory use in menu tables and shutter audio by about 618 KiB.
+
+- 快门音效只缓存实际使用的 PCM，构图参考在读图后释放暂存区。日期水印关闭时不申请编码备份，开启后按水印区域申请，用完释放。相较加入这些优化前的组合版，主模块开机申请量减少约 2.52 MiB，副模块减少约 1.25 MiB。
+- Shutter audio caches only decoded clips that have been loaded. Composition reference releases its temporary read buffer after use. Date stamp allocates a backup for the affected region during encoding and frees it immediately afterward. These changes reduce startup allocation by about 2.52 MiB on the main module and 1.25 MiB on the companion.
+
+- 照片 f2 新增「循环切换 AF 区域模式」。13 个按键可分别勾选要循环的区域，切换时会跳过当前 AF-S 或 AF-C 不可用的区域。原有固定区域快捷键继续可用。 [AF 区域快捷切换](docs/af-area-shortcut.md)
+- **Cycle AF-area mode** in photo f2 lets each of the 13 controls cycle through its own selection of areas. It skips areas unavailable in AF-S or AF-C. Fixed-area shortcuts remain available. [AF-area shortcuts](docs/af-area-shortcut.md)
+- 照片 AF 区域保留按主体区分的宽区域 L 和自动区域选项，f2 循环可分别勾选。C1／C2 各自保存尺寸和主体，取景沿用区域与主体的组合图标。 [AF 区域快捷切换](docs/af-area-shortcut.md) · [C1／C2 设置](docs/custom-wide-area-af.md)
+- Wide-area L and Auto-area keep separate choices for each subject in the photo AF-area list and f2 cycle. C1 and C2 save their own dimensions and subject, and live view uses the combined area and subject icons. [AF-area shortcuts](docs/af-area-shortcut.md) · [C1/C2 setup](docs/custom-wide-area-af.md#english)
+- 后屏及取景器各有四个自定义 DISP 页面，可分别设置基本和详细拍摄信息。修复水平仪页面的白平衡闪烁，并减少重复的焦距刷新。自定义 DISP 已在 Z 7 II 实机验证。 [自定义 DISP 页面](docs/custom-disp.md) · [PR #55](https://github.com/JKWTCN/z7ii-extensions/pull/55)
+- Four custom DISP pages per display offer separate basic and detailed shooting info. The update fixes white balance flicker on the horizon page and reduces repeated focal-length redraws. Custom DISP was verified on a Z 7 II. [Custom DISP pages](docs/custom-disp.md#shooting-information--拍摄信息) · [PR #55](https://github.com/JKWTCN/z7ii-extensions/pull/55)
+
+- 增强人脸识别采用两阶段纯整数人物模型，在同一帧检测人物并定位双眼。实机日志记录 13 次有效副核候选，写入 4 帧头框和 12 帧眼框。 [增强人脸识别](docs/enhanced-face-detection.md) · [PR #49](https://github.com/JKWTCN/z7ii-extensions/pull/49)
+- Enhanced face detection uses a two-stage integer model to detect people and localize both eyes in the same frame. A camera log recorded 13 valid companion responses, 4 frames with added head boxes and 12 with added eye boxes. [Enhanced face detection](docs/enhanced-face-detection.md#english) · [PR #49](https://github.com/JKWTCN/z7ii-extensions/pull/49)
+- 增强动物识别升级为 Gen3 猫狗串联模型。实机确认猫狗均在副 E6 运行，狗档返回 2 个有效头框，本次采样尚无通过两帧确认的补框。 [增强动物识别](docs/enhanced-animal-detection.md) · [PR #48](https://github.com/JKWTCN/z7ii-extensions/pull/48)
+- Enhanced animal detection uses the Gen3 cat and dog cascade. Both modes ran on the second EXPEED 6 in camera tests. Dog mode returned two valid head boxes, and neither mode produced a confirmed candidate in this sample. [Enhanced animal detection](docs/enhanced-animal-detection.md#english) · [PR #48](https://github.com/JKWTCN/z7ii-extensions/pull/48)
+
+### 感谢贡献 / Contributors
+
+感谢以下 PR 作者。 Thanks to the authors of these pull requests.
+
+- Wilfredo Rafael Rodríguez Hernández (`wilfredor`) · 高级 DNG 合成与桌面工具 / Advanced DNG merging and desktop tools. [PR #38](https://github.com/JKWTCN/z7ii-extensions/pull/38)
+- `jackControls` · 菜单惯性滚动与 LCD 保持 / Inertial menu scrolling and LCD hold. [PR #46](https://github.com/JKWTCN/z7ii-extensions/pull/46) · [PR #47](https://github.com/JKWTCN/z7ii-extensions/pull/47)
+- `ADTouGou` · 猫狗 Gen3 模型 / Cat and dog Gen3 models. [PR #48](https://github.com/JKWTCN/z7ii-extensions/pull/48)
+- `nie-yuki` · 人物两阶段检测与双眼定位 / Two-stage people detection and dual-eye localization. [PR #49](https://github.com/JKWTCN/z7ii-extensions/pull/49)
+- `NightflyX66` · AF 区域循环与自定义 DISP 改进 / AF-area cycling and custom DISP improvements. [PR #55](https://github.com/JKWTCN/z7ii-extensions/pull/55)
+
+## v0.43.0
+
+- 修复照片 f2 总览中长说明覆盖图标并留下残字，以及按 OK 有时无法打开按键分配页的问题。已通过 Z 7 II 实机验证。 [照片 f2 按钮自定义](docs/f2-custom-controls.md#v0430)
+- Fixed long labels overlapping icons and leaving stray text in the photo f2 overview. Fixed an issue where pressing OK could fail to open a button’s assignment page. Verified on a Z 7 II. [Photo f2 Custom controls](docs/f2-custom-controls.md#v0430)
+- 修复照片 f2 按键分配页无法上下滑动翻页的问题。已在 Z 7 II 上验证「副选择器中央」和「方向按钮（左）」。 [照片 f2 按钮自定义](docs/f2-custom-controls.md#v0430)
+- Fixed vertical swipe scrolling in photo f2 assignment lists. Verified on a Z 7 II for **Sub-selector center** and **Left button**. [Photo f2 Custom controls](docs/f2-custom-controls.md#v0430)
+
+- 设定菜单新增「控制面板电量显示」，默认关闭，仅在 `1.70-r5` 宿主上显示。已在 Z 7 II 实机确认满电时后屏显示 100%、肩屏显示 99。 [功能说明与实机照片](docs/control-panel-battery.md)
+- **Setup Menu → Control panel battery %** is available on host `1.70-r5` and defaults to off. A Z 7 II hardware check confirmed 100% on the rear screen and 99 on the top panel at full charge. [Feature guide](docs/control-panel-battery.md#english)
+- 赞美 [tylermcm](https://github.com/tylermcm) 贡献控制面板电量显示。 [PR #43](https://github.com/JKWTCN/z7ii-extensions/pull/43)
+- Thanks to [tylermcm](https://github.com/tylermcm) for contributing the control panel battery percentage display. [PR #43](https://github.com/JKWTCN/z7ii-extensions/pull/43)
+
+- 照片模式下，LCD 和 EVF 可独立设置 DISP 页面及组件，各自记住所选页面。EVF 自定义默认关闭。已在 Z 7 II 实机验证 EVF 从「曝光」切回「标准」，以及眼感切换后两边各自恢复页面。 [功能说明与实机截图](docs/custom-disp.md)
+- In photo mode, the monitor and EVF have separate DISP pages and component settings, and each remembers its selected page. EVF customization is off by default. A Z 7 II test verified cycling from Exposure back to Standard and restoring each display’s page after switching with the eye sensor. [Feature guide and camera screenshots](docs/custom-disp.md)
+- 赞美 [NightflyX66](https://github.com/NightflyX66) 贡献照片模式下独立的 EVF DISP 页面设置。 [PR #39](https://github.com/JKWTCN/z7ii-extensions/pull/39)
+- Thanks to [NightflyX66](https://github.com/NightflyX66) for contributing independent EVF DISP settings in photo mode. [PR #39](https://github.com/JKWTCN/z7ii-extensions/pull/39)
+
+- 非 CPU 镜头合焦辅助新增 EVF 支持，可选择尼康或反向旋向，并通过照片 f2 长按切换。N/R 旋向提示可短暂显示或常显。已通过 Z 7 II 实机验证。 [功能说明与实机截图](docs/non-cpu-focus-assist.md#v0430) · [Issue #33](https://github.com/JKWTCN/z7ii-extensions/issues/33)
+- Non-CPU lens focus assist now works in the EVF. Choose Nikon or reversed ring direction, or switch with an assigned photo f2 long press. The N/R indicator can appear briefly or stay visible. Verified on a Z 7 II. [Feature guide and camera screenshots](docs/non-cpu-focus-assist.md#v0430)
+
+- 非 CPU 镜头新增默认开启的「电子测距」，可提示前焦／后焦并显示原厂合焦绿框。陷阱对焦可在电子测距确认合焦时触发。已通过 Z 7 II 实机验证。 [功能说明与实机截图](docs/non-cpu-focus-assist.md#v0430)
+- Non-CPU lenses gain an **Electronic rangefinder** that is on by default. It shows near or far arrows and the camera’s green focus box, and its focus confirmation can trigger trap focus. Verified on a Z 7 II. [Feature guide and camera screenshot](docs/non-cpu-focus-assist.md#v0430)
+
+- 照片自动区域 AF、宽区域 L 和自定义 C1／C2 支持多主体识别框与双眼框。照片拍摄菜单新增「宽区域主体切换」，可用原厂方向键或 f2 分配的方向键切换区内主体。多框显示、切换和截图已通过 Z 7 II 实机验证。 [功能说明与实机截图](docs/subject-af-multiple-boxes.md) · [取景截图](docs/screen-capture.md#v0430)
+- Photo Auto-area AF, Wide-area L, and custom C1/C2 can display multiple subjects and both detected eyes. **Wide-area subject switching** allows the native direction keys or f2 direction assignments to select an in-area subject. Multiple boxes, switching, and screen capture were verified on a Z 7 II. [Feature guide and on-camera screenshots](docs/subject-af-multiple-boxes.md#english) · [Live-view capture](docs/screen-capture.md#v0430)
+
+- 导出日志可保留不完整异常记录的可读前缀，并记录同编号附件的字节数。 [导出日志](docs/firmware-version.md#导出日志--export-log)
+- **Export log** can save the readable prefix of a partial crash report and report the attachment size. [Export log](docs/firmware-version.md#导出日志--export-log)
+- 「照片拍摄菜单 → 增强动物识别」新增关、猫、狗三种模式，默认关闭。Gen2 R14b 使用猫狗专精模型补检，保留贴边和较小的头框。升级后请重新选择模式，并成对更新主、副模块。Z 7 II 实机日志确认两种模式均提交候选，狗模式触发模型眼锁。 [增强动物识别](docs/enhanced-animal-detection.md)
+- **Photo Shooting Menu → Enhanced animal detection** offers Off, Cat, and Dog and defaults to Off. Gen2 R14b uses species-specific models and keeps more small or edge-adjacent head boxes. After upgrading, select the mode again and update both modules together. Z 7 II logs confirmed candidate submissions in both modes and a model eye lock in Dog mode. [Enhanced animal detection](docs/enhanced-animal-detection.md#english)
+- 赞美 [ADTouGou](https://github.com/ADTouGou) 贡献 Gen2 R14b 猫狗专精识别模型。 [PR #44](https://github.com/JKWTCN/z7ii-extensions/pull/44)
+- Thanks to [ADTouGou](https://github.com/ADTouGou) for contributing the Gen2 R14b species-specific cat and dog detection models. [PR #44](https://github.com/JKWTCN/z7ii-extensions/pull/44)
+
+- 鸟类 AF 换用两阶段纯整数模型，在同一帧检测鸟类并定位可见鸟眼。使用副 EXPEED 6 时请成对更新 `Z72APP.BIN` 和 `Z72SLV.BIN`。Z 7 II 实机日志记录了 717 次副核往返，平均 34.51 ms，零超时。 [鸟类 AF](docs/bird-af.md#v0430)
+- Bird AF uses a two-stage integer model to detect birds and refine a visible eye in the same frame. Update `Z72APP.BIN` and `Z72SLV.BIN` together for the second EXPEED 6 path. A Z 7 II log recorded 717 companion round trips averaging 34.51 ms with zero timeouts. [Bird AF](docs/bird-af.md#v0430)
+- 赞美 [nie-yuki](https://github.com/nie-yuki) 贡献两阶段纯整数鸟类检测与鸟眼定位模型。 [PR #45](https://github.com/JKWTCN/z7ii-extensions/pull/45)
+- Thanks to [nie-yuki](https://github.com/nie-yuki) for contributing the two-stage integer model for bird detection and eye refinement. [PR #45](https://github.com/JKWTCN/z7ii-extensions/pull/45)
 
 ## v0.42.0
 

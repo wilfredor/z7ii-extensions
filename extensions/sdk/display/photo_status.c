@@ -33,7 +33,7 @@ static const struct z72_inline_site status_draw_site={
 };
 static z72_u32 last_page,repaint_passes;
 static volatile z72_u32 invalidated;
-enum { PHOTO_LCD_PAGE=0x3b15u, REPAINT_PASSES=8u };
+enum { REPAINT_PASSES=8u };
 
 /* A DISP page change rebuilds the stock layer over the status row without
  * touching our objects, so they stay valid but unpainted. Repaint for a few
@@ -196,7 +196,7 @@ void z72_live_status_update(z72_u32 output_before)
     if (z72_display_work_pending() || !CALL(0x1052336bu,z72_u32,void)()) return;
     if (count && status_draw_hook==Z72_INLINE_BUSY)
         status_draw_hook=z72_inline_call_install(&status_draw_site,(z72_u32)draw_live_status);
-    z72_u32 page=CALL(0x1063c7d5u,z72_u32,z72_u32)(PHOTO_LCD_PAGE);
+    z72_u32 page=CALL(0x1063c7d5u,z72_u32,z72_u32)(evf ? Z72_PHOTO_EVF_PAGE : Z72_PHOTO_LCD_PAGE);
     if (page!=last_page || __atomic_exchange_n(&invalidated,0,__ATOMIC_ACQ_REL)) repaint_passes=REPAINT_PASSES;
     last_page=page;
     int repaint=last_output!=output || last_orientation!=orientation || last_movie_layout!=movie_layout || repaint_passes;

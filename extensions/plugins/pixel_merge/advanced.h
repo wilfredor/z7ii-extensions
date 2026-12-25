@@ -31,8 +31,7 @@
 #include "core/ps_lens.h"
 
 enum {
-    ADV_CHECKPOINT_SHIFT=4, ADV_CHECKPOINT_ROWS=1u<<ADV_CHECKPOINT_SHIFT,
-    ADV_CHECKPOINTS=(MERGE_RAW_HEIGHT+ADV_CHECKPOINT_ROWS-1)>>ADV_CHECKPOINT_SHIFT,
+    ADV_CHECKPOINTS=MERGE_CHECKPOINTS,
     ADV_READ_ROWS=MERGE_ROWS+MERGE_HALO,     /* packed rows per read: fits MERGE_INPUT_BYTES */
     ADV_SLEEP_ROWS=128,                      /* decoded rows between merge_sleep(1)          */
     ADV_POOL_RESERVE=0x200000u,              /* headroom left in pool 0, as movie_slow_shutter */
@@ -54,6 +53,12 @@ struct adv_context {
     void (*progress)(unsigned);
     ps_dng_writer dng;
     int file;
+#ifdef Z72_PIXEL_MERGE_PEER
+    struct merge_stream_peer peer;
+    uint16_t *peer_scratch;
+    unsigned next_y,peer_failed;
+    struct merge_lossless initial[PIXEL_MAX_SHOTS];
+#endif
 };
 
 /* One merge worker (job.c): keep the large structures off the native task stack. */
@@ -84,33 +89,9 @@ static unsigned adv_lossless_rows(struct adv_context *adv,unsigned frame,z72_u32
     struct merge_source *source=&merge_sources[frame];
     struct merge_lossless *state=&source->compressed;
     struct merge_lossless *checkpoints=adv->checkpoints+frame*ADV_CHECKPOINTS;
-    unsigned end=row+rows,valid=adv->valid[frame];
-    /* Restart from the nearest checkpoint at or before `row` when the decoder is past it
-     * (overlapping band reads) or a later checkpoint skips decoding. */
-    unsigned k=row>>ADV_CHECKPOINT_SHIFT;
-    if (k>=valid) k=valid-1u;
-    if (state->row>row || checkpoints[k].row>state->row) {
-        *state=checkpoints[k];
-        adv->reader=(struct merge_reader){adv->input,0,0};
-    }
-    while (state->row<end) {
-        unsigned at=state->row;
-        if (!(at&(ADV_CHECKPOINT_ROWS-1u)) && (at>>ADV_CHECKPOINT_SHIFT)==valid &&
-            valid<ADV_CHECKPOINTS) {
-            checkpoints[valid++]=*state;
-            adv->valid[frame]=(unsigned short)valid;
-        }
-        unsigned stop=((at>>ADV_CHECKPOINT_SHIFT)+1u)<<ADV_CHECKPOINT_SHIFT;
-        if (stop>end) stop=end;
-        /* Rows before `row` are decoded into the first output row and then overwritten. */
-        unsigned first=row>at ? row : at;
-        if (first>stop) first=stop;
-        unsigned short *dest=first<stop ? pixels+(first-row)*MERGE_RAW_WIDTH : pixels;
-        unsigned status=merge_read_lossless(&adv->reader,state,&merge_codes,dest,first,stop-first,
-                                            file,0);
-        if (status) return status;
-    }
-    return 0;
+    struct merge_card_bytes card={file,0};
+    struct merge_byte_source bytes={&card,merge_card_read_bytes};
+    return merge_decode_at(&adv->reader,state,checkpoints,&adv->valid[frame],&merge_codes,pixels,row,rows,bytes);
 }
 
 static unsigned adv_decode(struct adv_context *adv,unsigned frame,unsigned row,unsigned rows,
@@ -169,16 +150,96 @@ static int adv_write(void *ctx,const void *data,uint32_t bytes)
     return merge_write(adv->file,data,bytes) ? 0 : -1;
 }
 
-static int adv_emit_rows(void *ctx,uint32_t y0,uint32_t rows,const uint16_t *rgb)
+#ifdef Z72_PIXEL_MERGE_PEER
+enum { ADV_PEER_SCRATCH=8*MERGE_RAW_WIDTH*2, ADV_RETRY_LOCAL=MERGE_SERIES_ERROR+2 };
+
+static int adv_write_rows(void *ctx,uint32_t y0,uint32_t rows,const uint16_t *rgb)
 {
     struct adv_context *adv=ctx;
     (void)y0;
     return ps_dng_rows(&adv->dng,rgb,rows);
 }
 
+static int adv_peer_bytes(void *ctx,unsigned frame,unsigned offset,void *dst,unsigned bytes)
+{
+    struct adv_context *adv=ctx;
+    struct merge_source *source=&merge_sources[frame];
+    z72_u32 local[10],*file=source->open ? source->file : local;
+    int opened=source->open || card_open(file,source->path);
+    int ok=opened && !file[7] && file[6]==source->size &&
+        offset<=source->size && bytes<=source->size-offset && nx_read(file,offset,dst,bytes);
+    if (opened && !source->open && !nx_close(file)) ok=0;
+    if (!ok) adv->status=MERGE_FILE_ERROR;
+    return ok ? 0 : -1;
+}
+
+static int adv_peer_packed(void *ctx,unsigned frame,unsigned y,unsigned rows,void *dst)
+{
+    return adv_peer_bytes(ctx,frame,merge_sources[frame].strip+y*MERGE_ROW_BYTES,dst,rows*MERGE_ROW_BYTES);
+}
+
+static int adv_pump_peer(struct adv_context *adv)
+{
+    if (adv->peer_failed || adv->stop_requested()) return -1;
+    if (merge_stream_service(&adv->peer,&adv_job,adv_write_rows,adv_peer_packed,adv_peer_bytes,adv->peer_scratch,
+                             ADV_PEER_SCRATCH,&adv->next_y)) {
+        adv->peer_failed=1;
+        return -1;
+    }
+    int done=merge_stream_done(&adv->peer);
+    if (done<0) adv->peer_failed=1;
+    return done;
+}
+
+static int adv_wait_peer(struct adv_context *adv)
+{
+    int done;
+    while (!(done=adv_pump_peer(adv))) merge_sleep(1);
+    return done<0;
+}
+#endif
+
+static int adv_emit_rows(void *ctx,uint32_t y0,uint32_t rows,const uint16_t *rgb)
+{
+    struct adv_context *adv=ctx;
+#ifdef Z72_PIXEL_MERGE_PEER
+    if (adv->peer.buffer) {
+        while (adv->next_y<y0) {
+            if (adv_pump_peer(adv) && adv->next_y<y0) {
+                adv->peer_failed=1;
+                return -1;
+            }
+            if (adv->next_y<y0) merge_sleep(1);
+        }
+        if (adv->next_y!=y0 || ps_dng_rows(&adv->dng,rgb,rows)) return -1;
+        adv->next_y+=rows;
+        return 0;
+    }
+#endif
+    (void)y0;
+    return ps_dng_rows(&adv->dng,rgb,rows);
+}
+
 static uint32_t adv_ticks_us(void *ctx) { (void)ctx; return merge_tick()*1000u; }
-static int adv_cancelled(void *ctx) { return ((struct adv_context *)ctx)->stop_requested(); }
-static void adv_yield(void *ctx) { (void)ctx; merge_sleep(1); }
+static int adv_cancelled(void *ctx)
+{
+    struct adv_context *adv=ctx;
+#ifdef Z72_PIXEL_MERGE_PEER
+    if (adv->peer_failed) return 1;
+#endif
+    return adv->stop_requested();
+}
+
+static void adv_yield(void *ctx)
+{
+#ifdef Z72_PIXEL_MERGE_PEER
+    struct adv_context *adv=ctx;
+    if (adv->peer.buffer) adv_pump_peer(adv);
+#else
+    (void)ctx;
+#endif
+    merge_sleep(1);
+}
 
 /* Core permille: alignment 0..400, merge 400..1000. The menu shows "Aligning frames"
  * below 25 % and "Merging and writing" from 25 % to 97 %, as for the legacy merge. */
@@ -424,10 +485,10 @@ static unsigned adv_status(int rc,const struct adv_context *adv)
     }
 }
 
-static unsigned merge_write_advanced(unsigned count,unsigned format,const struct merge_color *color,
+static unsigned merge_write_advanced_mode(unsigned count,unsigned format,const struct merge_color *color,
                                      const struct merge_metadata *metadata,const char *temp,
                                      const char *final,int (*stop_requested)(void),
-                                     void (*progress)(unsigned),unsigned *used)
+                                     void (*progress)(unsigned),unsigned *used,int allow_stream)
 {
     const unsigned scale=count>=16 ? 2u : 1u;
     const enum ps_algorithm algorithm=format==MERGE_DNG_FAST ? PS_ALG_FAST : PS_ALG_ADAPTIVE;
@@ -461,35 +522,11 @@ static unsigned merge_write_advanced(unsigned count,unsigned format,const struct
     }
     merge_huffman(&merge_codes);
 
-    /* Arena: the largest band that fits pool 0 or pool 1, never failing hard on the first refusal.
-     * Adaptive: every band with the same-site motion pairs first (one more frame buffer),
-     * then every band without them (motion still tested against the reference). */
-    void *arena_owner=0;
+    void *arena_owner=0,*peer_owner=0;
     unsigned char *arena_base=0;
     size_t arena_bytes=0;
-    ps_params_default(&adv_params,algorithm,scale);
-    /* local_motion stays 0 (the default): the per-tile local motion search is desktop opt-in
-     * only (RESULTS.md, "Held-out validation"). */
-    for (unsigned pass=0;pass<2 && !arena_base;++pass) {
-        adv_params.motion_pairs=(unsigned char)!pass;
-        for (unsigned i=0;i<sizeof(adv_band_ladder)/sizeof(*adv_band_ladder) && !arena_base;++i) {
-            adv_params.band_rows=adv_band_ladder[i];
-            size_t need=ps_job_memory(&adv_params,count,adv_info);
-            if (!need || need>0x7fffffffu) continue;
-            for (unsigned pool=0;pool<ADV_POOLS && !arena_base;++pool) {
-                if (!adv_pool_fits(pool,(z72_u32)need+63u,(z72_u32)need+63u)) continue;
-                arena_base=adv_alloc((z72_u32)need,pool,&arena_owner);
-                arena_bytes=need;
-            }
-        }
-    }
-    if (!arena_base) {
-        CALL(0x1034fe7fu,void,void *)(glue_owner);
-        return MERGE_MEMORY_ERROR;
-    }
     ps_arena arena;
-    ps_arena_init(&arena,arena_base,arena_bytes);
-
+    ps_params_default(&adv_params,algorithm,scale);
     CALL(0x10361035u,void,void *,z72_u32)(&adv_job,sizeof(adv_job));
     adv_job.params=&adv_params;
     adv_job.frames=count;
@@ -500,10 +537,64 @@ static unsigned merge_write_advanced(unsigned count,unsigned format,const struct
     adv_job.hal=(ps_hal){&adv,adv_ticks_us,adv_cancelled,adv_progress,adv_yield};
     adv_job.arena=&arena;
 
-    unsigned status=stop_requested() ? MERGE_CANCELLED : 0;
-    if (!status) status=adv_status(ps_job_prepare(&adv_job),&adv);
+    unsigned status=stop_requested() ? MERGE_CANCELLED : adv_status(ps_job_prepare(&adv_job),&adv);
     if (!status && (adv_job.out_width!=meta->width || adv_job.out_height!=meta->height))
         status=MERGE_LAYOUT_ERROR;
+
+    unsigned dual=0;
+#ifdef Z72_PIXEL_MERGE_PEER
+    uint32_t packed_frames=0;
+    if (!status && allow_stream && merge_stream_available()) {
+        if (adv_pool_fits(1,ADV_PEER_SCRATCH+63u,ADV_PEER_SCRATCH+63u))
+            adv.peer_scratch=(void *)adv_alloc(ADV_PEER_SCRATCH,1,&peer_owner);
+        if (!adv.peer_scratch) adv.peer_scratch=nx_alloc(ADV_PEER_SCRATCH,&peer_owner);
+        dual=adv.peer_scratch!=0;
+        for (unsigned i=0;i<count;++i) {
+            if (merge_sources[i].packed) packed_frames|=1u<<i;
+            adv.initial[i]=merge_sources[i].compressed;
+        }
+    }
+#else
+    (void)allow_stream;
+#endif
+    /* Find a band size and motion plan that fit both arenas. If the peer
+     * cannot reserve one, retry the existing master arena ladder. */
+    for (int stream=(int)dual;stream>=0 && !arena_base && !status;--stream) {
+        for (unsigned pass=0;pass<2 && !arena_base && !status;++pass) {
+            adv_params.motion_pairs=(unsigned char)!pass;
+            for (unsigned i=0;i<sizeof(adv_band_ladder)/sizeof(*adv_band_ladder) && !arena_base && !status;++i) {
+                if (stop_requested()) { status=MERGE_CANCELLED; break; }
+                adv_params.band_rows=adv_band_ladder[i];
+                size_t need=ps_job_memory(&adv_params,count,adv_info);
+                if (!need || need>0x7fffffffu) continue;
+                for (unsigned pool=0;pool<ADV_POOLS && !arena_base;++pool) {
+                    if (!adv_pool_fits(pool,(z72_u32)need+63u,(z72_u32)need+63u)) continue;
+                    arena_base=adv_alloc((z72_u32)need,pool,&arena_owner);
+                }
+                if (!arena_base) continue;
+#ifdef Z72_PIXEL_MERGE_PEER
+                if (stream) {
+                    adv_job.align_mask=0x55555555u;
+                    if (merge_stream_open(&adv.peer,(uint32_t)need,&adv_job,packed_frames,adv.initial))
+                        adv_job.band_step=2;
+                    else {
+                        adv_job.align_mask=0;
+                        CALL(0x1034fe7fu,void,void *)(arena_owner);
+                        arena_base=0;
+                        continue;
+                    }
+                }
+#endif
+                arena_bytes=need;
+            }
+        }
+    }
+    if (!arena_base) {
+        if (peer_owner) CALL(0x1034fe7fu,void,void *)(peer_owner);
+        CALL(0x1034fe7fu,void,void *)(glue_owner);
+        return status ? status : MERGE_MEMORY_ERROR;
+    }
+    ps_arena_init(&arena,arena_base,arena_bytes);
 
     /* Keep up to MERGE_KEEP_OPEN handles open, as the legacy band reader does. */
     if (!status && count<=MERGE_KEEP_OPEN) {
@@ -521,6 +612,17 @@ static unsigned merge_write_advanced(unsigned count,unsigned format,const struct
      * reference frame alone as a merge. With some frames aligned the merge is saved and
      * *used < count makes the menu show a distinct warning. */
     if (!status) {
+#ifdef Z72_PIXEL_MERGE_PEER
+        if (adv.peer.buffer) {
+            merge_stream_align(&adv.peer);
+            int result=ps_align(&adv_job);
+            if (result!=PS_OK && result!=PS_ERR_ALIGN) status=adv_status(result,&adv);
+            else if (adv_wait_peer(&adv) || !merge_stream_join_alignment(&adv.peer,&adv_job)) {
+                adv.peer_failed=1;
+                status=MERGE_OUTPUT_ERROR;
+            } else if (adv_job.frames_aligned<2) status=MERGE_ALIGN_ERROR;
+        } else
+#endif
         status=adv_status(ps_align(&adv_job),&adv);
         *used=adv_job.frames_aligned;
     }
@@ -533,10 +635,31 @@ static unsigned merge_write_advanced(unsigned count,unsigned format,const struct
         adv.dng=(ps_dng_writer){adv_write,&adv,0,0,0,0};
         status=ps_dng_begin(&adv.dng,meta,glue+header_offset) ? MERGE_OUTPUT_ERROR : 0;
     }
-    if (!status) status=adv_status(ps_merge(&adv_job),&adv);
+    if (!status) {
+#ifdef Z72_PIXEL_MERGE_PEER
+        if (adv.peer.buffer) merge_stream_start(&adv.peer);
+#endif
+        status=adv_status(ps_merge(&adv_job),&adv);
+#ifdef Z72_PIXEL_MERGE_PEER
+        if (!status && adv.peer.buffer && (adv_wait_peer(&adv) || adv.next_y!=meta->height)) {
+            adv.peer_failed=1;
+            status=MERGE_OUTPUT_ERROR;
+        }
+#endif
+    }
     if (!status && ps_dng_end(&adv.dng)) status=MERGE_OUTPUT_ERROR;
 
+#ifdef Z72_PIXEL_MERGE_PEER
+    int retry=adv.peer_failed && !stop_requested() && !adv.status;
+    merge_stream_close(&adv.peer);
+    if (retry) {
+        for (unsigned i=0;i<count;++i)
+            if (!merge_sources[i].packed) merge_sources[i].compressed=adv.checkpoints[i*ADV_CHECKPOINTS];
+        status=ADV_RETRY_LOCAL;
+    }
+#endif
     merge_close_sources(count);
+    if (peer_owner) CALL(0x1034fe7fu,void,void *)(peer_owner);
     CALL(0x1034fe7fu,void,void *)(arena_owner);
     CALL(0x1034fe7fu,void,void *)(glue_owner);
 
@@ -544,10 +667,23 @@ static unsigned merge_write_advanced(unsigned count,unsigned format,const struct
         if (!status) progress(98);
         if (CALL(0x105be9ddu,z72_u32,int)(adv.file) && !status) status=MERGE_OUTPUT_ERROR;
         if (!status && stop_requested()) status=MERGE_CANCELLED;
-        if (!status && CALL(0x105beb5bu,z72_u32,const char *,const char *)(temp,final))
-            status=MERGE_OUTPUT_ERROR;
+        if (!status) status=merge_commit_output(temp,final);
         if (status) CALL(0x105beb81u,z72_u32,const char *)(temp);
         if (!status) progress(100);
     }
+    return status;
+}
+
+static unsigned merge_write_advanced(unsigned count,unsigned format,const struct merge_color *color,
+                                    const struct merge_metadata *metadata,const char *temp,const char *final,
+                                    int (*stop_requested)(void),void (*progress)(unsigned),unsigned *used)
+{
+    unsigned status=merge_write_advanced_mode(count,format,color,metadata,temp,final,stop_requested,progress,used,1);
+#ifdef Z72_PIXEL_MERGE_PEER
+    if (status==ADV_RETRY_LOCAL) {
+        z72_pixel_merge_peer_retry();
+        status=merge_write_advanced_mode(count,format,color,metadata,temp,final,stop_requested,progress,used,0);
+    }
+#endif
     return status;
 }

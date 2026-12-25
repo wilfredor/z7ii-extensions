@@ -323,6 +323,12 @@ typedef struct mg_ctx {
     /* cooperative scheduling, see mg_poll */
     uint32_t work;
     int stop;
+#if defined(Z72_PIXEL_MERGE_PEER) && !defined(Z72_SUBJECT_AF_SLAVE)
+    struct mg_peer_control *peer;
+    struct mg_peer_buffer *peer_buffer;
+    uint32_t peer_first;
+    int peer_new_band, peer_new_lut;
+#endif
 } mg_ctx;
 
 /* Adds `work` (MG_W_* units) and, once MG_POLL_WORK has built up, yields and checks for
@@ -1331,7 +1337,8 @@ static int mg_any_clip(mg_ctx *c, const uint16_t *p, size_t n, uint32_t clip)
 
 #define MG_W(x) (is_ref ? ((x) < MG_REF_FLOOR ? (uint32_t)MG_REF_FLOOR : (uint32_t)(x)) : (uint32_t)(x))
 
-PS_INLINE void mg_accum(mg_ctx *c, unsigned n, const int is_ref, const int win3, const int chk)
+PS_INLINE void mg_accum(mg_ctx *c, const ps_frame_info *info, uint32_t first, uint32_t end,
+                        uint32_t *acc, const int is_ref, const int win3, const int chk)
 {
     const mg_plan *pl = &c->pl;
     const uint32_t W = pl->W, sh = pl->sh, out_w = pl->out_w, nqc = pl->nqc;
@@ -1350,15 +1357,15 @@ PS_INLINE void mg_accum(mg_ctx *c, unsigned n, const int is_ref, const int win3,
     if (hi - lo < (int32_t)win) return;
     const uint32_t vspan = (uint32_t)(hi - lo) - win;
     const uint32_t umax = W - win;
-    const uint16_t *blk = c->job->info[n].black;
+    const uint16_t *blk = info->black;
     uint32_t offs[4];
     for (unsigned s = 0; s < 4u; ++s) offs[s] = (uint32_t)MG_OFFSET - blk[s];
     const uint32_t step = 256u >> sh;
     const int use_fb = is_ref && pl->fallback;
     const uint32_t thr = c->thr;
-    const uint32_t clip = c->job->info[n].white;   /* clip level, see MG_CLIPPED */
+    const uint32_t clip = info->white;   /* clip level, see MG_CLIPPED */
 
-    for (uint32_t i = 0; i < c->bh; ++i) {
+    for (uint32_t i = first; i < end; ++i, acc += (size_t)out_w * 6u) {
         if (mg_poll(c, out_w * (win3 ? (uint32_t)MG_W_ACC3 : (uint32_t)MG_W_ACC2))) return;
         uint32_t oi = c->oy0 + i;
         int32_t y_q8 = (int32_t)(pl->T << 8) + (int32_t)(oi << (8u - sh));
@@ -1367,7 +1374,7 @@ PS_INLINE void mg_accum(mg_ctx *c, unsigned n, const int is_ref, const int win3,
         const uint8_t *rrow = c->rfin + (size_t)qr * nqc;
         const uint8_t *crow = c->cls + (size_t)qr * nqc;
         const uint16_t *arow = c->accr + (size_t)qr * nqc;
-        uint32_t *arow_acc = c->acc + (size_t)i * out_w * 6u;
+        uint32_t *arow_acc = acc;
         for (uint32_t k = 0; k < pl->nb; ++k) {
             uint32_t j0 = k << (MG_BLOCK_SHIFT + sh);
             uint32_t j1 = j0 + (16u << sh);
@@ -1483,25 +1490,24 @@ PS_INLINE void mg_accum(mg_ctx *c, unsigned n, const int is_ref, const int win3,
 
 /* With clip tests (one generic copy): used for a frame and band only when the rows read for
  * the band hold a clipped sample, so the specialised copies below keep their speed. */
-static void mg_accum_clip(mg_ctx *c, unsigned n, int is_ref, int win3) { mg_accum(c, n, is_ref, win3, 1); }
-
-static void mg_accum_frame3(mg_ctx *c, unsigned n) { mg_accum(c, n, 0, 1, 0); }
-static void mg_accum_frame2(mg_ctx *c, unsigned n) { mg_accum(c, n, 0, 0, 0); }
-static void mg_accum_ref3(mg_ctx *c, unsigned n) { mg_accum(c, n, 1, 1, 0); }
-static void mg_accum_ref2(mg_ctx *c, unsigned n) { mg_accum(c, n, 1, 0, 0); }
+static void mg_accum_clip(mg_ctx *c, const ps_frame_info *info, uint32_t first, uint32_t end,
+                          uint32_t *acc, int is_ref, int win3)
+{
+    mg_accum(c, info, first, end, acc, is_ref, win3, 1);
+}
 
 /* Accumulate frame n (the reference when is_ref), testing clipped samples where needed. */
-static void mg_accum_any(mg_ctx *c, unsigned n, int is_ref)
+static void mg_accum_rows(mg_ctx *c, const ps_frame_info *info, uint32_t first, uint32_t end,
+                          uint32_t *acc, int is_ref)
 {
-    int win3 = c->pl.win == 3u;
     if (is_ref ? c->ref_clip : c->frm_clip) {
-        mg_accum_clip(c, n, is_ref, win3);
+        mg_accum_clip(c, info, first, end, acc, is_ref, c->pl.win == 3u);
     } else if (is_ref) {
-        if (win3) mg_accum_ref3(c, n);
-        else mg_accum_ref2(c, n);
+        if (c->pl.win == 3u) mg_accum(c, info, first, end, acc, 1, 1, 0);
+        else mg_accum(c, info, first, end, acc, 1, 0, 0);
     } else {
-        if (win3) mg_accum_frame3(c, n);
-        else mg_accum_frame2(c, n);
+        if (c->pl.win == 3u) mg_accum(c, info, first, end, acc, 0, 1, 0);
+        else mg_accum(c, info, first, end, acc, 0, 0, 0);
     }
 }
 
@@ -1531,6 +1537,19 @@ PS_INLINE void mg_emit_row(const mg_ctx *c, const uint32_t *a, uint16_t *o, uint
     }
 }
 
+#ifdef Z72_PIXEL_MERGE_PEER
+#include "ps_merge_peer.h"
+#endif
+
+static int mg_accum_any(mg_ctx *c, unsigned n, int is_ref)
+{
+#if defined(Z72_PIXEL_MERGE_PEER) && !defined(Z72_SUBJECT_AF_SLAVE)
+    if (c->peer) return mg_peer_accum(c, &c->job->info[n], is_ref);
+#endif
+    mg_accum_rows(c, &c->job->info[n], 0, c->bh, c->acc, is_ref);
+    return c->stop ? PS_ERR_CANCELLED : PS_OK;
+}
+
 static int mg_emit(mg_ctx *c)
 {
     ps_job *job = c->job;
@@ -1543,6 +1562,11 @@ static int mg_emit(mg_ctx *c)
             if (mg_poll(c, out_w * MG_W_EMIT)) return PS_ERR_CANCELLED;
             const uint32_t *a = c->acc + (size_t)(r0 + i) * out_w * 6u;
             uint16_t *o = c->out + (size_t)i * out_w * 3u;
+#if defined(Z72_PIXEL_MERGE_PEER) && !defined(Z72_SUBJECT_AF_SLAVE)
+            if (c->peer && r0 + i >= c->peer_first)
+                mg_peer_emit_row(c, r0 + i, o);
+            else
+#endif
             if (c->band_clip) mg_emit_row(c, a, o, out_w, 1);
             else mg_emit_row(c, a, o, out_w, 0);
             if (job->sink.emit_mask) {
@@ -1773,16 +1797,31 @@ int ps_merge(ps_job *job)
     mg_build_lut(c);
     ps_prof_end(job, PS_STAGE_KERNEL, t0);
     if (c->stop) { rc = PS_ERR_CANCELLED; goto done; }
+#if defined(Z72_PIXEL_MERGE_PEER) && !defined(Z72_SUBJECT_AF_SLAVE)
+    if (!job->band_step) mg_peer_open(c);
+#endif
 
     {
         uint32_t nbands = 0;
         for (uint32_t y = 0; y < pl->out_h; y += pl->band_rows) ++nbands;
-        uint32_t b = 0;
-        for (uint32_t oy = 0; oy < pl->out_h; oy += pl->band_rows, ++b) {
+        const unsigned step = job->band_step ? job->band_step : 1u;
+        const unsigned first = job->band_step ? job->band_first : 0u;
+        for (uint32_t b = first; b < nbands; b += step) {
+            uint32_t oy = b * pl->band_rows;
             if (mg_cancelled(job)) { rc = PS_ERR_CANCELLED; goto done; }
             c->oy0 = oy;
             c->bh = pl->out_h - oy < pl->band_rows ? pl->out_h - oy : pl->band_rows;
+#if defined(Z72_PIXEL_MERGE_PEER) && !defined(Z72_SUBJECT_AF_SLAVE)
+            mg_peer_begin_band(c);
+#endif
             rc = mg_band(c);
+#if defined(Z72_PIXEL_MERGE_PEER) && !defined(Z72_SUBJECT_AF_SLAVE)
+            if (rc == MG_PEER_FAILED) {
+                mg_peer_close(c);
+                c->work = 0;
+                rc = mg_band(c);
+            }
+#endif
             if (rc) goto done;
             if (job->hal.progress)
                 job->hal.progress(job->hal.ctx, 400u + ps_udiv32(600u * (b + 1u), nbands));
@@ -1792,6 +1831,9 @@ int ps_merge(ps_job *job)
     }
     rc = PS_OK;
 done:
+#if defined(Z72_PIXEL_MERGE_PEER) && !defined(Z72_SUBJECT_AF_SLAVE)
+    mg_peer_close(c);
+#endif
     if (job->profile) {
         if (job->arena->peak > job->profile->arena_peak) job->profile->arena_peak = job->arena->peak;
         job->profile->arena_allocations = job->arena->allocations;
@@ -1914,9 +1956,12 @@ static int mg_band(mg_ctx *c)
             ps_prof_end(job, PS_STAGE_ROBUST, t0);
 
             t0 = ps_prof_begin(job);
-            mg_accum_any(c, fn, 0);
+            rc = mg_accum_any(c, fn, 0);
             ps_prof_end(job, PS_STAGE_ACCUMULATE, t0);
-            if (c->stop) return PS_ERR_CANCELLED;
+            if (rc) {
+                c->frmbuf = bufs[0];
+                return rc;
+            }
         }
         c->frmbuf = bufs[0];
         if (pair) ++oi;
@@ -1924,9 +1969,9 @@ static int mg_band(mg_ctx *c)
 
     if (mg_cancelled(job)) return PS_ERR_CANCELLED;
     t0 = ps_prof_begin(job);
-    mg_accum_any(c, c->ref, 1);
+    rc = mg_accum_any(c, c->ref, 1);
     ps_prof_end(job, PS_STAGE_ACCUMULATE, t0);
-    if (c->stop) return PS_ERR_CANCELLED;
+    if (rc) return rc;
 
     return mg_emit(c);
 }

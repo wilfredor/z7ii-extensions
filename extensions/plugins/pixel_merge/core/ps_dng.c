@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 /* This product includes DNG technology under license by Adobe. */
+/* This product includes DNG technology under license by Adobe. */
 /*
  * ps_dng.c: streaming DNG (classic little-endian TIFF) writer for ps_core output.
  *

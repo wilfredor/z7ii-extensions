@@ -1,12 +1,12 @@
 /* SPDX-License-Identifier: MIT */
-/* Queue closed NEFs from the image notice and rewrite their Exif lens names
+/* Queue closed JPEG and NEF files from the image notice and fill missing Exif lens brands
  * on the plugin's own task.
  *
  * - Notice: Z72_PHOTO_IMAGE_NOTICE with event 0x041f0002 and a pointer to the
  *   DCIM id, filtered and queued exactly as ftp_upload/service.c does
  *   (ftp_image_before/ftp_image_after). The callbacks only copy the id.
  * - Task: z72_native_task_start (sdk/core/native_task.h), as pixel_merge/job.c.
- * - Path: pixel_nef_path (sdk/core/nef_file.c), retried like pixel_nef_tag().
+ * - Path: dcim_file_path resolves the physical file from its complete DCF id.
  * - Files taken while another feature owns photo capture (pixel shift series,
  *   pre-capture, trap focus, a running merge) are not queued; pixel shift
  *   rewrites its own frames. */
@@ -14,8 +14,7 @@
 #include "photo_capture_hooks.h"
 #include "photo_capture_state.h"
 #include "native_task.h"
-#include "nef_file.h"
-#include "dcim_catalog.h"
+#include "dcim_index.h"
 #include "lens_exif.h"
 
 typedef z72_u32 u32;
@@ -36,8 +35,7 @@ static u32 lx_image_before(u32 event,u32 argument)
     if (!lens_exif_enabled() || event!=LX_IMAGE_CLOSED || (argument&3u) ||
         argument<0xb1800000u || argument>0xb5f00000u-20u) return 0;
     u32 id=*(const u32 *)argument;
-    /* (id&15)==1 is a NEF id (ftp_upload/service.c photo_format). */
-    if ((id&15u)!=1u || !dcim_card_id(id) || !__atomic_load_n(&lx_started,__ATOMIC_ACQUIRE) ||
+    if ((id&15u)>1u || !dcim_card_id(id) || !__atomic_load_n(&lx_started,__ATOMIC_ACQUIRE) ||
         z72_photo_capture_owned(0)) return 0;
     for (u32 i=0;i<LX_NOTICES;++i) {
         u32 free=0;
@@ -80,16 +78,18 @@ static int lx_stop(void)
 
 static void lx_process(u32 id)
 {
-    char path[96];
+    char path[DCIM_PATH_BYTES];
+    int format=(id&15u)==1u ? DCIM_MEDIA_NEF : DCIM_MEDIA_JPEG;
     u32 tries=0;
-    while (!pixel_nef_path(id,path)) {
+    while (dcim_file_path(id,path)!=format) {
         if (++tries==15) {
             __atomic_add_fetch(&lx_results[LENS_EXIF_OPEN],1,__ATOMIC_RELAXED);
             return;
         }
         lx_sleep(40);
     }
-    enum lens_exif_result result=lens_exif_rewrite(path,lx_stop);
+    enum lens_exif_result result=format==DCIM_MEDIA_NEF ? lens_exif_rewrite(path,lx_stop) :
+        lens_exif_rewrite_jpeg(path,lx_stop);
     __atomic_add_fetch(&lx_results[result],1,__ATOMIC_RELAXED);
 }
 

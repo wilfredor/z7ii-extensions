@@ -5,6 +5,9 @@ Nikon Z 7II with firmware C 1.70 only (Exif Model `NIKON Z 7_2`; FX image area, 
 raw 8288 x 5520, image 8256 x 5504 at 16,8, RGGB). The camera code runs in the Z 7II module;
 the desktop tool refuses NEFs from any other body.
 
+References to the architecture snapshot, prior-art study, and desktop benchmark report
+(`RESULTS.md`) point to the original [PR #38](https://github.com/JKWTCN/z7ii-extensions/pull/38/files).
+
 ## Goals and constraints
 
 - The camera merge code and the desktop tool use **one set of algorithm sources**:

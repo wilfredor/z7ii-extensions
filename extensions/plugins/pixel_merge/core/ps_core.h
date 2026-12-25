@@ -233,6 +233,8 @@ typedef struct ps_job {
                                               * then ps_align returns PS_ERR_ALIGN); 0 until
                                               * ps_align has run. ps_merge uses exactly these. */
     void *state;                             /* core-private (ps_state), set by ps_align */
+    uint32_t align_mask;                     /* zero: align all non-reference frames */
+    unsigned band_first, band_step;          /* zero step: emit every complete band */
 } ps_job;
 
 /* Bytes of arena the job needs (upper bound) for the given params and frame info. */

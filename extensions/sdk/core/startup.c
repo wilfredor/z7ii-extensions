@@ -31,12 +31,12 @@ void z72_setup_menu_refresh_status(const struct z72_feature_setup *setup)
     if (setup->group==Z72_SETUP_BOTTOM_GROUP) {
         row=Z72_MENU_ROWS;
         for (z72_u32 i=0;i<Z72_FEATURE_COUNT;++i) {
-            const struct z72_feature_setup *entry=z72_feature_registry[i]->setup;
+            const struct z72_feature_setup *entry=z72_feature_visible_menu(i);
             if (entry && entry->group==Z72_SETUP_GROUP) ++row;
         }
     }
     for (z72_u32 i=0;i<Z72_FEATURE_COUNT;++i) {
-        const struct z72_feature_setup *entry=z72_feature_registry[i]->setup;
+        const struct z72_feature_setup *entry=z72_feature_visible_menu(i);
         if (!entry || entry->group!=setup->group) continue;
         if (entry==setup) {
             z72_u32 *item=menu.rows[row];

@@ -149,9 +149,7 @@ static int describe(u32 output,enum shot_screen screen,struct shot_viewport *dis
     if (screen==SCREEN_PLAYBACK &&
         (!background(&display->background,bank) || !display->background.width)) return 0;
     if (!overlay(&display->overlays[0],bank+0x2000)) return 0;
-    /* The auxiliary bitmap can retain the last live AF area across app changes. */
-    if (screen==SCREEN_LIVE) return overlay(&display->overlays[1],bank+0x3000);
-    return display->overlays[0].width || display->background.width;
+    return screen==SCREEN_LIVE || display->overlays[0].width || display->background.width;
 }
 
 static __attribute__((target("hwdiv"))) u32 source_coordinate(u32 at,int origin,u32 first,
@@ -221,11 +219,25 @@ int screenshots_snapshot(u32 output,enum shot_screen screen,struct shot_display 
     if (screen==SCREEN_LIVE)
         display->focus_count=snapshot_focus(viewport->bank,display->focus);
     else if (screen==SCREEN_PLAYBACK) copy_layer(buffers->base.pixels,viewport,&viewport->background);
-    for (u32 i=0;i<2;++i) copy_layer(buffers->overlays[i].pixels,viewport,&viewport->overlays[i]);
+    copy_layer(buffers->overlays[0].pixels,viewport,&viewport->overlays[0]);
     struct shot_viewport after;
     if (!describe(output,screen,&after)) return 0;
     const unsigned char *a=(const unsigned char *)viewport,*b=(const unsigned char *)&after;
     for (u32 i=0;i<sizeof(after);++i) if (a[i]!=b[i]) return 0;
+    if (screen!=SCREEN_LIVE) return 1;
+
+    /* The AF arrow surface can be republished independently of the primary
+     * OSD. Validate it across its own copy. Focus rectangles have their own
+     * hardware layer, so a stale arrow surface need not discard the shot. */
+    u32 regs=viewport->bank+0x3000;
+    struct shot_layer aux={0},check={0};
+    if (!overlay(&aux,regs) || !aux.width) return 1;
+    copy_layer(buffers->overlays[1].pixels,viewport,&aux);
+    if (!overlay(&check,regs)) return 1;
+    a=(const unsigned char *)&aux;
+    b=(const unsigned char *)&check;
+    for (u32 i=0;i<sizeof(aux);++i) if (a[i]!=b[i]) return 1;
+    viewport->overlays[1]=aux;
     return 1;
 }
 

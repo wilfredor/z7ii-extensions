@@ -90,7 +90,7 @@ z72_u32 z72_features_menu_rows(enum z72_menu_group group,struct z72_menu_row *ro
 {
     z72_u32 count=0;
     for (z72_u32 i=0;i<Z72_FEATURE_COUNT;++i) {
-        const struct z72_feature_setup *setup=z72_feature_registry[i]->setup;
+        const struct z72_feature_setup *setup=z72_feature_visible_menu(i);
         if (setup && setup->group==group) rows[count++]=(struct z72_menu_row){0,setup->open,setup->value()};
     }
     return count;
@@ -101,7 +101,7 @@ struct z72_menu_page z72_features_menu_bind(enum z72_menu_group group,z72_u32 ro
 {
     struct z72_menu_page initial={0};
     for (z72_u32 i=0;i<Z72_FEATURE_COUNT;++i) {
-        const struct z72_feature_setup *setup=z72_feature_registry[i]->setup;
+        const struct z72_feature_setup *setup=z72_feature_visible_menu(i);
         const z72_u32 label=text;
         const z72_u32 labels=z72_feature_label_count(i);
         text+=labels;

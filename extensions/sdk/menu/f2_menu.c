@@ -11,7 +11,7 @@ typedef z72_u32 u32;
 #define HALF(a) (*(volatile unsigned short *)(a))
 #define CALL Z72_SWITCH_CALL
 enum { AF_MENU_BUTTONS=Z72_F2_BUTTONS, AF_NATIVE_BUTTONS=Z72_F2_NATIVE_BUTTONS,
-       AF_ACTIONS=Z72_FEATURE_COUNT+2, AF_MENU_ROWS=Z72_F2_STOCK_ROWS+1+AF_ACTIONS,
+       AF_ACTIONS=16, AF_MENU_ROWS=Z72_F2_STOCK_ROWS+1+AF_ACTIONS,
        AF_MENU_EVENTS=16, AF_MENU_NONE_EVENTS=15,
        AF_MENU_TOTAL_ROWS=151+(Z72_F2_STOCK_ROWS+1)*Z72_F2_EXTRA_BUTTONS+AF_MENU_BUTTONS*AF_ACTIONS,
        FIRST_ROW_ID=0x3400u, FACTORY_ROW_ID=FIRST_ROW_ID-Z72_F2_EXTRA_BUTTONS, UNASSIGNED=0xd7u,
@@ -33,10 +33,10 @@ static struct {
 } af_menus[AF_MENU_BUTTONS];
 static u32 af_menu_events[AF_MENU_TOTAL_ROWS][AF_MENU_EVENTS+1][4];
 
-static u32 af_root_callbacks[5],af_description_widget,af_description_native_draw;
+static u32 af_root_callbacks[5],af_title_native_draw,af_description_native_draw;
 static u32 root_header[6],root_rows[F2_ROOT_ROWS][7];
 static u32 root_widgets[F2_ROOT_WIDGET_COUNT][F2_WIDGET_WORDS];
-static u32 root_maps[F2_ROOT_ROWS],root_events[F2_ROOT_ROWS][AF_MENU_EVENTS][4],root_focus,stock_resume;
+static u32 root_maps[F2_ROOT_ROWS],root_events[F2_ROOT_ROWS][AF_MENU_EVENTS+1][4],root_focus,stock_resume;
 static u32 root_layout[4],root_rects[3][F2_ROOT_ROWS][2];
 static const struct z72_f2_action *actions[AF_ACTIONS];
 static const struct z72_f2_extra_controls *extra;
@@ -49,6 +49,7 @@ static const unsigned char held_offsets[Z72_F2_BUTTONS]={
 static const u32 button_masks[Z72_F2_BUTTONS]={
     0x4000,0x4000,0x200000,0x8000,0x2000,2,0x08000000,0x4000,0x20,0x10,0x40,0x80,1
 };
+static const struct z72_f2_action *active_action(u32 button,u32 *target);
 
 static u32 overview_row(u32 button)
 {
@@ -73,7 +74,48 @@ void z72_f2_observe_input(u32 packet)
 
 u32 z72_f2_route_input(u32 packet,u32 a,u32 b,u32 c)
 {
-    return extra ? extra->route(packet,a,b,c) : Z72_INPUT_NATIVE(packet,a,b,c);
+    enum { CONSUMED=0x80 };
+    static unsigned char routed[Z72_F2_BUTTONS];
+    int shooting=packet && z72_f2_photo_context();
+    struct z72_f2_directions directions={0};
+    for (u32 button=0;button<Z72_F2_BUTTONS;++button) {
+        int down=z72_f2_held(packet,button),before=z72_f2_was_held(packet,button);
+        if (!before) routed[button]=0;
+        if (shooting && z72_f2_pressed(packet,button)) {
+            u32 target=0;
+            const struct z72_f2_action *action=active_action(button,&target);
+            u32 logical=action ? action->direction : button;
+            if (logical>=Z72_F2_UP_BUTTON && logical<=Z72_F2_RIGHT_BUTTON) {
+                for (u32 i=0;i<Z72_FEATURE_COUNT;++i) {
+                    const struct z72_feature *feature=z72_feature_registry[i];
+                    if (feature->consume_photo_direction && feature->consume_photo_direction(logical)) {
+                        routed[button]=CONSUMED;
+                        break;
+                    }
+                }
+                if (action && !routed[button]) routed[button]=(unsigned char)logical;
+            }
+        }
+        u32 route=routed[button];
+        if (route) {
+            directions.consumed|=1u<<button;
+            if (route!=CONSUMED) {
+                if (down && shooting) directions.held|=1u<<route;
+                if (before) directions.previous|=1u<<route;
+            }
+        }
+        if (!down || (route!=CONSUMED && !shooting)) routed[button]=0;
+    }
+    if (extra) return extra->route(packet,a,b,c,&directions);
+    if (directions.consumed) {
+        /* The native photo handler copies this prefix into its work packet. */
+        u32 mapped[0x174/4];
+        for (u32 i=0;i<sizeof(mapped)/sizeof(*mapped);++i) mapped[i]=((const u32 *)packet)[i];
+        for (u32 bits=directions.consumed;bits;bits&=bits-1u) z72_f2_clear_key(mapped,__builtin_ctz(bits));
+        z72_f2_project_directions(mapped,&directions);
+        return Z72_INPUT_NATIVE((u32)mapped,a,b,c);
+    }
+    return Z72_INPUT_NATIVE(packet,a,b,c);
 }
 
 int z72_f2_photo_view(void)
@@ -111,6 +153,20 @@ void z72_f2_clear_key(u32 *packet,u32 button)
 {
     u32 *group=packet+held_offsets[button]/4;
     for (u32 i=0;i<5;++i) group[i]&=~button_masks[button];
+}
+
+void z72_f2_project_directions(u32 *packet,const struct z72_f2_directions *directions)
+{
+    for (u32 bits=directions->held|directions->previous;bits;bits&=bits-1u) {
+        u32 button=__builtin_ctz(bits),source=1u<<button,mask=button_masks[button];
+        u32 *group=packet+held_offsets[button]/4;
+        if (directions->held&source) group[0]|=mask;
+        if (directions->previous&source) group[1]|=mask;
+        u32 edge=(group[0]^group[1])&mask;
+        group[2]=(group[2]&~mask)|edge;
+        group[3]=(group[3]&~mask)|(edge&group[0]);
+        group[4]=(group[4]&~mask)|(edge&group[1]);
+    }
 }
 
 static u32 af_menu_button(u32 page)
@@ -223,28 +279,41 @@ static u32 af_description_label(const u32 *page)
     return 0;
 }
 
+static void af_fit_grid_text(u32 widget)
+{
+    if (!extra || !WORD(widget+0x44)) return;
+    unsigned short size[2]={0};
+    /* The native painter can draw past the rectangle it clears. Measure the
+     * active language and font before painting beside the button grid. */
+    if (CALL(0x10739c93u,int,u32,unsigned short *)(widget,size) &&
+        HALF(widget+0x10)+size[0]>F2_TEXT_RIGHT)
+        CALL(0x106361cdu,void,u32,u32)(widget,extra->overflow_label);
+}
+
+static u32 af_title_draw(u32 widget,u32 predicate)
+{
+    af_fit_grid_text(widget);
+    return CALL(af_title_native_draw,u32,u32,u32)(widget,predicate);
+}
+
 static u32 af_description_draw(u32 widget,u32 predicate)
 {
-    /* Run inside the native window's existing draw pass, before the original
-     * text renderer establishes its clip/geometry. Never draw a window here. */
-    if (widget==af_description_widget) {
-        u32 label=af_description_label((const u32 *)0xb2bbb7d4u);
-        if (label && WORD(widget+8)!=label)
-            CALL(0x106361cdu,void,u32,u32)(widget,label);
-    }
+    u32 label=af_description_label((const u32 *)F2_ROOT);
+    if (label && WORD(widget+8)!=label)
+        CALL(0x106361cdu,void,u32,u32)(widget,label);
+    af_fit_grid_text(widget);
     return CALL(af_description_native_draw,u32,u32,u32)(widget,predicate);
 }
 
-static void af_menu_description(const u32 *page)
+static void af_install_text_draw(const u32 *page,u32 id,u32 hook,u32 *native_draw)
 {
-    u32 widget=CALL(0x10635cefu,u32,u32,u32)(F2_DESCRIPTION_WIDGET,page[3]);
+    u32 widget=CALL(0x10635cefu,u32,u32,u32)(id,page[3]);
     if (!widget) return;
     u32 draw=WORD(widget+0x4c);
-    if (!draw || draw==(u32)af_description_draw) return;
-    af_description_widget=widget;
-    af_description_native_draw=draw;
+    if (!draw || draw==hook) return;
+    *native_draw=draw;
     __asm__ volatile("dmb sy" ::: "memory");
-    WORD(widget+0x4c)=(u32)af_description_draw;
+    WORD(widget+0x4c)=hook;
 }
 
 static void af_menu_summary(const u32 *page)
@@ -263,7 +332,9 @@ static void af_menu_summary(const u32 *page)
             af_menu_set_status(page[9],overview_row(i),af_menus[i].rows[index][5]);
         }
     }
-    af_menu_description(page);
+    if (extra)
+        af_install_text_draw(page,F2_TITLE_WIDGET,(u32)af_title_draw,&af_title_native_draw);
+    af_install_text_draw(page,F2_DESCRIPTION_WIDGET,(u32)af_description_draw,&af_description_native_draw);
 }
 
 static void af_menu_root_init(const u32 *page)
@@ -299,10 +370,10 @@ static void af_menu_init(const u32 *page)
     u32 button=af_menu_button((u32)page);
     if (button==AF_MENU_BUTTONS) return;
     refresh_values(button);
-    /* Child native dialogs may have installed category scrolling callbacks.
-     * This list uses only the generic native focus/scrollbar controller. */
-    CALL(0x106230f7u,void,u32)(0);
-    CALL(0x106230fdu,void,u32)(0);
+    /* Use the generic list's touch bounds and scroll callbacks, as installed
+     * by the native list initializer at 0x1063a3c8. */
+    CALL(0x106230f7u,void,u32)(0x1063a359u);
+    CALL(0x106230fdu,void,u32)(0x1063a1ebu);
     u32 last=af_menus[button].rows[(af_menus[button].header[5]&0xffffu)-1][6];
     u32 id=last;
     if (button<AF_NATIVE_BUTTONS) {
@@ -648,7 +719,7 @@ static void af_prepare_grid(void)
             root_rects[i][row][0]=(rect[0]&0xffffu)|((y+(i!=0))<<16);
             root_rects[i][row][1]=(rect[1]&0xffffu)|((y+40-(i!=0))<<16);
         }
-        for (u32 i=0;i<AF_MENU_EVENTS;++i) {
+        for (u32 i=0;i<AF_MENU_EVENTS-1;++i) {
             u32 *entry=root_events[row][i];
             for (u32 col=0;col<4;++col) entry[col]=native[4*i+col];
             switch (entry[0]) {
@@ -658,12 +729,18 @@ static void af_prepare_grid(void)
             case 0x257: case 0x270: entry[1]=(u32)af_grid_right; break;
             case 0x2cc: entry[1]=(u32)af_grid_touch; break;
             case 0x27d:
-                if (!added_button) break;
-                entry[1]=(u32)af_extra_open;
-                entry[3]=0x430;
+                if (added_button) {
+                    entry[1]=(u32)af_extra_open;
+                    entry[3]=0x430;
+                }
+                /* OK can also arrive as 0x25c. Keep the native confirm
+                 * destination and use the same callback for both events. */
+                root_events[row][AF_MENU_EVENTS-1][0]=0x25c;
+                for (u32 col=1;col<4;++col) root_events[row][AF_MENU_EVENTS-1][col]=entry[col];
                 break;
             }
         }
+        for (u32 col=0;col<4;++col) root_events[row][AF_MENU_EVENTS][col]=native[4*(AF_MENU_EVENTS-1)+col];
         root_maps[row]=(u32)root_events[row];
     }
 }

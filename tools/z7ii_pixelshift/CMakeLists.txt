@@ -12,7 +12,9 @@ add_compile_options(-Wall -Wextra)
 # Detect host architecture (Intel or Apple Silicon) for the summary and tuning.
 execute_process(COMMAND uname -m OUTPUT_VARIABLE Z7PS_HOST_ARCH OUTPUT_STRIP_TRAILING_WHITESPACE)
 message(STATUS "z7ii-pixelshift host architecture: ${Z7PS_HOST_ARCH}")
-if(Z7PS_HOST_ARCH STREQUAL "arm64")
+if(WIN32)
+  message(STATUS "z7ii-pixelshift uses the Windows target's baseline instruction set")
+elseif(Z7PS_HOST_ARCH STREQUAL "arm64")
   add_compile_options(-mcpu=apple-m1)
 else()
   add_compile_options(-march=native)
@@ -58,6 +60,9 @@ endif()
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/main.c)
   add_executable(z7ii-pixelshift src/main.c)
   target_link_libraries(z7ii-pixelshift PRIVATE z7ps)
+  if(WIN32 AND CMAKE_C_COMPILER_ID STREQUAL "GNU")
+    target_link_options(z7ii-pixelshift PRIVATE -static)
+  endif()
 endif()
 
 enable_testing()
@@ -68,6 +73,12 @@ foreach(t ${Z7PS_TESTS})
   target_link_libraries(${name} PRIVATE z7ps)
   add_test(NAME ${name} COMMAND ${name} WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
   set_tests_properties(${name} PROPERTIES TIMEOUT 900)
+endforeach()
+
+# These two include the camera's alignment.h, which uses the SDK headers.
+foreach(name test_nef_io test_placement)
+  target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../extensions/sdk/abi
+                             ${CMAKE_CURRENT_SOURCE_DIR}/../../extensions/sdk/core)
 endforeach()
 
 # The generated lens table (core/ps_lens_db.h) must match its inputs. test_lens also gets a
@@ -141,11 +152,13 @@ if(TARGET z7ii-pixelshift)
   endif()
   # What is already on disk survives failed, refused and temporary outputs; a report that
   # cannot be written is an error. merge and synth need the template NEF (skipped without it).
-  foreach(part small merge synth)
-    add_test(NAME smoke_cli_outputs_${part} COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_outputs.sh
-             $<TARGET_FILE:z7ii-pixelshift> ${part})
-    set_tests_properties(smoke_cli_outputs_${part} PROPERTIES TIMEOUT 900)
-  endforeach()
+  if(NOT WIN32)
+    foreach(part small merge synth)
+      add_test(NAME smoke_cli_outputs_${part} COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_outputs.sh
+               $<TARGET_FILE:z7ii-pixelshift> ${part})
+      set_tests_properties(smoke_cli_outputs_${part} PROPERTIES TIMEOUT 900)
+    endforeach()
+  endif()
   # End to end from full-size NEF files (writes ~350 MB temporarily, deletes it): opt in.
   option(Z7PS_E2E "add the full-size NEF -> DNG end-to-end test" OFF)
   if(Z7PS_E2E)

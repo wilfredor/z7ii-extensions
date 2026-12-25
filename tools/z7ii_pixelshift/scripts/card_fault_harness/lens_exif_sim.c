@@ -5,7 +5,7 @@
  *
  * Usage:
  *   lens_exif_sim power NEF
- *     NEF must already carry a lens of lens_names.h (lens_exif_harness/simulate_lens.py).
+ *     NEF needs a recognized brand in LensModel and an empty or missing LensMake.
  *     First the rewrite's stop poll (power-off) is raised before each write: nothing may be
  *     committed. Then, for every write of a clean rewrite and every cut model, power is
  *     lost during that write; the file left on the card is classified and the rewrite is
@@ -144,7 +144,7 @@ void *harness_call(unsigned long a)
 unsigned harness_word(unsigned long a) { fprintf(stderr,"harness: word 0x%lx\n",a); abort(); }
 
 static const char *const names[LENS_EXIF_RESULTS]={
-    "written","current","other","layout","open","changed","append","reopen","commit","stopped"
+    "written","current","other","layout","open","changed","append","reopen","commit","stopped","memory"
 };
 static const char *const card_path="B:\\DCIM\\100NZ7_2\\DSC_0001.NEF";
 
@@ -164,8 +164,8 @@ static u32 exif_pointer(const unsigned char *b,size_t size,size_t *where)
     return 0;
 }
 
-/* LensModel text through the Exif IFD at exif, or "" when it does not parse. */
-static void lens_model(const unsigned char *b,size_t size,u32 exif,char *out,size_t cap)
+/* LensMake text through the Exif IFD at exif, or "" when missing or unreadable. */
+static void lens_make(const unsigned char *b,size_t size,u32 exif,char *out,size_t cap)
 {
     out[0]=0;
     if (exif<8 || exif+2>size) return;
@@ -173,7 +173,7 @@ static void lens_model(const unsigned char *b,size_t size,u32 exif,char *out,siz
     if (exif+2+12ull*n+4>size || n>1000) return;
     for (unsigned i=0;i<n;++i) {
         size_t e=exif+2+12u*i;
-        if (u16at(b,size,e)!=0xa434 || u16at(b,size,e+2)!=2) continue;
+        if (u16at(b,size,e)!=0xa433 || u16at(b,size,e+2)!=2) continue;
         u32 count=u32at(b,size,e+4),at=count<=4 ? (u32)(e+8) : u32at(b,size,e+8);
         if (count>=cap || at+(size_t)count>size) return;
         memcpy(out,b+at,count); out[count]=0;
@@ -214,10 +214,10 @@ static int power_mode(const char *path)
     unsigned total=writes;
     size_t pointer_at=0; u32 old_exif=exif_pointer(original,size,&pointer_at);
     u32 new_exif=exif_pointer(disk,disk_size,0);
-    char want_model[128]; lens_model(disk,disk_size,new_exif,want_model,sizeof want_model);
-    char old_model[128]; lens_model(original,size,old_exif,old_model,sizeof old_model);
-    printf("clean: result=%s writes=%u size %zu -> %zu, Exif pointer at %zu (sector %zu): %u -> %u, LensModel '%s' -> '%s'\n",
-           names[clean],total,size,disk_size,pointer_at,pointer_at/SECTOR,old_exif,new_exif,old_model,want_model);
+    char want_brand[128]; lens_make(disk,disk_size,new_exif,want_brand,sizeof want_brand);
+    char old_brand[128]; lens_make(original,size,old_exif,old_brand,sizeof old_brand);
+    printf("clean: result=%s writes=%u size %zu -> %zu, Exif pointer at %zu (sector %zu): %u -> %u, LensMake '%s' -> '%s'\n",
+           names[clean],total,size,disk_size,pointer_at,pointer_at/SECTOR,old_exif,new_exif,old_brand,want_brand);
     if (clean!=LENS_EXIF_WRITTEN) { printf("FAIL: the clean run must write\n"); return 1; }
 
     unsigned failures=0,risks=0;
@@ -254,15 +254,15 @@ static int power_mode(const char *path)
                 else if (i<psector || i>=psector+SECTOR) ++changed_other;
             }
             u32 exif=exif_pointer(disk,disk_size,0);
-            char model[128]; lens_model(disk,disk_size,exif,model,sizeof model);
+            char brand[128]; lens_make(disk,disk_size,exif,brand,sizeof brand);
             int note=note_ok();
             /* Raw data below the old last sector. */
             int raw_same=disk_size>=size && !memcmp(disk+65536,original+65536,tail-65536);
             const char *state=!note && exif!=old_exif && exif!=new_exif && u32at(disk,disk_size,4)==u32at(original,size,4) ?
                 "Exif pointer mixed (IFD0 and raw data intact; the MakerNote is no longer found)" :
                 !note ? "IFD0 LOST (raw data intact, NEF parsers refuse the file)" :
-                !model[0] ? "Exif LensModel unreadable (IFD0 and raw intact)" :
-                !strcmp(model,old_model) ? "old tags" : !strcmp(model,want_model) ? "new tags" : "other tags";
+                exif==old_exif && !strcmp(brand,old_brand) ? "old tags" :
+                exif==new_exif && !strcmp(brand,want_brand) ? "new tags" : "other tags";
             const char *dump=getenv("LX_DUMP_DIR");
             if (dump && (!note || changed_tail)) {
                 /* The file as the next power-on finds it, for LibRaw / exiftool checks. */
@@ -271,12 +271,13 @@ static int power_mode(const char *path)
             }
             enum lens_exif_result retry=run_rewrite();
             u32 exif2=exif_pointer(disk,disk_size,0);
-            char model2[128]; lens_model(disk,disk_size,exif2,model2,sizeof model2);
-            int recovered=note_ok() && !strcmp(model2,want_model);
+            char brand2[128]; lens_make(disk,disk_size,exif2,brand2,sizeof brand2);
+            int recovered=note_ok() && !strcmp(brand2,want_brand);
             int atomic=m==CUT_BEFORE || m==CUT_AFTER || m==CUT_OLDSIZE;
             int bad=bad_access || !raw_same || changed_other ||
-                (atomic && (changed_outside || !note || (strcmp(model,old_model) && strcmp(model,want_model)) ||
-                            !recovered));
+                (atomic && (changed_outside || !note || !recovered ||
+                            ((exif!=old_exif || strcmp(brand,old_brand)) &&
+                             (exif!=new_exif || strcmp(brand,want_brand)))));
             int risk=!bad && (!note || changed_tail || !recovered);
             failures+=(unsigned)bad;
             risks+=(unsigned)risk;
@@ -348,10 +349,10 @@ static int fuzz_mode(const char *path,unsigned iterations,unsigned seed)
         int bad=bad_access!=0;
         if (r==LENS_EXIF_WRITTEN) {
             u32 ex=exif_pointer(disk,disk_size,0);
-            char model[128]; lens_model(disk,disk_size,ex,model,sizeof model);
+            char brand[128]; lens_make(disk,disk_size,ex,brand,sizeof brand);
             int known=0;
-            for (unsigned i=0;i<sizeof lens_exif_names/sizeof *lens_exif_names;++i)
-                if (!strcmp(model,lens_exif_names[i].model)) known=1;
+            for (unsigned i=0;i<sizeof lens_exif_brands/sizeof *lens_exif_brands;++i)
+                if (!strcmp(brand,lens_exif_brands[i].make)) known=1;
             if (diff>4 || (diff && (first<8 || disk_size<=size)) || ex<size || !known) bad=1;
         } else if (diff || disk_size!=size) {
             /* Only the failure results that leave the pointer untouched are allowed here. */

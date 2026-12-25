@@ -11,7 +11,8 @@ two desktop-only modes used for comparison:
 With it you can merge real NEF bursts into DNG, make synthetic bursts with known ground
 truth, measure quality, and profile every stage.
 
-The design is in `docs/advanced-pixel-shift/DESIGN.md`.
+The design is in `docs/advanced-pixel-shift/DESIGN.md`. The desktop benchmark report
+(`RESULTS.md`) and its raw data are in the original [PR #38](https://github.com/JKWTCN/z7ii-extensions/pull/38/files).
 
 ## Supported camera: Nikon Z 7II only
 
@@ -47,6 +48,19 @@ cmake -S tools/z7ii_pixelshift -B tools/z7ii_pixelshift/build -G Ninja
 ninja -C tools/z7ii_pixelshift/build
 ctest --test-dir tools/z7ii_pixelshift/build --output-on-failure
 ```
+
+On Windows x64, use a MinGW-w64 GCC toolchain with winpthreads, CMake and Ninja.
+From the repository root, with MinGW-w64 on PATH:
+
+```powershell
+cmake -S tools/z7ii_pixelshift -B tools/z7ii_pixelshift/build -G Ninja -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=TRUE
+cmake --build tools/z7ii_pixelshift/build --target z7ii-pixelshift
+.\tools\z7ii_pixelshift\build\z7ii-pixelshift.exe --help
+```
+
+The Windows release ZIP includes the executable, `NOTICE`, and the license files.
+It uses the built-in Z 7 II NEF reader. LibRaw-dependent commands such as `wrap`
+require a separate build with LibRaw.
 
 The build uses `-Wall -Wextra` and should produce no warnings. The core sources are also
 built with `-ffreestanding -fno-builtin -Wconversion`.
@@ -838,7 +852,7 @@ There are no real pixel-shift NEF series for the Z 7II, so test data is synthesi
 
 Not part of the build or of `ctest`; needs Homebrew `llvm` and `cppcheck`. Triage, results
 and the integer range derivation are in
-[STATIC_ANALYSIS.md](../../docs/advanced-pixel-shift/STATIC_ANALYSIS.md).
+the original static-analysis report in [PR #38](https://github.com/JKWTCN/z7ii-extensions/pull/38/files).
 
 ```
 brew install llvm cppcheck

@@ -62,7 +62,7 @@ static void merge_place_band(const unsigned short *raw,int *reference,const stru
     }
 }
 
-static int merge_place_displaced(void)
+static inline int merge_place_displaced(void)
 {
     unsigned displaced=0,placed=0;
     for (unsigned tile=0;tile<MERGE_PROBE_TILES;++tile) {

@@ -9,7 +9,7 @@ enum {
     PHASE_MEASUREMENT=PHASE_WORK+0xfb90u, PHASE_RESIDUAL=0xb1864560u,
     PHASE_INVALID=0x7fffffffu
 };
-enum { PHASE_REFERENCE=1865, PHASE_DEAD_BAND=10000, PHASE_WINDOW=5, PHASE_MAX_GAP_MS=100 };
+enum { PHASE_WINDOW=5, PHASE_MAX_GAP_MS=100 };
 
 /* Only the AF worker writes these. Readers never wait for the worker. */
 static struct {
@@ -28,10 +28,10 @@ static void update_direction(u32 session,u32 frame,u32 time,int valid,int residu
     window.time=time;
     enum mf_direction direction=MF_DIRECTION_NONE;
     if (valid) {
-        /* The centered R3 reference was +1865. Positive calls for farther,
-         * negative for nearer, with a dead band around the reference. */
-        enum mf_direction vote=residual>PHASE_REFERENCE+PHASE_DEAD_BAND ? MF_DIRECTION_FARTHER :
-            residual<PHASE_REFERENCE-PHASE_DEAD_BAND ? MF_DIRECTION_NEARER : MF_DIRECTION_NONE;
+        /* The signed stock residual indicates direction outside the same
+         * tolerance used by the native confirmation path. */
+        enum mf_direction vote=residual>MF_RANGE_TOLERANCE ? MF_DIRECTION_FARTHER :
+            residual<-MF_RANGE_TOLERANCE ? MF_DIRECTION_NEARER : MF_DIRECTION_NONE;
         window.votes[window.next]=vote;
         window.next=(window.next+1u)%PHASE_WINDOW;
         if (window.count<PHASE_WINDOW) ++window.count;
@@ -50,6 +50,8 @@ static void update_direction(u32 session,u32 frame,u32 time,int valid,int residu
 
 enum mf_direction mf_phase_direction(u32 session,u32 time)
 {
+    if (!session || mf_range_session(time)!=session || mf_rangefinder_confirmed(time))
+        return MF_DIRECTION_NONE;
     u32 seq=__atomic_load_n(&snapshot.sequence,__ATOMIC_ACQUIRE);
     u32 owner=__atomic_load_n(&snapshot.session,__ATOMIC_RELAXED);
     u32 stamp=__atomic_load_n(&snapshot.time,__ATOMIC_RELAXED);
@@ -64,13 +66,16 @@ static u32 phase_hook(u32 arg,u32 measurement,u32 result_buffer,u32 scratch)
 {
     u32 (*native)(u32,u32,u32,u32)=(void *)0x1025f599u;
     u32 session=mf_session();
-    if (!session || measurement!=PHASE_MEASUREMENT) return native(arg,measurement,result_buffer,scratch);
+    if (!session || !mf_rangefinder_enabled() || measurement!=PHASE_MEASUREMENT)
+        return native(arg,measurement,result_buffer,scratch);
     u32 frame=WORD(PHASE_FRAME),raw=WORD(measurement+4u);
     u32 result=native(arg,measurement,result_buffer,scratch);
     u32 residual=WORD(PHASE_RESIDUAL);
     int valid=frame==WORD(PHASE_FRAME) && !result && raw!=PHASE_INVALID && residual!=PHASE_INVALID;
-    if (mf_session()==session)
-        update_direction(session,frame,((u32 (*)(void))0x1062e59du)(),valid,(int)residual);
+    if (mf_session()==session) {
+        u32 time=((u32 (*)(void))0x1062e59du)();
+        update_direction(session,frame,time,valid && mf_range_session(time)==session,(int)residual);
+    }
     return result;
 }
 

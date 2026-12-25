@@ -1,33 +1,15 @@
 /* SPDX-License-Identifier: MIT */
+#include "alignment.h"
+
 enum {
     MERGE_RAW_WIDTH=NX_RAW_WIDTH, MERGE_RAW_HEIGHT=NX_RAW_HEIGHT,
     MERGE_WIDTH=NX_IMAGE_WIDTH, MERGE_HEIGHT=NX_IMAGE_HEIGHT, MERGE_LEFT=NX_IMAGE_LEFT, MERGE_TOP=NX_IMAGE_TOP,
-    MERGE_ROW_BYTES=NX_ROW_BYTES, MERGE_ROWS=8, MERGE_HALO=2,
+    MERGE_ROW_BYTES=NX_ROW_BYTES, MERGE_HALO=2,
     MERGE_INPUT_BYTES=(MERGE_ROW_BYTES*(MERGE_ROWS+MERGE_HALO)+63)&~63
 };
-#include "alignment.h"
 _Static_assert(MERGE_LEFT>=1+MERGE_HALO && MERGE_LEFT+MERGE_WIDTH+MERGE_HALO<=MERGE_RAW_WIDTH &&
                MERGE_TOP>=MERGE_HALO && MERGE_TOP+MERGE_HEIGHT+2+MERGE_HALO<=MERGE_RAW_HEIGHT &&
                MERGE_HEIGHT%MERGE_ROWS==0,"Shifted merge bands stay inside the RAW strip");
-
-static void merge_accumulate(unsigned short *band,const unsigned short *pixels,
-                             const struct merge_alignment *plan,unsigned scale)
-{
-    static const unsigned char channels[2][2]={{0,1},{1,2}};
-    unsigned xphase=(unsigned)plan->x&1u, yphase=(unsigned)plan->y&1u;
-    unsigned step=3*scale,stride=MERGE_WIDTH*step;
-
-    for (unsigned y=0;y<MERGE_ROWS;++y) {
-        const unsigned short *row=pixels+y*MERGE_RAW_WIDTH+MERGE_LEFT+plan->x;
-        unsigned short *pixel=band+(y*scale+plan->suby)*stride+3*plan->subx;
-        const unsigned char *cfa=channels[(y+yphase)&1u];
-        unsigned first=cfa[xphase],second=step+cfa[xphase^1u];
-        for (unsigned x=0;x<MERGE_WIDTH;x+=2,pixel+=2*step) {
-            pixel[first]+=row[x];
-            pixel[second]+=row[x+1];
-        }
-    }
-}
 
 static inline __attribute__((always_inline))
 unsigned short merge_srgb_sample(const unsigned short *lut,unsigned value)

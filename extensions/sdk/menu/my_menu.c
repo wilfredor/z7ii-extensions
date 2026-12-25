@@ -352,7 +352,7 @@ static int prepare_candidates(void)
     }
     u32 first=Z72_FIRST_FEATURE_LABEL;
     for (u32 i=0;i<Z72_FEATURE_COUNT;++i) {
-        const struct z72_feature_setup *setup=z72_feature_registry[i]->setup;
+        const struct z72_feature_setup *setup=z72_feature_visible_menu(i);
         u32 label=first;
         first+=z72_feature_label_count(i);
         if (!setup || !setup->open) continue;

@@ -29,15 +29,22 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/resource.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef _WIN32
+#include <direct.h>
+#include <io.h>
+#include <windows.h>
+#include <psapi.h>
+#else
+#include <sys/resource.h>
 #if defined(__APPLE__)
 #include <sys/mount.h>
 #include <sys/param.h>
 #else
 #include <sys/statfs.h>
+#endif
 #endif
 
 #include "burst.h"
@@ -60,6 +67,9 @@ static const char *default_template(void)
     static char path[1024];
     const char *e = getenv("Z7PS_TEMPLATE"), *home = getenv("HOME");
     if (e && *e) return e;
+#ifdef _WIN32
+    if (!home || !*home) home = getenv("USERPROFILE");
+#endif
     snprintf(path, sizeof path, "%s/z7ii-refs/samples-rpu/Z72_0031.NEF", home && *home ? home : ".");
     return path;
 }
@@ -125,6 +135,11 @@ static void die_msg(const char *fmt, ...)
 
 static uint64_t peak_rss_bytes(void)
 {
+#ifdef _WIN32
+    PROCESS_MEMORY_COUNTERS counters;
+    return K32GetProcessMemoryInfo(GetCurrentProcess(), &counters, sizeof counters) ?
+        (uint64_t)counters.PeakWorkingSetSize : 0;
+#else
     struct rusage ru;
     if (getrusage(RUSAGE_SELF, &ru)) return 0;
 #if defined(__APPLE__)
@@ -132,20 +147,30 @@ static uint64_t peak_rss_bytes(void)
 #else
     return (uint64_t)ru.ru_maxrss * 1024u;  /* KiB on Linux */
 #endif
+#endif
 }
 
 static uint64_t free_disk_bytes(const char *dir)
 {
+#ifdef _WIN32
+    ULARGE_INTEGER free_bytes;
+    return GetDiskFreeSpaceExA(dir, &free_bytes, 0, 0) ? free_bytes.QuadPart : 0;
+#else
     struct statfs st;
     if (statfs(dir, &st)) return 0;
     return (uint64_t)st.f_bavail * (uint64_t)st.f_bsize;
+#endif
 }
 
 static int ensure_dir(const char *dir)
 {
     struct stat st;
     if (!stat(dir, &st)) return S_ISDIR(st.st_mode) ? 0 : -1;
+#ifdef _WIN32
+    return _mkdir(dir);
+#else
     return mkdir(dir, 0755);
+#endif
 }
 
 /* An output must not be one of the inputs, nor share its file with another output: the
@@ -331,6 +356,8 @@ static int out_close(outfile *o, int ok)
             int fd = fileno(o->so.f);
 #if defined(__APPLE__) && defined(F_FULLFSYNC)
             if (fcntl(fd, F_FULLFSYNC) == -1 && fsync(fd)) rc = -1;
+#elif defined(_WIN32)
+            if (_commit(fd)) rc = -1;
 #else
             if (fsync(fd)) rc = -1;
 #endif
@@ -2685,7 +2712,11 @@ int main(int argc, char **argv)
         return argc < 2 ? 2 : 0;
     }
     /* merge, eval and bench replace the SIGINT handler once their merge loop runs */
-    static const int ends[] = {SIGINT, SIGTERM, SIGHUP};
+    static const int ends[] = {SIGINT, SIGTERM,
+#ifdef SIGHUP
+                               SIGHUP,
+#endif
+    };
     for (unsigned i = 0; i < sizeof ends / sizeof ends[0]; ++i)
         if (signal(ends[i], on_abort) == SIG_IGN) signal(ends[i], SIG_IGN);   /* nohup */
     const char *cmd = argv[1];

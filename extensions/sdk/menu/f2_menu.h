@@ -23,6 +23,10 @@ struct z72_f2_action {
     z72_u32 (*name)(z72_u32 target);
     const struct z72_f2_action *next;
     z72_u32 buttons; /* Zero means all registered buttons. */
+    z72_u32 direction; /* Z72_F2_{UP,DOWN,LEFT,RIGHT}_BUTTON, or zero. */
+};
+struct z72_f2_directions {
+    z72_u32 consumed,held,previous; /* Source button bits, then logical destination bits. */
 };
 struct z72_f2_picture_patch {
     z72_u32 icon;
@@ -40,12 +44,13 @@ struct z72_f2_stock_menu {
     int (*ready)(void);
 };
 struct z72_f2_extra_controls {
-    z72_u32 title[Z72_F2_EXTRA_BUTTONS], factory_label, dial_label, factory_icon[Z72_F2_EXTRA_BUTTONS];
+    z72_u32 title[Z72_F2_EXTRA_BUTTONS], factory_label, dial_label, overflow_label;
+    z72_u32 factory_icon[Z72_F2_EXTRA_BUTTONS];
     z72_u32 button_icon[Z72_F2_EXTRA_BUTTONS];
     struct z72_f2_picture_patch rear_cover,rear_highlight[Z72_F2_EXTRA_BUTTONS];
     const struct z72_f2_stock_menu *stock;
     const struct z72_f2_action *legacy_playback;
-    z72_u32 (*route)(z72_u32 packet,z72_u32 a,z72_u32 b,z72_u32 c);
+    z72_u32 (*route)(z72_u32 packet,z72_u32 a,z72_u32 b,z72_u32 c,const struct z72_f2_directions *directions);
     void (*observe)(z72_u32 packet);
 };
 void z72_f2_extend(const struct z72_f2_extra_controls *controls);
@@ -63,6 +68,7 @@ int z72_f2_pressed(z72_u32 packet,z72_u32 button);
 int z72_f2_held(z72_u32 packet,z72_u32 button);
 int z72_f2_was_held(z72_u32 packet,z72_u32 button);
 void z72_f2_clear_key(z72_u32 *packet,z72_u32 button);
+void z72_f2_project_directions(z72_u32 *packet,const struct z72_f2_directions *directions);
 z72_u32 z72_f2_active_target(const struct z72_f2_action *action,z72_u32 button);
 void z72_f2_stock_option_done(z72_u32 button);
 int z72_f2_assign(const struct z72_f2_action *action,z72_u32 button,z72_u32 target,

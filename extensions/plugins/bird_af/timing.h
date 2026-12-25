@@ -37,7 +37,6 @@ static void bird_record_eye(u32 ms,int applied)
 
 static void bird_record_detection(u32 detect_ms,u32 elapsed_ms,int local,int timeout,int found)
 {
-    if (!found) bird_eye_reset();
     if (!local && !timeout) bird_record_work(&peer_work,z72_subject_af_bird_work());
     if (timeout) {
         STORE(peer_timeouts,LOAD(peer_timeouts)+1u);
@@ -51,7 +50,7 @@ static void bird_record_detection(u32 detect_ms,u32 elapsed_ms,int local,int tim
 
 static void bird_collect_timing(struct z72_diagnostic_log *log)
 {
-    z72_diagnostics_text(log,"model","bird_s4_confirm");
+    z72_diagnostics_text(log,"model","bird_twostage");
     z72_diagnostics_u32(log,"eye_submitted",LOAD(bird_eye_output.submitted));
     z72_diagnostics_u32(log,"eye_no_stage",LOAD(bird_eye_output.no_stage));
     z72_diagnostics_u32(log,"slave_reports",LOAD(peer_work.runs));
@@ -59,16 +58,6 @@ static void bird_collect_timing(struct z72_diagnostic_log *log)
     z72_diagnostics_u32(log,"slave_rows",LOAD(peer_work.rows));
     z72_diagnostics_u32(log,"slave_assist_rows",LOAD(peer_work.assisted));
     z72_diagnostics_u32(log,"applied",LOAD(eye_applied));
-    z72_diagnostics_u32(log,"accept_direct",LOAD(eye_gate.direct));
-    z72_diagnostics_u32(log,"accept_confirmed",LOAD(eye_gate.confirmed));
-    z72_diagnostics_u32(log,"reject_roi",LOAD(eye_gate.roi));
-    z72_diagnostics_u32(log,"reject_move",LOAD(eye_gate.move));
-    z72_diagnostics_u32(log,"reject_score",LOAD(eye_gate.score));
-    z72_diagnostics_u32(log,"reject_first",LOAD(eye_gate.first));
-    z72_diagnostics_u32(log,"reject_gap",LOAD(eye_gate.gap));
-    z72_diagnostics_u32(log,"reject_parent",LOAD(eye_gate.parent));
-    z72_diagnostics_u32(log,"reject_shift",LOAD(eye_gate.shift));
-    z72_diagnostics_u32(log,"reject_weak",LOAD(eye_gate.weak));
     z72_diagnostics_u32(log,"joint_hits",LOAD(joint_hits));
     z72_diagnostics_u32(log,"peer_timeouts",LOAD(peer_timeouts));
 #define DURATION(prefix,value) do { \

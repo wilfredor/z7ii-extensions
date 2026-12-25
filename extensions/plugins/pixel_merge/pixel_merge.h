@@ -29,6 +29,7 @@ struct merge_status {
 
 struct merge_gallery;
 struct merge_group;
+struct z72_diagnostic_log;
 struct z72_menu_input_client;
 struct z72_menu_resources;
 
@@ -45,6 +46,7 @@ static inline void merge_sleep(z72_u32 interval) { CALL(0x103dc539u,void,z72_u32
 unsigned merge_write_image(const z72_u32 *ids,unsigned count,int (*stop_requested)(void),
                            unsigned *ca_status,unsigned *used,unsigned format,
                            void (*progress)(unsigned));
+void merge_output_log(struct z72_diagnostic_log *log);
 
 int merge_reserve(void);
 void merge_unreserve(void);

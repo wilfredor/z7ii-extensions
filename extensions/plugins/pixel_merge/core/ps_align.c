@@ -1886,7 +1886,7 @@ int ps_align(ps_job *job)
 
     unsigned valid_frames = 0, unit = 1;
     for (unsigned f = 0; f < frames; ++f) {
-        if (f == ref) continue;
+        if (f == ref || (job->align_mask && !(job->align_mask & (1u << f)))) continue;
         int32_t pdx = job->init_dx_q8[f] - job->init_dx_q8[ref];
         int32_t pdy = job->init_dy_q8[f] - job->init_dy_q8[ref];
         int32_t pq_x = 2 * pdx, pq_y = 2 * pdy;                       /* quad Q10 */

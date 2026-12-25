@@ -45,6 +45,7 @@ struct z72_feature_setup {
     /* Publish right-column text and return its native slot, or zero to use value(). */
     z72_u32 (*value_text_slot)(void);
     z72_u32 help; /* Optional nonzero help label offset within the feature's label block. */
+    int (*visible)(void); /* Optional row visibility, fixed for this boot. */
 };
 
 struct z72_icon_resource {
@@ -69,6 +70,7 @@ struct z72_feature {
     void (*install_hooks)(void);
     void (*load_settings)(void);
     void (*observe_input)(z72_u32 packet); /* Input task, before the stock handler. */
+    int (*consume_photo_direction)(z72_u32 button); /* Logical direction after f2 assignment. */
     void (*observe_raw_input)(z72_u32 packet); /* Physical packet before F2 remapping. */
     int (*consume_shutter)(z72_u32 callback); /* Physical edge claimed before observers and native dispatch. */
     void (*observe_shutter)(z72_u32 callback); /* Native shutter input task, before dispatch. */
@@ -117,6 +119,12 @@ struct z72_feature {
 
 extern __attribute__((visibility("hidden"))) const struct z72_feature *const
     z72_feature_registry[Z72_FEATURE_COUNT];
+
+static inline const struct z72_feature_setup *z72_feature_visible_menu(z72_u32 index)
+{
+    const struct z72_feature_setup *setup=z72_feature_registry[index]->setup;
+    return setup && (!setup->visible || setup->visible()) ? setup : 0;
+}
 
 int z72_features_prepare_hooks(void);
 void z72_features_install_hooks(void);

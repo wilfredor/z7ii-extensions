@@ -6,6 +6,10 @@
 #include "pixel_merge.h"
 #include "shutter_input.h"
 #include "../pixel_shift/pixel_shift.h"
+#ifdef Z72_PIXEL_MERGE_PEER
+#include "diagnostics.h"
+#include "peer.h"
+#endif
 
 #define LOAD(value) __atomic_load_n(&(value),__ATOMIC_ACQUIRE)
 #define STORE(value,next) __atomic_store_n(&(value),(next),__ATOMIC_RELEASE)
@@ -18,6 +22,22 @@ static struct merge_status job;
 static struct merge_gallery *scan_gallery;
 static struct merge_group selected_group;
 static unsigned output_format;
+#ifdef Z72_PIXEL_MERGE_PEER
+static unsigned last_format,last_frames,last_elapsed_ms;
+
+static void merge_diagnostics(struct z72_diagnostic_log *log)
+{
+    z72_diagnostics_u32(log,"format",LOAD(last_format));
+    z72_diagnostics_u32(log,"frames",LOAD(last_frames));
+    z72_diagnostics_u32(log,"elapsed_ms",LOAD(last_elapsed_ms));
+    z72_diagnostics_u32(log,"state",LOAD(job.state));
+    z72_diagnostics_u32(log,"result",LOAD(job.result));
+    merge_output_log(log);
+    z72_pixel_merge_peer_log(log);
+}
+
+static const struct z72_diagnostics_source merge_diagnostic_source={"pixel_merge",merge_diagnostics};
+#endif
 
 static void progress(unsigned percent)
 {
@@ -41,12 +61,22 @@ static void merge_worker(void *arg)
             merge_gallery_scan(scan_gallery,merge_stop_requested);
         } else if (state==MERGE_WRITING) {
             unsigned ca=0,used=0;
+#ifdef Z72_PIXEL_MERGE_PEER
+            z72_u32 start=merge_tick();
+            STORE(last_format,output_format);
+            STORE(last_frames,selected_group.count);
+            STORE(last_elapsed_ms,0);
+            z72_pixel_merge_peer_reset();
+#endif
             unsigned result=merge_write_image(selected_group.ids,selected_group.count,merge_stop_requested,
                                               &ca,&used,output_format,progress);
             STORE(job.ca,ca);
             STORE(job.used,used);
             STORE(job.frames,selected_group.count);
             STORE(job.result,result);
+#ifdef Z72_PIXEL_MERGE_PEER
+            STORE(last_elapsed_ms,merge_tick()-start);
+#endif
         } else {
             merge_sleep(50);
             continue;
@@ -165,5 +195,8 @@ static int prepare(void)
 
 __attribute__((visibility("hidden"))) const struct z72_feature z72_pixel_merge={
     .prepare_hooks=prepare,.resources=&pixel_merge_resources,.menu_input=&pixel_merge_input,
+#ifdef Z72_PIXEL_MERGE_PEER
+    .diagnostics=&merge_diagnostic_source,
+#endif
     .consume_shutter=merge_shutter,.owns_photo_capture=owns_photo
 };

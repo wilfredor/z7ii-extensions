@@ -33,8 +33,12 @@ Starting with v0.39.0, **Export log** also checks for saved crash reports from b
 | --- | --- | --- |
 | `present` | 已保存同编号附件 | A matching report was exported |
 | `none` | 未检测到异常记录 | No report detected |
-| `incomplete` | 记录不完整，跳过该附件 | Incomplete report skipped |
+| `incomplete` | 记录不完整 | Partial crash report |
 | `unavailable` | 无法读取副侧快照，请检查宿主及配对模块 | Second processor snapshot unavailable. Check the host and module pair |
+
+从 v0.43.0 起，若不完整记录中有可读前缀，导出会将其保存为同编号附件。常规日志的 `master_partial_bytes` 或 `slave_partial_bytes` 记录附件的字节数。
+
+Starting with v0.43.0, the readable prefix of an incomplete report is saved as a matching attachment when available. The main log records its size in `master_partial_bytes` or `slave_partial_bytes`.
 
 导出不会清除记录。部分故障来不及保存，新记录也可能覆盖旧记录。请核对附件中的 UTC 时间，保留同编号文件。日志可能包含设备信息和内存内容，公开分享前请检查。
 
@@ -70,13 +74,21 @@ Starting with v0.33.0, the slow-shutter section also reports settings load and s
 
 The `state` field in `[shoulder_countdown]` reports whether the exposure countdown initialized. `active` means the exposure callbacks are installed. [Control-panel exposure countdown](shoulder-countdown.md#english)
 
+`[control_panel_battery]` 的 `mode` 记录开关，`state` 记录运行状态。`active` 表示回调已安装，`unsupported host` 表示宿主不是 `1.70-r5`。`percent` 是肩屏读数，最高 99，0 表示没有有效读数。`shown` 为最近一帧提交的数字，0 表示该帧无数字，4294967295 表示帧仍在提交或已被丢弃。`no_room_now` 为 1 时，最近一帧的原厂显示未给电量数字留出位置。 [控制面板电量显示](control-panel-battery.md)
+
+In `[control_panel_battery]`, `mode` records the switch and `state` records runtime status. `active` means the hooks are installed. `unsupported host` applies to hosts other than `1.70-r5`. `percent` is the panel reading, capped at 99, with 0 for an unavailable reading. `shown` records the last submitted number, with 0 for a frame without a number and 4294967295 for a pending or dropped frame. `no_room_now` is 1 when Nikon's last frame had no room for the digits. [Control panel battery %](control-panel-battery.md#english)
+
 飞机与车辆的 `[aircraft_af_perf]` 和 `[vehicle_af_perf]` 把主 E6 推理、副 E6 推理及往返耗时分别记录为 `local_*`、`slave_*` 和 `peer_*`，单位为微秒。鸟类和人物继续使用 `[bird_eye]` 与 `[people_af]`。[飞机实机计时](aircraft-af.md#v0410) · [车辆实机计时](vehicle-af.md#v0410)
 
 The `[aircraft_af_perf]` and `[vehicle_af_perf]` sections report main-processor inference, second-processor inference and complete round trips as `local_*`, `slave_*` and `peer_*`, in microseconds. Bird and People AF retain `[bird_eye]` and `[people_af]`. [Aircraft timing](aircraft-af.md#v0410) · [Vehicle timing](vehicle-af.md#v0410)
 
-从 v0.42.0 起，`[pet_af]` 分别记录副 E6 模型推理 `slave_*` 和主副核请求往返 `peer_*`，单位为微秒。`valid_heads`、`confirmed` 和 `applied` 分别记录单帧检查、两帧确认和提交原厂候选后的累计数量。 [增强动物识别实机计时](enhanced-animal-detection.md#实机计时)
+从 v0.43.0 起，`[bird_eye]` 以 `model=bird_twostage` 标识两阶段模型。`peer_*` 记录主副核往返，`local_*` 记录主核本地推理，单位均为毫秒。`eye_submitted` 记录提交给相机 AF 的眼点次数。 [鸟类 AF](bird-af.md#v0430)
 
-Starting with v0.42.0, `[pet_af]` reports second-processor inference (`slave_*`) and whole request round trips (`peer_*`) in microseconds. `valid_heads`, `confirmed`, and `applied` count candidates that pass single-frame checks, agree across two frames, and are submitted to Nikon AF, respectively. [Enhanced animal detection timing](enhanced-animal-detection.md#english)
+Starting with v0.43.0, `[bird_eye]` identifies the two-stage model as `model=bird_twostage`. `peer_*` reports companion request round trips and `local_*` reports main-processor inference, both in milliseconds. `eye_submitted` counts eye points submitted to camera AF. [Bird AF](bird-af.md#v0430)
+
+从 v0.42.0 起，`[pet_af]` 分别记录副 E6 模型推理 `slave_*` 和主副核请求往返 `peer_*`，单位为微秒。`valid_heads`、`confirmed` 和 `applied` 分别记录单帧检查、两帧确认和提交原厂候选后的累计数量。v0.43.0 同时记录导出时的 `mode`、眼部推理 `dbg_eye_ran` 和模型眼锁 `dbg_eye_lock`。这两项是累计计数。 [增强动物识别](enhanced-animal-detection.md)
+
+Starting with v0.42.0, `[pet_af]` reports second-processor inference (`slave_*`) and whole request round trips (`peer_*`) in microseconds. `valid_heads`, `confirmed`, and `applied` count candidates that pass single-frame checks, agree across two frames, and are submitted to Nikon AF, respectively. v0.43.0 also records the `mode` at export time and cumulative counts for eye-stage runs (`dbg_eye_ran`) and model eye locks (`dbg_eye_lock`). [Enhanced animal detection](enhanced-animal-detection.md#english)
 
 ## 版本更新 / Version history
 

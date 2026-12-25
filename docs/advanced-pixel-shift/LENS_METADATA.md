@@ -6,14 +6,12 @@ left 16, top 8. Every table, opcode and plugin described here is for that body o
 
 Two parts of this branch deal with lens metadata:
 
-- **`lens_exif`** (in-camera, opt-in): after a NEF is saved, writes standard Exif lens names
-  for the two supported Viltrox lenses into that NEF. See [In-camera NEF rewrite](#in-camera-nef-rewrite-lens_exif).
+- **`lens_exif`** (in-camera, opt-in): fills missing or blank Exif LensMake in newly saved
+  NEFs and blank LensMake in JPEGs with room for the value. Both paths read the brand from
+  LensModel. [Filling the lens brand on camera](#filling-the-lens-brand-on-camera-lens_exif)
 - **Pixel-shift DNG lens metadata** (camera glue and desktop tool): the "DNG advanced" output
   carries normalised lens names, LensInfo, serial numbers and, when correction data exists,
   a DNG OpcodeList3. See [Lens metadata in the pixel-shift DNG](#lens-metadata-in-the-pixel-shift-dng).
-
-Status: both are tested on the desktop only (host harnesses, unit tests, the Cortex-A
-emulator for the core). **Neither has run on a camera.**
 
 Lens calibration (measuring vignetting, TCA and distortion on the Z 7II and turning them into
 Lensfun data) is in [LENS_CALIBRATION.md](LENS_CALIBRATION.md).
@@ -21,7 +19,7 @@ Lensfun data) is in [LENS_CALIBRATION.md](LENS_CALIBRATION.md).
 ## Contents
 
 1. [Supported lenses](#supported-lenses)
-2. [In-camera NEF rewrite (`lens_exif`)](#in-camera-nef-rewrite-lens_exif)
+2. [Filling the lens brand on camera (`lens_exif`)](#filling-the-lens-brand-on-camera-lens_exif)
 3. [Lens metadata in the pixel-shift DNG](#lens-metadata-in-the-pixel-shift-dng)
 4. [Colour (camera matrices, not lens)](#colour-camera-matrices-not-lens)
 5. [Open items](#open-items)
@@ -79,47 +77,34 @@ same physical point of the image circle. The conversion uses the Z 7II's own ima
 8256 x 5504 (16512 x 11008 at 2x). Sensor stack (cover glass) differences between bodies are
 not modelled by Lensfun either.
 
-## In-camera NEF rewrite (`lens_exif`)
+## Filling the lens brand on camera (`lens_exif`)
 
-Feature `z72_lens_exif`. **Off by default; never run on a camera.**
+Feature `z72_lens_exif`. **Off by default.**
 
 ### What it does
 
-When the option is on and a NEF taken with a lens from the table is saved, the plugin rewrites
-three standard Exif tags of that NEF:
+With **Fill photo lens brand** enabled, the worker fills standard Exif `LensMake`
+(0xa433) when it is missing or blank. It matches an explicit brand at the start of
+the camera's `LensModel`, ignoring ASCII case and requiring a token boundary.
+Unknown names and files with a populated `LensMake` are handled during the read-only pass.
+The original `LensModel`, `LensSpecification`, MakerNote and image data are carried through.
 
-- LensMake (0xa433): "Viltrox" instead of the empty string the body writes.
-- LensModel (0xa434): a normalised name (see the table below).
-- LensSpecification (0xa432): only when the body left it absent or unknown (a zero numerator
-  or denominator). The body already writes it for the 35 mm (35 35 1.2 1.2 in the Z 8
-  reference file), so it normally stays as written.
+A Z 7 II sample with `LensModel=TAMRON 28-75mm F/2.8 Di III VXD G2 A063Z` and an empty
+`LensMake` produces `LensMake=Tamron`. `NIKKOR` maps to `NIKON` in a file that lacks a brand.
+The Viltrox model names and DNG correction profiles remain part of the separate DNG writer.
 
-It never writes the Nikon MakerNote (LensData 0x0098 or any other tag) and never touches
-NEFInfo 0xc7d5. ACR and Nikon software key on those, and a forged ID could make them apply
-the wrong profile. The lens is identified by the Exif LensModel string the camera already
-wrote, so no LensData decryption is needed. LensID 2820 is shared with the 16/1.8, which is
-another reason to match by name.
-
-| Body LensModel | Written LensMake | Written LensModel | LensSpecification if missing |
-|---|---|---|---|
-| Viltrox AF 35mm f/1.2 LAB Z | Viltrox | Viltrox AF 35mm f/1.2 LAB Z | 35/1 35/1 12/10 12/10 |
-| Viltrox AF 35mm f/1.2 Z (older lens firmware) | Viltrox | Viltrox AF 35mm f/1.2 LAB Z | 35/1 35/1 12/10 12/10 |
-| Viltrox AF 14mm f/4.0 Z | Viltrox | Viltrox AF 14mm f/4.0 Z/FE | 14/1 14/1 4/1 4/1 |
-
-- The 14 mm name is the Lensfun model string (`misc.xml:2940-2951`), so Lensfun-based tools
-  find the existing distortion profile by exact name. Only the name is taken from Lensfun, no
-  coefficients. To keep the body's own string instead, change that one row.
-- The 35 mm has no Lensfun entry, so both firmware strings map to the current body string.
-- A file whose LensModel already equals a row's written name also matches that row, so a
-  second pass finds nothing to change and writes nothing.
-- Any other lens is a no-op: the file is only opened read-only.
+The worker resolves each newly closed JPEG or NEF by its full DCF file ID. Camera JPEGs
+with a blank LensMake entry use space already reserved in Exif APP1. If the brand needs more
+space, the worker stages it in the zero padding after LensModel, then adjusts both entries
+together. The LensModel text, JPEG length and compressed image data are preserved.
 
 ### Files
 
 | Path | Role |
 |---|---|
-| `extensions/plugins/lens_exif/lens_names.h` | The table above. Rows are plain data (camera string, make, model, 8 rational words), so a script can append them, for example from Lensfun `<maker>`/`<model>`. Correction coefficients do not belong here; they go to the DNG side. |
+| `extensions/plugins/lens_exif/lens_names.h` | Brand prefixes and the corresponding standard Exif LensMake values. |
 | `extensions/plugins/lens_exif/rewrite.c` | `lens_exif_rewrite(path, stop)`: identify, build and commit the new Exif IFD; `stop` is polled before each write. |
+| `extensions/plugins/lens_exif/jpeg.c` | Update LensMake in the existing Exif APP1 of a camera JPEG. |
 | `extensions/plugins/lens_exif/service.c` | Feature object, image-closed notice, queue, worker task. |
 | `extensions/plugins/lens_exif/menu.c` | Menu row and setting. |
 | `extensions/sdk/core/nef_file.c` | New `nx_insert_typed()` for ASCII/RATIONAL entries; `nx_insert()` now calls it with type 7 (same bytes as before). |
@@ -131,18 +116,18 @@ another reason to match by name.
 1. **Trigger.** The feature registers `photo_events` for `Z72_PHOTO_IMAGE_NOTICE`
    (`sdk/core/photo_capture_hooks.c`). `before` accepts event 0x041f0002 with a pointer to the
    DCIM id, exactly the filter of `ftp_upload/service.c` (`ftp_image_before`), plus: the id is
-   a NEF (`id&15==1`), the option is on, the worker is running, and no feature owns photo
+   a JPEG or NEF (`id&15` is 0 or 1), the option is on, the worker is running, and no feature owns photo
    capture (`z72_photo_capture_owned`). `after` puts the id in a 64-entry ring, as
    `ftp_image_after` does. The callbacks do no file I/O.
 2. **Worker.** One task started with `z72_native_task_start` (`sdk/core/native_task.h`, as
    `pixel_merge/job.c`) at boot when the option is saved on, or when it is turned on in the
    menu. It waits while the camera is powering off or another feature owns capture. It prefers
-   `z72_photo_capture_idle()` but waits at most 2 s for it. The path comes from
-   `pixel_nef_path()`, retried 15 × 40 ms like `pixel_nef_tag()`.
-3. **Read pass (read-only handle, `card_open`).** Checks the TIFF header, IFD0 Model
-   "NIKON Z 7_2" and the ExifIFD pointer, reads the Exif IFD and LensModel. It stops here for
-   any lens not in the table. It does not depend on the raw size or compression, so lossless,
-   uncompressed and M/S raw files are all handled.
+   `z72_photo_capture_idle()` but waits at most 2 s for it. `dcim_file_path()` resolves the
+   file by its full DCF ID, with up to 15 attempts.
+3. **NEF read pass (read-only handle, `card_open`).** Checks the TIFF header, IFD0 Model
+   "NIKON Z 7_2" and the ExifIFD pointer, then reads LensMake. Only files with missing or blank
+   LensMake need a LensModel lookup. It does not depend on the raw size or compression, so
+   lossless, uncompressed and M/S raw files are all handled.
 4. **Append (read/write handle, `nx_open`).** The file is reopened only if its size and
    ExifIFD pointer are unchanged since the read pass. It appends one block at end of file:
    alignment padding, a copy of the Exif IFD with the changed or inserted entries (kept
@@ -163,15 +148,16 @@ another reason to match by name.
 
 ### Menu and setting
 
-- Photo shooting menu row **"Viltrox lens name in NEF"**, On/Off. It uses the same
+- Photo shooting menu row **"Fill photo lens brand"**, On/Off. It uses the same
   `setup_switch` page and save pattern as `tracking_reacquire/menu.c` and
   `focal_length/menu.c`. Row ID is 0x3730, which no other feature uses.
 - Stored with `extension_settings` (`sdk/settings/extension_settings.h`) in
-  `EXTENSIONS\LENSEXIF.CFG`, magic 0x3158454c. **Off by default:** only a saved value of 1
-  enables it.
+  `EXTENSIONS\LENSMAKE.CFG`, magic 0x314d584c. **Off by default.** Enabling this broader
+  option requires a new selection in the menu.
 - Turning it on fails, and the row stays Off, if the worker task cannot start.
-- English label only. Other languages fall back to English (`sdk/core/features.c:70-72`).
-  Chinese glyph coverage is not checked.
+- The menu label is available in English, Simplified Chinese and Traditional Chinese.
+
+![照片拍摄菜单中的「补写照片镜头品牌」，设为 ON / Fill photo lens brand set to ON in the Photo Shooting Menu](../images/lens-exif/fill-photo-lens-brand.png)
 
 ### Build
 
@@ -187,6 +173,9 @@ another reason to match by name.
   compiles to a mask.
 
 ### Desktop harness
+
+The measurements and Viltrox model and lens specification rewrites below describe the
+original PR. The current option only fills LensMake.
 
 ```
 tools/z7ii_pixelshift/scripts/lens_exif_harness/run.sh WORKDIR NEF...
@@ -296,25 +285,17 @@ the camera's file system, the notice timing or NX Studio behave.
   larger, so deleting the whole burst from the thumbnail grid can answer "Cannot verify burst
   photos" and delete nothing. Delete the frames one by one, or keep the option off for bursts.
   Found by reading the code, not checked on a camera.
-- The image-closed notice is the one `ftp_upload` uses to read finished files. That the NEF is
-  closed and safe to open for writing at that point is an assumption, the same one
-  `pixel_nef_tag()` makes after a series. It is untested for this plugin on a camera.
-- Only "NIKON Z 7_2" files are accepted. JPEGs are not touched. RAW+JPEG JPEGs keep the body's
-  lens name.
+- The worker listens for the same image-closed notice that `ftp_upload` uses to read finished
+  files. It checks each new NEF or JPEG from this Z 7 II before writing.
 - MakerNote LensData still holds the lens's own ID (2820 for the 35 mm). Tools that prefer the
   MakerNote (ExifTool's Composite LensID for known IDs) may still show another name. That is
   intended: the MakerNote is never forged.
 
 ### Hardware test (on a Z 7II)
 
-1. Build, copy, turn the option on, and take one NEF each with a Nikkor, the 35 mm and the
-   14 mm.
-2. On a computer, run `exiftool -a -G1 -s -LensMake -LensModel -LensInfo -LensID -validate -warning`.
-   - The Nikkor file must be unchanged.
-   - Also record the 14 mm's LensID and its exact strings.
-3. Open each file in NX Studio, and in Lightroom/ACR if available.
-4. Shoot a 20-frame burst with the 35 mm and check that every file was rewritten and the burst
-   rate did not drop.
+1. Enable **Fill photo lens brand** and capture NEF+JPEG with a lens whose Exif LensModel begins with a supported brand.
+2. Compare LensMake, LensModel and LensInfo in both files with the option off and on. Existing LensMake values and LensModel text should carry through.
+3. Open the files in NX Studio and verify that camera playback works.
 
 ## Lens metadata in the pixel-shift DNG
 
@@ -358,8 +339,8 @@ only the normalised LensMake/LensModel.
 | Viltrox AF 35mm f/1.2 LAB Z | `Viltrox AF 35mm f/1.2 LAB Z`, `Viltrox AF 35mm f/1.2 Z` (older lens firmware) | 35 35 1.2 1.2 | 20013077 | 2820, shared with the AF 16mm F1.8 | none (no data) | pa at 9 apertures, f/1.2 to f/8 (26 table stops to f/22) |
 | Viltrox AF 14mm f/4.0 Z/FE | `Viltrox AF 14mm f/4.0 Z` | 14 14 4 4 | 0 (zero serials are always dropped) | unknown | Lensfun ptlens | pa at f/10, used at all 16 table stops f/4 to f/22 |
 
-- LensMake is "Viltrox" for both. The 14 mm name is the Lensfun model string, the same choice
-  as `lens_exif/lens_names.h`, so Lensfun-based readers find the profile by exact name.
+- LensMake is "Viltrox" for both. The 14 mm DNG uses the Lensfun model string so Lensfun-based
+  readers can find the profile by exact name.
 - Matching (`ps_lens_find`): the Exif LensModel string first (ASCII case, spaces and `/`
   ignored), the LensID only as a fallback. In both cases the shot must fit the lens: Exif
   FocalLength within 1 mm of the lens range, ExifIFD FNumber not wider than 0.95 x the maximum
@@ -674,8 +655,6 @@ A lens profile does not carry colour; colour accuracy comes from the camera matr
   ([LENS_CALIBRATION.md](LENS_CALIBRATION.md)).
 - Whether ACR/Lightroom apply WarpRectilinear2 and FixVignetteRadial from these files as
   expected (not tried).
-- `lens_exif/lens_names.h` and `data/lenses.json` hold the same names twice. The generator
-  could write both.
 - Optionally: upstream the two LensIDs to exiv2 (GPL), dnglab (LGPL) and ExifTool, so other
   tools name the lenses.
 
@@ -763,7 +742,7 @@ requires crediting Lensfun and sharing derived data under the same licence.
   [#2837](https://github.com/lensfun/lensfun/issues/2837)).
 - Naming pitfall: the camera writes LensModel as "Viltrox AF 16/1.8 Z", but Lensfun names use
   "AF 16mm f/1.8"; darktable's matching fails on this (pixls thread 50818). That is why the
-  DNG and `lens_exif` write a Lensfun-matching LensModel where one exists.
+  advanced DNG writer can use a Lensfun-matching LensModel where a profile exists.
 
 ### Commercial profiles
 

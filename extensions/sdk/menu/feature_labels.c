@@ -78,7 +78,8 @@ int z72_feature_labels_install(void)
         if (r) icons+=r->icons;
     }
     icons+=z72_value_picture_resources.icons;
-    if (icons && Z72_FACTORY_ICON_COUNT+icons>z72_feature_icon_limit()) return 0;
+    if (icons && (*(const volatile u32 *)ICON_ATLAS_ROOT!=Z72_FACTORY_ICON_TABLE ||
+        *(const volatile u32 *)ICON_ATLAS_CAPACITY<Z72_FACTORY_ICON_COUNT+icons)) return 0;
     u32 bytes=table_bytes;
     for (u32 lang=0;lang<LANGUAGES;++lang) {
         for (u32 i=0;i<Z72_FEATURE_COUNT;++i)

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "feedback.h"
 #include "extension_settings.h"
-#include "inline_call.h"
+#include "focus_feedback.h"
 
 typedef z72_u32 u32;
 #define WORD(a) (*(volatile u32 *)(a))
@@ -13,24 +13,18 @@ enum {
     SW1_KEY=0x58, AF_ON_KEY=0x5a, GPIO_KEY_MAP=0xb1800008u, GPIO_CALLBACK=0x30,
     STOCK_SHUTTER_GPIO=0x1022aaafu,
     MOVIE_MODE=0xb25519b8u, CONTAF_OWNER=0xb1862dc4u,
-    MEASURED_STATE=0xeaa8, AF_OVERLAY_MODE=0xb181a545u,
+    MEASURED_STATE=0xeaa8,
     BEEP_MODE=0x1263, BEEP_OFF=2, SILENT_PHOTOGRAPHY=0x057a,
-    FRAME_ACTIVE=1, FRAME_FOCUSED=2, FOCUS_MAX_AGE_MS=150,
+    FOCUS_MAX_AGE_MS=150,
     REPEAT_ON_REACQUISITION=4u
 };
 
-static const struct z72_inline_site confirmation_site={
-    .site=0x1022245eu,.original=0xfe55f7fdu,.continuation=0x6ba060b0u,.island=0x100fff20u
-};
-static const struct z72_inline_site overlay_site={
-    .site=0x1057ff0eu,.original=0xfc16f7ffu,.continuation=0xf1386e60u,.island=0x100fff28u
-};
 /* The stock focus report checks the beep switch before latching the tone.
  * Timer, touch and menu preview calls use other paths to the sound service. */
 static const struct z72_inline_site single_af_beep_site={
     .site=0x1022ba4cu,.original=0xfab7f124u,.continuation=0xd00b2802u,.island=0x100ffec8u
 };
-static enum z72_inline_result overlay_hook,confirmation_hook,single_af_beep_hook;
+static enum z72_inline_result feedback_hook,single_af_beep_hook;
 static u32 confirmed_at,last_confirmed,last_confirmed_press;
 static u32 sw1_gpio,af_on_gpio,focus_hold_state,last_sounded_press;
 static u32 saved_options,beep_options=FOCUS_BEEP_BOTH;
@@ -141,21 +135,20 @@ static void play_focus_beep(const u32 *queued_hold)
         last_sounded_press=hold;
 }
 
-static u32 confirm_focus(u32 work)
+static void confirm_focus(u32 work,u32 confirmed)
 {
     /* CONTAF computes the independent confirmation here; states 1 and 3
      * produce result 2 in the later 0x10220028 focus report. */
-    u32 confirmed=CALL(0x1022010du,u32,u32)(work);
     u32 owner=WORD(CONTAF_OWNER);
     if (!afc_active() || !owner || WORD(owner+0xc)!=AF_C) {
         last_confirmed=0;
         __atomic_store_n(&confirmed_at,0,__ATOMIC_RELEASE);
-        return confirmed;
+        return;
     }
     u32 state=WORD(work+MEASURED_STATE);
     if (!confirmed || (state!=1 && state!=3)) {
         __atomic_store_n(&confirmed_at,0,__ATOMIC_RELEASE);
-        return confirmed;
+        return;
     }
 
     u32 now=focus_tick();
@@ -170,29 +163,16 @@ static u32 confirm_focus(u32 work)
         /* The input-task queue copies the payload before returning. */
         CALL(0x10228d3bu,void,void (*)(const u32 *),const void *,u32)(play_focus_beep,&hold,sizeof(hold));
     }
-    return confirmed;
 }
 
-static u32 focus_overlay(unsigned char *frame)
-{
-    u32 result=CALL(0x1057f73fu,u32,unsigned char *)(frame);
-    if (BYTE(AF_OVERLAY_MODE)!=AF_C || !afc_active() || !recently_confirmed()) return result;
-
-    /* Reuse the AF-S palette selector for the visible focus point or eye box.
-     * Geometry, visibility and the native painter stay in the display task. */
-    if (frame[0xb] && frame[0xa]<=FRAME_ACTIVE) frame[0xa]=FRAME_FOCUSED;
-    if ((frame[4]==5 || frame[4]==6) && frame[0xd] && frame[0xc]<=FRAME_ACTIVE)
-        frame[0xc]=FRAME_FOCUSED;
-    return result;
-}
+static int confirmed_for_overlay(void) { return afc_active() && recently_confirmed(); }
+static const struct z72_focus_feedback feedback={confirm_focus,confirmed_for_overlay};
 
 static void install_feedback(void)
 {
-    if (overlay_hook==Z72_INLINE_BUSY)
-        overlay_hook=z72_inline_call_install(&overlay_site,(u32)focus_overlay);
-    if (overlay_hook==Z72_INLINE_READY && confirmation_hook==Z72_INLINE_BUSY)
-        confirmation_hook=z72_inline_call_install(&confirmation_site,(u32)confirm_focus);
-    if (confirmation_hook!=Z72_INLINE_READY || beep_menu_published) return;
+    if (feedback_hook==Z72_INLINE_BUSY)
+        feedback_hook=z72_focus_feedback_install(Z72_FOCUS_FEEDBACK_AFC,&feedback);
+    if (feedback_hook!=Z72_INLINE_READY || beep_menu_published) return;
     if (single_af_beep_hook==Z72_INLINE_BUSY)
         single_af_beep_hook=z72_inline_call_install(&single_af_beep_site,(u32)single_af_beep_mode);
     if (!sw1_hook_ready) sw1_hook_ready=install_focus_gpio(SW1_KEY,&sw1_gpio);

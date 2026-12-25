@@ -17,16 +17,15 @@ Z7II Extensions 是基于尼康原厂 **C 1.70** 的开源扩展项目。相机�
 >
 > 操作前请备份数据，核对机型、固件版本和文件校验值，确保电量充足。切勿中断固件更新，只加载可信模块。若无法理解或接受这些风险，请勿刷入或使用。使用风险由使用者承担，项目不提供任何担保。
 
-
 ## 安装与更新
 
 macOS 用户可在本机[构建 Z7II Tools 和五个独立命令行工具](tools/macos/README.md)。相机从存储卡加载扩展，拍摄时无需运行电脑端工具。
 
-| 当前状态 | 下一步 |
-| --- | --- |
+| 当前状态                         | 下一步                                                                                                       |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------ |
 | 首次安装，或宿主早于 `1.70-r4` | 按 [图文指南](docs/quick-start.md#刷入宿主固件) 从原厂 C 1.70 升级包生成并安装 `1.70-r5` 宿主，再复制模块。 |
-| 已安装 `1.70-r4` | 可直接更新主模块。使用下方需要 `1.70-r5` 的功能前，请先升级宿主。 |
-| 已安装 `1.70-r5` | 直接更新卡上文件。使用副模块时，请同时替换主、副模块。 |
+| 已安装 `1.70-r4`               | 可直接更新主模块。使用下方需要 `1.70-r5` 的功能前，请先升级宿主。                                          |
+| 已安装 `1.70-r5`               | 直接更新卡上文件。使用副模块时，请同时替换主、副模块。                                                       |
 
 照片 3D LUT、胶片模拟，以及让鸟类、飞机、车辆 AF 和增强人脸识别使用副 EXPEED 6，都需要 `1.70-r5`。请将同一发布包的 `Z72APP.BIN` 和 `Z72SLV.BIN` 放在同一张卡的根目录。[双 EXPEED 6 实机验证](docs/bird-af.md#双-e6-验证--dual-expeed-6-verification)
 
@@ -38,12 +37,12 @@ macOS 用户可在本机[构建 Z7II Tools 和五个独立命令行工具](tools
 2. 解压发布包，把需要的文件直接放到**同一张卡的根目录**。可对照 [卡根目录示例](docs/quick-start.md#复制模块) 检查文件层级。
 3. 装回卡和电池，等 i 键旁的存储卡访问指示灯熄灭后再开机。
 
-| 文件 | 用途 |
-| --- | --- |
-| [Z72APP.BIN](releases/latest/Z72APP.BIN) | 必需的主模块。无需副模块或配套资源时可单独复制。 |
-| [Z72SLV.BIN](releases/latest/Z72SLV.BIN) | `1.70-r5` 的副 EXPEED 6 模块，需搭配主模块。 |
+| 文件                                        | 用途                                                                                      |
+| ------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| [Z72APP.BIN](releases/latest/Z72APP.BIN)     | 必需的主模块。无需副模块或配套资源时可单独复制。                                          |
+| [Z72SLV.BIN](releases/latest/Z72SLV.BIN)     | `1.70-r5` 的副 EXPEED 6 模块，需搭配主模块。                                            |
 | [Z72NPCAL.BIN](releases/latest/Z72NPCAL.BIN) | [风味灵活颜色](docs/flexible-color.md) 校准文件。兼容的 NP3 预设放在同卡的 `CUSTOMPC/`。 |
-| `SHUTTER1.WAV` 至 `SHUTTER5.WAV` | 五个 [自定义快门声](docs/shutter-sound.md) 示例，可按需复制。 |
+| `SHUTTER1.WAV` 至 `SHUTTER5.WAV`        | 五个 [自定义快门声](docs/shutter-sound.md) 示例，可按需复制。                              |
 
 ### 查看模块和宿主固件版本
 
@@ -59,91 +58,95 @@ macOS 用户可在本机[构建 Z7II Tools 和五个独立命令行工具](tools
 
 ### 对焦与识别
 
-| 功能 | 说明 |
-| --- | --- |
-| [鸟类 AF](docs/bird-af.md) | 在自动区域或宽区域搜索鸟身、鸟头和鸟眼，眼点不可靠时沿用鸟头位置 |
-| [增强人脸识别](docs/enhanced-face-detection.md) | 在原厂识别基础上补检人头、人脸和眼点，支持人物自动区域、宽区域和 C1／C2 |
-| [增强动物识别](docs/enhanced-animal-detection.md) | 实验性猫狗头部补检，默认关闭，需要 1.70-r5 和配对主、副模块 |
-| [主体识别 AF 防遮挡](docs/subject-af-shield.md) | 照片 AF-S、AF-C 核对主体内部的测距点，减少树枝等前景干扰，默认关闭 |
-| [飞机 AF](docs/aircraft-af.md) | 照片 AF-S／AF-C 飞机识别，支持自动区域、宽区域及 C1／C2，附离线评估数据 |
-| [车辆 AF](docs/vehicle-af.md) | 照片 AF-S／AF-C 车辆识别，支持自动区域、宽区域及 C1／C2，附离线评估数据 |
-| [自定义宽区域 AF（C1/C2）](docs/custom-wide-area-af.md) | 独立调整两个照片 AF 区域的宽度、高度和主体识别，支持 i 菜单、波轮与按键快捷切换 |
-| [主体跟踪](docs/subject-tracking.md) | 照片 AF-C 下直接用半按快门或 AF-ON 开始跟踪，重启自动恢复瞄准框 |
-| [遮挡后找回主体](docs/focus-improvements.md) | 主体短暂遮挡后辅助找回，照片拍摄菜单提供开关，默认关闭 |
-| [AF-C 合焦反馈](docs/afc-focus-feedback.md) | 照片 AF-C 合焦时对焦框变绿。蜂鸣音可按 AF-S 或 AF-C 筛选，AF-C 默认每次半按快门或按住 AF-ON 只响一次 |
-| [USB 外接识别](docs/usb-external-af.md) | ZBridge 通过 USB OTG 本地识鸟，支持照片 AF-S／AF-C 的宽区域、自动区域及 C1／C2 |
+| 功能                                                             | 说明                                                                                                 |
+| ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| [鸟类 AF](docs/bird-af.md)                                        | 在自动区域或宽区域搜索鸟身、鸟头和鸟眼，眼点不可靠时沿用鸟头位置                                     |
+| [增强人脸识别](docs/enhanced-face-detection.md)                   | 在原厂识别基础上补检人头、人脸和眼点，支持人物自动区域、宽区域和 C1／C2                              |
+| [增强动物识别](docs/enhanced-animal-detection.md)                 | 实验性猫狗头部补检，提供关、猫、狗三种模式，需要 1.70-r5 和配对主、副模块                                          |
+| [主体识别 AF 防遮挡](docs/subject-af-shield.md)                   | 照片 AF-S、AF-C 核对主体内部的测距点，减少树枝等前景干扰，默认关闭                                   |
+| [飞机 AF](docs/aircraft-af.md)                                    | 照片 AF-S／AF-C 飞机识别，支持自动区域、宽区域及 C1／C2，附离线评估数据                              |
+| [车辆 AF](docs/vehicle-af.md)                                     | 照片 AF-S／AF-C 车辆识别，支持自动区域、宽区域及 C1／C2，附离线评估数据                              |
+| [多主体识别框与宽区域主体切换](docs/subject-af-multiple-boxes.md) | 照片自动区域、宽区域 L、C1／C2 显示多主体和双眼框，宽区域可用方向键或 f2 分配切换主体                |
+| [自定义宽区域 AF（C1/C2）](docs/custom-wide-area-af.md) | 分别调整两个照片 AF 区域的宽度、高度和识别主体 |
+| [主体跟踪](docs/subject-tracking.md)                              | 照片 AF-C 下直接用半按快门或 AF-ON 开始跟踪，重启自动恢复瞄准框                                      |
+| [遮挡后找回主体](docs/focus-improvements.md)                      | 主体短暂遮挡后辅助找回，照片拍摄菜单提供开关，默认关闭                                               |
+| [AF-C 合焦反馈](docs/afc-focus-feedback.md)                       | 照片 AF-C 合焦时对焦框变绿。蜂鸣音可按 AF-S 或 AF-C 筛选，AF-C 默认每次半按快门或按住 AF-ON 只响一次 |
+| [USB 外接识别](docs/usb-external-af.md)                           | ZBridge 通过 USB OTG 本地识鸟，支持照片 AF-S／AF-C 的宽区域、自动区域及 C1／C2                       |
 
 ### 照片拍摄
 
-| 功能 | 说明 |
-| --- | --- |
-| [预拍摄](docs/jpeg-pre-capture.md) | 半按快门或按 AF-ON 开始缓存，支持 JPEG、RAW＋JPEG 和 RAW，可选 0.3、0.5、0.7 或 1 秒 |
-| [肩屏长曝光倒计时](docs/shoulder-countdown.md) | 使用 `1.70-r5` 宿主时，1″–30″ 的普通定时曝光自动显示剩余秒数 |
-| [陷阱对焦](docs/trap-focus.md) | 原厂合焦后自动拍摄，支持按键启动、持续检测和每次拍摄张数 |
-| [自动拍摄](docs/auto-capture.md) | 按主体大小、运动方向和速度触发对焦及连拍，可设目标区域、张数和间隔 |
-| [像素变化拍摄](docs/pixel-shift.md) | 移位拍摄 4／8／16／32 张 14 位未压缩 NEF，可在机内或尼康工坊合成 |
-| [高级像素偏移合成](docs/advanced-pixel-shift/README.md) | 合成菜单新增「DNG advanced: fast」和「DNG advanced: adaptive」两种格式（亚像素对齐、抗运动合成），并提供 Z 7II NEF 桌面工具。实验性功能（文档为英文）。未经实机测试 |
-| [Viltrox 镜头元数据](docs/advanced-pixel-shift/LENS_METADATA.md) | 高级 DNG 为 Viltrox AF 35mm F1.2 LAB Z 和 AF 14mm F4.0 Air Z 写入规范镜头名称、LensInfo 及基于 Lensfun 的 DNG 操作码；可选设置 `lens_exif`「Viltrox lens name in NEF」（默认关闭）将 Exif 镜头名称写入 NEF。实验性功能。未经实机测试 |
-| [照片 3D LUT](docs/3d-lut.md) | 用 [Windows 转换器](releases/cube-to-lut.exe) 生成同名文件对，放入加载卡的 `LUT/`。L01–L16 支持 ISP 取景预览、256³ JPEG 直出、基础照片风格选择及强度调节 |
-| [胶片模拟](docs/film-simulation.md) | v0.41.0 新增。原厂优化校准和 3D LUT 的 JPEG 均可添加胶片颗粒，可调强度、粗细和中间调偏向 |
-| [柔光](docs/soft-glow.md) | v0.42.0 新增。可独立为 JPEG 添加黑柔或白柔，强度分弱、中、强三档 |
-| [风味灵活颜色](docs/flexible-color.md) | 在照片 i 菜单中预览加载卡上的 NP3 预设，使用独立的 B 插槽，开机恢复上次选择 |
-| [静音拍摄快门声音](docs/shutter-sound.md) | 从加载卡读取自定义 WAV，支持试听、五档音量和连拍播放设置 |
+| 功能                                          | 说明                                                                                                                                                        |
+| --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [预拍摄](docs/jpeg-pre-capture.md)             | 半按快门或按 AF-ON 开始缓存，支持 JPEG、RAW＋JPEG 和 RAW，可选 0.3、0.5、0.7 或 1 秒                                                                        |
+| [肩屏长曝光倒计时](docs/shoulder-countdown.md) | 使用 `1.70-r5` 宿主时，1″–30″ 的普通定时曝光自动显示剩余秒数                                                                                           |
+| [陷阱对焦](docs/trap-focus.md)                 | 合焦后自动拍摄，支持按键启动、持续检测和每次拍摄张数。非 CPU 镜头可用电子测距触发                                                                           |
+| [自动拍摄](docs/auto-capture.md)               | 按主体大小、运动方向和速度触发对焦及连拍，可设目标区域、张数和间隔                                                                                          |
+| [像素变化拍摄](docs/pixel-shift.md)            | 移位拍摄 4／8／16／32 张 14 位未压缩 NEF，可在机内或尼康工坊合成                                                                                            |
+| [高级像素偏移合成](docs/advanced-pixel-shift/README.md) | 支持 Fast、Adaptive 两种高级 DNG。机内六种格式支持双 E6 合成 |
+| [镜头元数据](docs/advanced-pixel-shift/LENS_METADATA.md) | 「补写照片镜头品牌」可按可识别的型号补写新拍 NEF 和 JPEG 的空白 LensMake，默认关闭 |
+| [照片 3D LUT](docs/3d-lut.md)                  | 用 [Windows 转换器](releases/cube-to-lut.exe) 生成同名文件对，放入加载卡的 `LUT/`。L01–L16 支持 ISP 取景预览、256³ JPEG 直出、基础照片风格选择及强度调节 |
+| [胶片模拟](docs/film-simulation.md)            | 原厂优化校准和 3D LUT 的 JPEG 均可添加胶片颗粒，可调强度、粗细和中间调偏向                                                                                  |
+| [柔光](docs/soft-glow.md)                      | 可独立为 JPEG 添加黑柔或白柔，强度分弱、中、强三档                                                                                                          |
+| [风味灵活颜色](docs/flexible-color.md)         | 在照片 i 菜单中预览加载卡上的 NP3 预设，使用独立的 B 插槽，开机恢复上次选择                                                                                 |
+| [静音拍摄快门声音](docs/shutter-sound.md)      | 从加载卡读取自定义 WAV，支持试听、五档音量和连拍播放设置                                                                                                    |
 
 ### 取景与显示
 
-| 功能 | 说明 |
-| --- | --- |
-| [构图辅助](docs/composition-reference.md) | 六格预览选图，支持从浏览器编辑上传，按键在照片取景中叠加参考图并可调整不透明度 |
-| [取景区域](docs/viewfinder-area.md) | LCD 和 EVF 支持七种照片取景遮幅，包括 65:24 XPAN。可开启图片裁切，让 JPEG 按所选画幅出图，并在 NEF 保存可撤销的裁切框 |
-| [星光视图](docs/starlight-view.md) | 在照片实时取景中提亮暗部，方便暗光构图 |
-| [照片拍摄加亮显示](docs/photo-highlights.md) | LCD 与取景器的独立照片斑马纹，支持两种图案和八档阈值 |
-| [曝光图表与水平仪](docs/histogram-horizon.md) | 照片取景和视频待机、录制可选直方图或亮度波形图。照片水平仪页支持图表同显 |
-| [水平仪样式](docs/virtual-horizon.md) | 设定菜单可选中央 Type A、边缘标尺 Type B 和原厂 Type C，右侧显示当前样式 |
-| [取景网格](docs/framing-grid.md) | 关闭、2×2、3×3、4×4、黄金分割，支持保存设置 |
-| [后屏竖拍界面](docs/portrait-ui.md) | 照片／视频拍摄信息、音频电平、i 菜单和直方图随相机方向转正 |
-| [自定义 DISP 页面](docs/custom-disp.md) | 照片 LCD 页面开关、四套预设、八项拍摄信息、原厂滚动列表及参数信息页 |
-| [焦距显示](docs/focal-length.md) | 手动变焦镜头的实时焦距（需电子通信），支持独立 DISP 开关 |
-| [手动对焦距离](docs/focus-distance.md) | 跟随原厂距离条显示米数或 `∞`，支持 MF、AF-S、AF-C 转环和后屏竖拍 |
-| [非 CPU 镜头合焦辅助](docs/non-cpu-focus-assist.md) | 后屏显示对焦框内的清晰度，中央附近提供前后焦方向提示，默认开启 |
-| [电量百分比显示](docs/battery-percent.md) | 照片及视频 LCD 电池框内透明底百分比，全局开关默认关闭 |
-| [照片拍摄状态图标](docs/photo-capture-status.md) | 在取景中显示像素变化拍摄、预拍摄和陷阱对焦状态 |
+| 功能                                               | 说明                                                                                                                                          |
+| -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| [构图辅助](docs/composition-reference.md)           | 六格预览选图，支持从浏览器编辑上传，按键在照片取景中叠加参考图并可调整不透明度                                                                |
+| [取景区域](docs/viewfinder-area.md)                 | LCD 和 EVF 支持七种照片取景遮幅，包括 65:24 XPAN。可开启图片裁切，让 JPEG 按所选画幅出图，并在 NEF 保存可撤销的裁切框                         |
+| [星光视图](docs/starlight-view.md)                  | 在照片实时取景中提亮暗部，方便暗光构图                                                                                                        |
+| [照片拍摄加亮显示](docs/photo-highlights.md)        | LCD 与取景器的独立照片斑马纹，支持两种图案和八档阈值                                                                                          |
+| [曝光图表与水平仪](docs/histogram-horizon.md)       | 照片取景和视频待机、录制可选直方图或亮度波形图。照片水平仪页支持图表同显                                                                      |
+| [水平仪样式](docs/virtual-horizon.md)               | 设定菜单可选中央 Type A、边缘标尺 Type B 和原厂 Type C，右侧显示当前样式                                                                      |
+| [取景网格](docs/framing-grid.md)                    | 关闭、2×2、3×3、4×4、黄金分割，支持保存设置                                                                                                |
+| [后屏竖拍界面](docs/portrait-ui.md)                 | 照片／视频拍摄信息、音频电平、i 菜单和直方图随相机方向转正                                                                                    |
+| [自定义 DISP 页面](docs/custom-disp.md) | 后屏和取景器各有四个可自定义的照片页面，可分别开关基本和详细拍摄信息。后屏还支持原厂参数信息页。 |
+| [焦距显示](docs/focal-length.md) | 手动变焦镜头的实时焦距（需电子通信），自定义照片页面中归入详细拍摄信息 |
+| [手动对焦距离](docs/focus-distance.md)              | 跟随原厂距离条显示米数或 `∞`，支持 MF、AF-S、AF-C 转环和后屏竖拍                                                                           |
+| [非 CPU 镜头合焦辅助](docs/non-cpu-focus-assist.md) | 后屏和 EVF 显示框内清晰度，电子测距默认开启，可在中央附近提示前焦或后焦，合焦时显示绿框。支持尼康和反向旋向、f2 长按切换及可常显的 N/R 提示。 |
+| [电量百分比显示](docs/battery-percent.md)           | 照片及视频 LCD 电池框内透明底百分比，全局开关默认关闭                                                                                         |
+| [控制面板电量显示](docs/control-panel-battery.md)   | 使用 `1.70-r5` 宿主时，在肩屏电池图标旁显示电量百分比数字，默认关闭                                                                         |
+| [照片拍摄状态图标](docs/photo-capture-status.md)    | 在取景中显示像素变化拍摄、预拍摄和陷阱对焦状态                                                                                                |
 
 ### 视频录制
 
-| 功能 | 说明 |
-| --- | --- |
-| [Open Gate 视频](docs/movie-open-gate.md) | FX 下机内录制 2058×1372、3:2 视频，视频拍摄菜单与 i 菜单提供 1372P 25、30、50 |
-| [RAW 视频录制](docs/movie-raw.md) | 机内录制 RAW12 ZRV，支持普通视频双录、分段和 CinemaDNG 导出 |
-| [视频慢门](docs/movie-slow-shutter.md) | 视频 M 档在 FX 1080p 和 4K 下扩展快门速度，最长 1 秒 |
-| [解除录像时长限制](docs/movie-recording-limit.md) | 普通视频突破 29:59，已验证 1080/60p 连续录制 38:52 |
-| [提升视频码率](docs/movie-bitrate.md) | 视频拍摄菜单提供八个原厂高画质规格及三个 1372P 档位的码率提升 |
-| [视频自动方向](docs/video-rotation.md) | 每个 MOV／MP4 文件开档时锁定方向，写入视频轨元数据 |
+| 功能                                             | 说明                                                                           |
+| ------------------------------------------------ | ------------------------------------------------------------------------------ |
+| [Open Gate 视频](docs/movie-open-gate.md)         | FX 下机内录制 2058×1372、3:2 视频，视频拍摄菜单与 i 菜单提供 1372P 25、30、50 |
+| [RAW 视频录制](docs/movie-raw.md)                 | 机内录制 RAW12 ZRV，支持普通视频双录、分段和 CinemaDNG 导出                    |
+| [视频慢门](docs/movie-slow-shutter.md)            | 视频 M 档在 FX 1080p 和 4K 下扩展快门速度，最长 1 秒                           |
+| [解除录像时长限制](docs/movie-recording-limit.md) | 普通视频突破 29:59，已验证 1080/60p 连续录制 38:52                             |
+| [提升视频码率](docs/movie-bitrate.md)             | 视频拍摄菜单提供八个原厂高画质规格及三个 1372P 档位的码率提升                  |
+| [视频自动方向](docs/video-rotation.md)            | 每个 MOV／MP4 文件开档时锁定方向，写入视频轨元数据                             |
 
 ### 按键与菜单
 
-| 功能 | 说明 |
-| --- | --- |
-| [照片 f2 按钮自定义](docs/f2-custom-controls.md) | 方向键、OK、播放键、释放模式键和删除键可独立分配功能，机身图随焦点高亮 |
-| [AF 区域快捷切换](docs/af-area-shortcut.md) | 原厂自定义控制中为八个按键分配照片 AF 区域，按一次切换并保持 |
-| 双击 ISO 快捷切换 | 在设定菜单开启后，350 毫秒内双击 ISO 键可切换自动和手动 ISO |
-| [我的菜单](docs/my-menu.md) | 在原厂「我的菜单」中收藏、删除和排序扩展项，收藏和顺序保存在模块加载卡 |
-| [U1、U2、U3 扩展设置](docs/user-settings.md) | 通过原厂菜单按档保存和重设照片与视频扩展设置 |
-| [屏幕截图](docs/screen-capture.md) | 在 f2 分配按键，单按保存菜单、实时取景或回放画面，可选 JPEG、BMP 或同时保存两种格式 |
-| [菜单帮助与数值显示](docs/menu-help.md) | 五项照片扩展支持机内 `?` 帮助，相关设置用原厂样式的图片显示当前值 |
-| [菜单本地化](docs/menu-localization.md) | 扩展设置支持简体中文、繁体中文和英文标签 |
-| [导出日志](docs/firmware-version.md#导出日志--export-log) | 将启动、对焦框和录像等诊断信息保存到模块加载卡 |
+| 功能                                                     | 说明                                                                                |
+| -------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| [照片 f2 按钮自定义](docs/f2-custom-controls.md)          | 方向键、OK、播放键、释放模式键和删除键可独立分配功能，机身图随焦点高亮              |
+| [AF 区域快捷切换](docs/af-area-shortcut.md) | 13 个照片按键均可指定一个 AF 区域或循环切换多个区域，每颗按键单独选择要循环的区域 |
+| 双击 ISO 快捷切换                                        | 在设定菜单开启后，350 毫秒内双击 ISO 键可切换自动和手动 ISO                         |
+| [我的菜单](docs/my-menu.md)                               | 在原厂「我的菜单」中收藏、删除和排序扩展项，收藏和顺序保存在模块加载卡              |
+| [U1、U2、U3 扩展设置](docs/user-settings.md)              | 通过原厂菜单按档保存和重设照片与视频扩展设置                                        |
+| [屏幕截图](docs/screen-capture.md)                        | 在 f2 分配按键，单按保存菜单、实时取景或回放画面，可选 JPEG、BMP 或同时保存两种格式 |
+| [菜单惯性滚动](docs/menu-scroll.md)                       | 在设定菜单开启「优雅动画」后，竖向列表可连续滑动，轻触即可停下。默认关闭                         |
+| [菜单帮助与数值显示](docs/menu-help.md)                   | 五项照片扩展支持机内 `?` 帮助，相关设置用原厂样式的图片显示当前值                 |
+| [菜单本地化](docs/menu-localization.md)                   | 扩展设置支持简体中文、繁体中文和英文标签                                            |
+| [导出日志](docs/firmware-version.md#导出日志--export-log) | 将启动、对焦框和录像等诊断信息保存到模块加载卡                                      |
 
 ### 回放与传输
 
-| 功能 | 说明 |
-| --- | --- |
-| [倒置照片回放](docs/inverted-playback.md) | JPG／NEF 自动转正，播放菜单提供独立开关，默认开启 |
-| [连拍分组回放](docs/burst-playback.md) | 缩略图按连拍分组，全屏用副选择器左右切组、上下逐张查看，重启后保留分组 |
-| [筛选的播放](docs/filtered-playback.md) | 按保护状态、影像类型、评级和日期筛选全屏及缩略图播放 |
-| [浏览器相册](docs/browser-gallery.md) | 浏览 CFexpress／XQD 和 SD 照片，按卡槽、星级、保护状态和日期筛选，下载 JPG／NEF 原文件 |
-| [FTP 上传](docs/ftp-upload.md) | 在同一六宫格勾选两张卡的照片和视频，批量上传，支持 4 MiB 发送缓冲 |
-| [Wi-Fi 设置](docs/wifi-settings.md) | 选择地区和 80 MHz 热点开关，支持连接 5 GHz 网络和创建 Wi-Fi 5 热点 |
+| 功能                                     | 说明                                                                                   |
+| ---------------------------------------- | -------------------------------------------------------------------------------------- |
+| [播放和菜单保持 LCD 显示](docs/lcd-hold.md) | 在设定菜单中分别开启。遮住眼感应器时，播放画面或 MENU 菜单仍显示在后屏上。按 `?` 查看帮助。 |
+| [倒置照片回放](docs/inverted-playback.md) | JPG／NEF 自动转正，播放菜单提供独立开关，默认开启                                      |
+| [连拍分组回放](docs/burst-playback.md)    | 缩略图按连拍分组，全屏用副选择器左右切组、上下逐张查看，重启后保留分组                 |
+| [筛选的播放](docs/filtered-playback.md)   | 按保护状态、影像类型、评级和日期筛选全屏及缩略图播放                                   |
+| [浏览器相册](docs/browser-gallery.md)     | 浏览 CFexpress／XQD 和 SD 照片，按卡槽、星级、保护状态和日期筛选，下载 JPG／NEF 原文件 |
+| [FTP 上传](docs/ftp-upload.md)            | 在同一六宫格勾选两张卡的照片和视频，批量上传，支持 4 MiB 发送缓冲                      |
+| [Wi-Fi 设置](docs/wifi-settings.md)       | 选择地区和 80 MHz 热点开关，支持连接 5 GHz 网络和创建 Wi-Fi 5 热点                     |
 
 请按实际使用地选择 Wi-Fi 地区。实机测试不构成无线合规认证，使用前请阅读 [Wi-Fi 使用限制与风险声明](docs/wifi-settings.md#important-limits-and-risk-notice--使用限制与风险声明)。
 
@@ -159,10 +162,10 @@ macOS 用户可在本机[构建 Z7II Tools 和五个独立命令行工具](tools
 
 配置和配套文件跟随**本次加载模块的卡**，更改主插槽不会改变保存位置。首次保存设置或导出日志时，相机会自动创建目录。
 
-| 加载卡文件系统 | 双击 ISO 设置 | 诊断日志 |
-| --- | --- | --- |
-| exFAT | `EXTENSIONS/ISO.CFG` | `EXTENSIONS/Z72DGnnn.LOG` |
-| FAT32 | `Z72EXT/ISO.CFG` | `Z72EXT/Z72DGnnn.LOG` |
+| 加载卡文件系统 | 双击 ISO 设置          | 诊断日志                    |
+| -------------- | ---------------------- | --------------------------- |
+| exFAT          | `EXTENSIONS/ISO.CFG` | `EXTENSIONS/Z72DGnnn.LOG` |
+| FAT32          | `Z72EXT/ISO.CFG`     | `Z72EXT/Z72DGnnn.LOG`     |
 
 若 FAT32 卡上仍有旧的 `EXTENSIONS/`，或原先只使用 `Z72APP.CFG`，请先备份，再按 [配置迁移说明](docs/quick-start.md#配置目录) 处理。
 

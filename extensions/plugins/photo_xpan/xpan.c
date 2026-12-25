@@ -17,7 +17,6 @@ typedef unsigned short u16;
 enum {
     CLEAR_RECT=0x42010017u, GRAPHICS_REGISTRY=0xb1808bf0u,
     GRAPHICS_TASK_ID=0xb1808bd0u,
-    CURRENT_OUTPUT=0xb181b484u, OUTPUT_SWITCH_CALLBACK=0xb1d17df0u,
     MAIN_OSD=0xb181d384u, LCD_SCRATCH=0xb181d388u, EVF_SCRATCH=0xb181d394u,
     VIEW_ORIGIN=0xb23cd1d0u, VIEW_END=0xb23cd1d4u,
     OSD_RAM_START=0xbd200000u, OSD_RAM_END=0xc3e00000u,
@@ -44,18 +43,6 @@ static int valid_crop(u32 value) { return value<=1u; }
 static struct extension_settings_file crop_config=Z72_EXTENSION_SETTINGS("XPANCROP",0x31504358u,valid_crop);
 
 u32 z72_xpan_area(void) { return __atomic_load_n(&selected,__ATOMIC_ACQUIRE); }
-
-static u32 settled_output(void)
-{
-    const u32 output=WORD(Z72_ACTIVE_OUTPUT_BITS)&7u;
-    if (output!=Z72_LCD_OUTPUT && output!=Z72_EVF_OUTPUT) return 0;
-    const u32 evf=output==Z72_EVF_OUTPUT;
-    /* The display task keeps its completion callback until it finishes
-     * configuring the panel. The GUI and draw task must yield until then. */
-    if (WORD(OUTPUT_SWITCH_CALLBACK) || WORD(CURRENT_OUTPUT)!=output ||
-        BYTE(0xb181da91u)!=2u*evf || BYTE(0xb180854cu)!=evf) return 0;
-    return output;
-}
 
 static int photo_live(void)
 {
@@ -308,7 +295,7 @@ static u32 draw(volatile u32 *message)
     if (message[4]!=CLEAR_RECT ||
         (message[3]!=Z72_GRAPHICS_COMPLETE && message[3]!=(u32)z72_graphics_defer_completion) ||
         !ram(message[5],7u*4u)) return 0;
-    const u32 output=settled_output();
+    const u32 output=z72_settled_output();
     if (!output) return 0;
     const u32 area=z72_xpan_area();
     int paint=area!=Z72_VIEW_ORIGINAL && photo_live();
@@ -364,9 +351,9 @@ static u32 draw(volatile u32 *message)
                   message[4],message[5],0};
     const int custom=z72_graphics_draw_content_after(draw,local);
     if (!hit && !seed && !erase && !custom) goto complete;
-    if (settled_output()!=output) goto complete;
+    if (z72_settled_output()!=output) goto complete;
     CALL(0x105a8b43u,void,void)();
-    if (settled_output()!=output) goto complete;
+    if (z72_settled_output()!=output) goto complete;
     /* The LCD reference can clear the entire canvas for a widget update. */
     if (custom && paint && !seed)
         seed=!mask_drawn(pixels,width,mask);
@@ -398,7 +385,7 @@ static u32 clear_osd(const void *request,u32 timeout)
     const u32 result=CALL(0x1038a261u,u32,const void *,u32)(request,timeout);
     const u32 area=z72_xpan_area();
     if (result!=1u || area==Z72_VIEW_ORIGINAL) return result;
-    const u32 output=settled_output();
+    const u32 output=z72_settled_output();
     if (!output || !photo_live()) return result;
     const u16 *dma=request;
     const u32 address=((const u32 *)request)[2],width=dma[1]/4u,height=dma[3];
@@ -441,7 +428,7 @@ static void update(void)
     if (z72_xpan_jpeg_update())
         __atomic_store_n(&redraw_pending,1,__ATOMIC_RELEASE);
     if (!restore_area && !__atomic_load_n(&redraw_pending,__ATOMIC_ACQUIRE)) return;
-    const u32 output=settled_output();
+    const u32 output=z72_settled_output();
     if (!output || !photo_live()) return;
     if (restore_area) {
         if (!prepare_display()) {
@@ -463,10 +450,10 @@ static void update(void)
     if (z72_xpan_area()!=Z72_VIEW_ORIGINAL && !viewport(output,size,&view)) return;
     /* A mode change gets one redraw. Output and geometry changes are handled
      * by the native clear messages. Let the native GUI present its own OSD. */
-    if (settled_output()!=output || !__atomic_exchange_n(&redraw_pending,0,__ATOMIC_ACQ_REL)) return;
+    if (z72_settled_output()!=output || !__atomic_exchange_n(&redraw_pending,0,__ATOMIC_ACQ_REL)) return;
     const u32 whole[7]={0,0,(u16)size,size>>16,0,0,0};
     CALL(0x105a9669u,void,const u32 *)(whole);
-    if (settled_output()==output) CALL(0x10554cf9u,void,void)();
+    if (z72_settled_output()==output) CALL(0x10554cf9u,void,void)();
 }
 
 int z72_xpan_save(u32 value)

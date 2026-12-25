@@ -11,8 +11,8 @@ host harness (built with AddressSanitizer and UBSan by fuzz.sh) and checks:
   - any result other than "written": the file is byte-identical to the input;
   - "written": the old bytes are unchanged except the 4-byte IFD0 ExifIFD pointer, which now
     points to a word-aligned IFD at the old end of file; that IFD is sorted, keeps every
-    original entry except the three lens tags byte for byte, keeps the next-IFD word, and
-    its LensMake, LensModel and LensSpecification read back as the table row; a second run
+    original entry except LensMake byte for byte, keeps the next-IFD word, and
+    its LensMake reads back as the brand in the model; a second run
     returns "current" and leaves the file unchanged.
 Host test tool, not camera code. Usage: fuzz.py HARNESS WORKDIR [CASES (500)] [SEED (1)]
 """
@@ -22,15 +22,12 @@ import struct
 import subprocess
 import sys
 
-NAMES = [  # (camera string variants, make, model, specification) from lens_exif/lens_names.h
-    (["Viltrox AF 35mm f/1.2 LAB Z", "VILTROX AF 35mm F1.2 LAB Z", "Viltrox AF 35 mm f/1.2 LAB Z"],
-     "Viltrox", "Viltrox AF 35mm f/1.2 LAB Z", (35, 1, 35, 1, 12, 10, 12, 10)),
-    (["Viltrox AF 35mm f/1.2 Z", "viltrox af 35mm f1.2 z"],
-     "Viltrox", "Viltrox AF 35mm f/1.2 LAB Z", (35, 1, 35, 1, 12, 10, 12, 10)),
-    (["Viltrox AF 14mm f/4.0 Z", "Viltrox AF 14mm F4.0 Z", "Viltrox AF 14mm f/4.0 Z/FE"],
-     "Viltrox", "Viltrox AF 14mm f/4.0 Z/FE", (14, 1, 14, 1, 4, 1, 4, 1)),
+NAMES = [
+    (["Viltrox AF 35mm f/1.2 Z", "viltrox af 35mm f1.2 z", "Viltrox AF 14mm F4.0 Z"], "Viltrox"),
+    (["TAMRON 28-75mm F/2.8 Di III VXD G2 A063Z", " Tamron\t28-75mm F/2.8"], "Tamron"),
+    (["NIKKOR Z 24-70mm f/4 S", "NIKON 50mm f/1.8"], "NIKON"),
 ]
-OTHER = ["NIKKOR Z 24-70mm f/4 S", "", "Viltrox", "Viltrox AF 35mm", "X" * 95]
+OTHER = ["AF 50mm F1.8", "", "TamronX 28-75mm", "AF Viltrox 35mm", "X" * 95]
 RESULTS = {"written", "current", "other", "layout", "open", "changed", "append", "reopen", "commit"}
 MAKE, MODEL, SPEC, EXIF, MODEL0 = 0xa433, 0xa434, 0xa432, 0x8769, 0x110
 
@@ -63,7 +60,8 @@ def make_case(rng):
     f.b[0:8] = b"II*\0" + struct.pack("<I", 8)
     lens = rng.random() < 0.8
     row = rng.choice(NAMES)
-    model_text = rng.choice(row[0]) if lens else rng.choice(OTHER)
+    models, brand = row if lens else (OTHER, None)
+    model_text = rng.choice(models)
     body = b"NIKON Z 7_2\0" if rng.random() < 0.9 else b"NIKON Z 6_2\0"
     exif_at = rng.choice([0x800, 0x900, 0xa00]) + rng.choice([0, 0, 2])
     ifd0 = [struct.pack("<HHII", MODEL0, 2, 12, f.put(body)),
@@ -85,7 +83,7 @@ def make_case(rng):
         entries[MAKE] = struct.pack("<HHII", MAKE, 7, 4, 0)
     sp = rng.random()
     if sp < 0.4:
-        vals = list(row[3]) if rng.random() < 0.5 else [rng.choice([0, 1, 35]) for _ in range(8)]
+        vals = [rng.choice([0, 1, 35]) for _ in range(8)]
         entries[SPEC] = struct.pack("<HHII", SPEC, 5, 4, f.put(struct.pack("<8I", *vals), 4))
     elif sp < 0.5:
         entries[SPEC] = struct.pack("<HHII", SPEC, rng.choice([3, 4, 5]), rng.choice([1, 2, 3, 8]),
@@ -103,7 +101,7 @@ def make_case(rng):
             at = rng.choice([8, exif_at]) + rng.randint(0, 40)
             if at < size:
                 f.b[at] ^= 1 << rng.randint(0, 7)
-    return bytes(f.b), row, nxt
+    return bytes(f.b), brand
 
 
 def ifd(b, at):
@@ -117,7 +115,7 @@ def ascii_value(b, e):
     return data.split(b"\0")[0].rstrip(b" ").decode("latin-1")
 
 
-def check_written(before, after, row):
+def check_written(before, after, brand):
     problems = []
     exif_ptr_at = None
     n0 = struct.unpack_from("<H", before, 8)[0]
@@ -140,31 +138,21 @@ def check_written(before, after, row):
         problems.append("new IFD not sorted")
     if new_next != old_next:
         problems.append("next-IFD word changed")
-    lens = {MAKE, MODEL, SPEC}
-    kept_old = [e for e in old_entries if struct.unpack_from("<H", e)[0] not in lens]
-    kept_new = [e for e in new_entries if struct.unpack_from("<H", e)[0] not in lens]
+    kept_old = [e for e in old_entries if struct.unpack_from("<H", e)[0] != MAKE]
+    kept_new = [e for e in new_entries if struct.unpack_from("<H", e)[0] != MAKE]
     if kept_old != kept_new:
-        problems.append("non-lens Exif entries differ")
+        problems.append("Exif entries other than LensMake differ")
+    old_make = next((e for e in old_entries if struct.unpack_from("<H", e)[0] == MAKE), None)
+    if old_make is not None and (struct.unpack_from("<H", old_make, 2)[0] != 2 or
+                                 ascii_value(before, old_make).strip()):
+        problems.append("existing LensMake was overwritten")
     by = {struct.unpack_from("<H", e)[0]: e for e in new_entries}
-    if MAKE not in by or ascii_value(after, by[MAKE]) != row[1]:
+    if MAKE not in by or ascii_value(after, by[MAKE]) != brand:
         problems.append("LensMake wrong")
-    if MODEL not in by or ascii_value(after, by[MODEL]) != row[2]:
-        problems.append("LensModel wrong")
-    spec = by.get(SPEC)
-    if not spec or struct.unpack_from("<HI", spec, 2) != (5, 4):
-        problems.append("LensSpecification missing")
-    else:
-        at = struct.unpack_from("<I", spec, 8)[0]
-        vals = struct.unpack_from("<8I", after, at)
-        if 0 in vals:
-            problems.append("LensSpecification has a zero")
-    for e in new_entries:  # every out-of-line value written by the rewrite lies inside the file
-        if struct.unpack_from("<H", e)[0] not in lens:
-            continue
-        kind, count, value = struct.unpack_from("<HII", e, 2)
-        unit = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 7: 1, 10: 8}.get(kind, 1)
-        if count * unit > 4 and value + count * unit > len(after):
-            problems.append(f"tag {struct.unpack_from('<H', e)[0]:#x} value outside the file")
+    if MAKE in by:
+        kind, count, value = struct.unpack_from("<HII", by[MAKE], 2)
+        if kind != 2 or (count > 4 and value + count > len(after)):
+            problems.append("LensMake value outside the file or invalid type")
     return problems
 
 
@@ -184,7 +172,7 @@ def main():
     path = os.path.join(work, "fuzz.NEF")
     counts, failures = {}, 0
     for case in range(cases):
-        data, row, _ = make_case(rng)
+        data, brand = make_case(rng)
         with open(path, "wb") as fh:
             fh.write(data)
         result, err = run(harness, path)
@@ -195,7 +183,7 @@ def main():
         elif result not in RESULTS:
             problems.append("unknown result " + result)
         elif result == "written":
-            problems += check_written(data, after, row)
+            problems += check_written(data, after, brand)
             again, err = run(harness, path)
             if again != "current" or open(path, "rb").read() != after:
                 problems.append(f"second pass gave {again} or changed the file {err}")

@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: MIT */
-/* Post-capture Exif lens-name injection for a closed NEF.
+/* Post-capture Exif LensMake completion for a closed NEF.
  *
  * Method: the append-and-repoint scheme of pixel_nef_tag()
  * (plugins/pixel_shift/nef.c). The current Exif IFD is copied with the
- * changed LensMake/LensModel/LensSpecification entries, the copy and its new
- * values are appended at end of file, the file is closed and reopened, and
+ * filled LensMake entry, the copy and its new value are appended at end of
+ * file, the file is closed and reopened, and
  * only then is the 4-byte ExifIFD pointer (IFD0 tag 0x8769) rewritten. Every
  * other Exif entry keeps pointing to its original bytes, including the Nikon
  * MakerNote, whose offsets are relative to its own TIFF header. An interrupted
@@ -15,8 +15,8 @@
 #include "lens_names.h"
 
 enum {
-    LX_SPECIFICATION=0xa432, LX_MAKE=0xa433, LX_MODEL=0xa434, LX_EXIF=0x8769, LX_MODEL_TAG=0x110,
-    LX_ASCII=2, LX_LONG=4, LX_RATIONAL=5, LX_TEXT=96, LX_OUT=NX_SCAN_BYTES+256
+    LX_MAKE=0xa433, LX_MODEL=0xa434, LX_EXIF=0x8769, LX_MODEL_TAG=0x110,
+    LX_ASCII=2, LX_LONG=4, LX_TEXT=96, LX_OUT=NX_SCAN_BYTES+128
 };
 
 /* Reads invalidate whole cache lines, so every read target is 64-byte aligned
@@ -33,7 +33,9 @@ static unsigned lx_length(const char *s)
     return n;
 }
 
-/* Read an ASCII entry into lx_text, NUL-terminated, trailing spaces removed.
+static int lx_space(unsigned char c) { return c==' ' || c=='\t'; }
+
+/* Read an ASCII entry into lx_text, NUL-terminated, trailing whitespace removed.
  * Returns the text length, or -1 when the entry is not readable ASCII. */
 static int lx_read_text(z72_u32 *file,const unsigned char *entry)
 {
@@ -47,34 +49,25 @@ static int lx_read_text(z72_u32 *file,const unsigned char *entry)
     }
     unsigned n=0;
     while (n<bytes && lx_text[n]) ++n;
-    while (n && lx_text[n-1]==' ') --n;
+    if (n==bytes && count>bytes) return -1;
+    while (n && lx_space(lx_text[n-1])) --n;
     lx_text[n]=0;
     return (int)n;
 }
 
-static int lx_same(const char *s,int n)
-{
-    return n>=0 && (unsigned)n==lx_length(s) && nx_equal(lx_text,(const unsigned char *)s,(unsigned)n);
-}
-
-/* Lens names match ignoring ASCII case, spaces and '/' (the same rule as
- * pixel_merge/core/ps_lens.c): the strings in lens_names.h come from other Z
- * bodies, so a Z 7II spelling such as "F1.2" or "14 mm" still matches. */
-static int lx_skip(unsigned char c) { return c==' ' || c=='/'; }
 static unsigned char lx_fold(unsigned char c) { return c>='A' && c<='Z' ? (unsigned char)(c+32u) : c; }
 
-static int lx_like(const char *s,int n)
+const char *lens_exif_brand(const unsigned char *text)
 {
-    if (n<0) return 0;
-    unsigned i=0,k=0,len=(unsigned)n;
-    for (;;) {
-        while (i<len && lx_skip(lx_text[i])) ++i;
-        while (s[k] && lx_skip((unsigned char)s[k])) ++k;
-        if (i>=len || !s[k]) return i>=len && !s[k];
-        if (lx_fold(lx_text[i])!=lx_fold((unsigned char)s[k])) return 0;
-        ++i;
-        ++k;
+    while (lx_space(*text)) ++text;
+    for (unsigned i=0;i<sizeof(lens_exif_brands)/sizeof(lens_exif_brands[0]);++i) {
+        const char *prefix=lens_exif_brands[i].prefix;
+        unsigned n=0;
+        while (prefix[n] && lx_fold(text[n])==lx_fold((unsigned char)prefix[n])) ++n;
+        /* Require a token boundary so e.g. "SigmaX" cannot match "Sigma". */
+        if (!prefix[n] && (!text[n] || lx_space(text[n]))) return lens_exif_brands[i].make;
     }
+    return 0;
 }
 
 static void lx_set(unsigned char *ifd,unsigned tag,unsigned kind,z72_u32 count,z72_u32 value)
@@ -106,22 +99,12 @@ static int lx_text_entry(unsigned char *ifd,unsigned tag,const char *s,z72_u32 b
     *cursor+=count+(count&1u); /* TIFF value offsets are word aligned. */
     return 1;
 }
-/* Worst case of lx_prepare: 3 bytes of padding, a full directory, LensSpecification and two
- * names of at most LX_TEXT bytes each (lx_text_entry refuses longer ones). */
-_Static_assert(LX_OUT>=3+NX_SCAN_BYTES+32+2*(LX_TEXT+1),"lx_out holds the largest appended block");
+/* Allow alignment of the directory and a word followed by the longest supported ASCII value. */
+_Static_assert(LX_OUT>=3+NX_SCAN_BYTES+3+LX_TEXT+1,"lx_out holds the largest appended block");
 
 struct lx_plan {
     z72_u32 end,exif,pointer,offset,total,entries;
 };
-
-static int lx_spec_known(z72_u32 *file,const unsigned char *entry)
-{
-    if (!nx_match(entry,LX_RATIONAL,4)) return 0;
-    z72_u32 at=nx_u32(entry+8);
-    if (at<8 || at>file[6] || file[6]-at<32 || !nx_read(file,at,lx_text,32)) return 0;
-    for (unsigned i=0;i<8;++i) if (!nx_u32(lx_text+4*i)) return 0;
-    return 1;
-}
 
 /* Read pass (read-only handle). Builds the appended block in lx_out. */
 static enum lens_exif_result lx_prepare(z72_u32 *file,struct lx_plan *plan)
@@ -143,24 +126,22 @@ static enum lens_exif_result lx_prepare(z72_u32 *file,struct lx_plan *plan)
         !nx_equal(lx_word,(const unsigned char *)"NIKON Z 7_2",12) ||
         plan->exif<8 || !nx_directory(lx_scan,file,plan->exif)) return LENS_EXIF_LAYOUT;
 
-    const struct lens_exif_name *lens=0;
-    int n=lx_read_text(file,nx_entry(lx_scan,LX_MODEL));
-    for (unsigned i=0;i<sizeof(lens_exif_names)/sizeof(lens_exif_names[0]) && !lens;++i)
-        /* The normalised name matches too, so a second pass is a no-op. */
-        if (lx_like(lens_exif_names[i].camera,n) || lx_like(lens_exif_names[i].model,n)) lens=&lens_exif_names[i];
-    if (!lens) return LENS_EXIF_OTHER;
-    int model_ok=lx_same(lens->model,n);
-    int make_ok=lx_same(lens->make,lx_read_text(file,nx_entry(lx_scan,LX_MAKE)));
-    unsigned char *spec=nx_entry(lx_scan,LX_SPECIFICATION);
-    int spec_ok=lx_spec_known(file,spec);
-    if (model_ok && make_ok && spec_ok) return LENS_EXIF_CURRENT;
+    const unsigned char *make=nx_entry(lx_scan,LX_MAKE);
+    if (make) {
+        int n=lx_read_text(file,make);
+        if (n<0) return LENS_EXIF_LAYOUT;
+        if (n) return LENS_EXIF_CURRENT;
+    }
+    if (lx_read_text(file,nx_entry(lx_scan,LX_MODEL))<=0) return LENS_EXIF_OTHER;
+    const char *brand=lens_exif_brand(lx_text);
+    if (!brand) return LENS_EXIF_OTHER;
 
     unsigned count=nx_u16(lx_scan);
-    unsigned inserts=!nx_entry(lx_scan,LX_MAKE)+(!spec_ok && !spec);
+    unsigned inserts=!make;
     z72_u32 next=nx_u32(lx_scan+2+NX_ENTRY*count);
     /* The new directory must still fit nx_directory on subsequent reads. */
     if (next>=size || 6+NX_ENTRY*(count+inserts)>NX_SCAN_BYTES) return LENS_EXIF_LAYOUT;
-    /* Word-align the appended IFD (TIFF requires even; four keeps RATIONALs aligned). */
+    /* Word-align the appended IFD. */
     z72_u32 pad=(4u-(size&3u))&3u,ifd_at=pad;
     plan->end=size;
     plan->offset=size+pad;
@@ -171,13 +152,7 @@ static enum lens_exif_result lx_prepare(z72_u32 *file,struct lx_plan *plan)
     /* ifd_at makes the IFD's file offset a multiple of four; keep data aligned to the file. */
     z72_u32 cursor=ifd_at+((6+NX_ENTRY*plan->entries+3u)&~3u);
     z72_u32 base=plan->end; /* File offset of lx_out[0]. */
-    if (!spec_ok) {
-        lx_set(ifd,LX_SPECIFICATION,LX_RATIONAL,4,base+cursor);
-        for (unsigned i=0;i<8;++i) nx_put(lx_out+cursor+4*i,lens->specification[i],4);
-        cursor+=32;
-    }
-    if ((!make_ok && !lx_text_entry(ifd,LX_MAKE,lens->make,base,&cursor)) ||
-        (!model_ok && !lx_text_entry(ifd,LX_MODEL,lens->model,base,&cursor))) return LENS_EXIF_LAYOUT;
+    if (!lx_text_entry(ifd,LX_MAKE,brand,base,&cursor)) return LENS_EXIF_LAYOUT;
     if (nx_u16(ifd)!=plan->entries) return LENS_EXIF_LAYOUT;
     nx_put(ifd+2+NX_ENTRY*plan->entries,next,4);
     plan->total=cursor;
@@ -199,7 +174,7 @@ enum lens_exif_result lens_exif_rewrite(const char *path,int (*stop)(void))
 {
     z72_u32 file[10];
     struct lx_plan plan;
-    /* Identify the lens through a read-only handle: other lenses never get a writable open. */
+    /* Skip populated brands and unrecognized models using a read-only handle. */
     if (!card_open(file,path)) return LENS_EXIF_OPEN;
     enum lens_exif_result result=lx_prepare(file,&plan);
     if (!card_close(file) && result==LENS_EXIF_WRITTEN) return LENS_EXIF_OPEN;
@@ -220,8 +195,7 @@ enum lens_exif_result lens_exif_rewrite(const char *path,int (*stop)(void))
     for (unsigned i=0;i<10;++i) file[i]=0;
     if (!nx_open(file,path)) return LENS_EXIF_REOPEN;
     result=LENS_EXIF_REOPEN;
-    /* The directory can be intact even if the next-IFD pointer, rationals or lens
-     * names following it were lost. Verify every byte before publishing the copy. */
+    /* Verify the appended directory and brand before publishing the copy. */
     if (!file[7] && file[6]==plan.end+plan.total && lx_pointer_is(file,plan.pointer,plan.exif) &&
         nx_read(file,plan.end,lx_scan,plan.total) && nx_equal(lx_scan,lx_out,plan.total)) {
         result=LENS_EXIF_COMMIT;

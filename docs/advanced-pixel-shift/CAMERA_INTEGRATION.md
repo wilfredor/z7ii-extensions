@@ -4,10 +4,12 @@ Target: the Nikon Z 7II with firmware C 1.70, the only body and firmware the mod
 for. The merge reads only NEFs with the Z 7II layout (raw 8288 x 5520, 14-bit, checked by
 `nx_find_note` in `extensions/sdk/core/nef_file.c`).
 
-Status: **on a camera the module loads and one merge to the standard DNG has worked
-([SAFETY.md](SAFETY.md), section 7); the advanced formats have never run on one.** Every claim marked "verified" below was
-checked on the host (macOS), with the camera code compiled for the host and the firmware calls
-replaced by stubs, not on the camera.
+The v0.44.0 combined module was verified on a Z 7 II with all six output formats.
+The timings are linked from the [advanced pixel shift overview](README.md). References to
+the host harness below describe checks with firmware calls replaced by stubs.
+
+References to the early emulator and prior-art notes and the desktop benchmark report
+(`RESULTS.md`) point to the original [PR #38](https://github.com/JKWTCN/z7ii-extensions/pull/38/files).
 
 ## Menu and output
 

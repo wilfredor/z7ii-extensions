@@ -49,11 +49,17 @@ static int current(const struct pet_sample *sample)
         z72_subject_af_tick()-sample->tick<=MAX_AGE_MS;
 }
 
-static int fits(unsigned x,unsigned y,const struct z72_subject_af_box *box)
+static int clamp_box(unsigned x,unsigned y,struct z72_subject_af_box *box)
 {
-    return box->width>=16u && box->height>=16u &&
-        x>=box->width/2u && x+box->width/2u<Z72_SUBJECT_AF_WIDTH &&
-        y>=box->height/2u && y+box->height/2u<Z72_SUBJECT_AF_HEIGHT;
+    if (x>=Z72_SUBJECT_AF_WIDTH || y>=Z72_SUBJECT_AF_HEIGHT || box->width<12u || box->height<12u)
+        return 0;
+    unsigned max_w=2u*(x<Z72_SUBJECT_AF_WIDTH-1u-x ? x : Z72_SUBJECT_AF_WIDTH-1u-x);
+    unsigned max_h=2u*(y<Z72_SUBJECT_AF_HEIGHT-1u-y ? y : Z72_SUBJECT_AF_HEIGHT-1u-y);
+    if (box->width>max_w) box->width=max_w;
+    if (box->height>max_h) box->height=max_h;
+    box->x=x;
+    box->y=y;
+    return box->width>=12u && box->height>=12u;
 }
 
 static int nearby(const struct z72_subject_af_box *a,const struct z72_subject_af_box *b)
@@ -72,14 +78,14 @@ static int snapshot_current(u32 epoch)
 static int infer(struct pet_result *next)
 {
     struct z72_subject_af_hit hit;
-    int found=z72_pet_af_peer_infer(pixels,&next->sample.roi,next->sample.epoch,snapshot_current,&hit);
+    int found=z72_pet_af_peer_infer(pixels,&next->sample.roi,next->sample.epoch,next->sample.epoch&3u,snapshot_current,&hit);
     if (found<=0) return found==0;
     next->box=(struct z72_subject_af_box){
         (hit.x*Z72_SUBJECT_AF_WIDTH)>>16,(hit.y*Z72_SUBJECT_AF_HEIGHT)>>16,
         (hit.width*Z72_SUBJECT_AF_WIDTH)>>16,(hit.height*Z72_SUBJECT_AF_HEIGHT)>>16
     };
-    const struct z72_subject_af_box *box=&next->box;
-    if (!fits(box->x,box->y,box)) return 1;
+    struct z72_subject_af_box *box=&next->box;
+    if (!clamp_box(box->x,box->y,box)) return 1;
     unsigned short_side=box->width<box->height ? box->width : box->height;
     next->patch.x=box->x;
     next->patch.y=box->y;
@@ -147,10 +153,11 @@ static void supplement(u32 job,u32 focus,u32 area)
     if (!__atomic_exchange_n(&result_lock,1u,__ATOMIC_ACQUIRE)) {
         struct subject_patch_match match;
         const struct z72_subject_af_box *box=&recent.box;
+        struct z72_subject_af_box out=*box;
         if (recent.confirmed && same_view(&recent.sample,&sample) && sample.tick-recent.sample.tick<=MAX_AGE_MS &&
             subject_patch_track(image,&recent.patch,0,0,0,8,&match) &&
-            z72_subject_af_contains(&sample.roi,match.x,match.y) && fits(match.x,match.y,box) && current(&sample)) {
-            z72_face_write(job,match.x,match.y,box->width,box->height);
+            z72_subject_af_contains(&sample.roi,match.x,match.y) && clamp_box(match.x,match.y,&out) && current(&sample)) {
+            z72_face_write(job,out.x,out.y,out.width,out.height);
             WORD(job+Z72_FACE_COUNT)=1;
             INC(applied);
         }
@@ -168,7 +175,9 @@ void pet_af_install(void)
 
 static void collect(struct z72_diagnostic_log *log)
 {
-    z72_diagnostics_text(log,"model","pr28_baseline_head_q9");
+    z72_diagnostics_text(log,"model","gen3_cascade_s8_w16");
+    u32 m=pet_af_mode();
+    z72_diagnostics_text(log,"mode",m==PET_AF_CAT ? "cat" : m==PET_AF_DOG ? "dog" : "off");
     z72_diagnostics_u32(log,"enabled",!!pet_af_enabled_epoch());
     z72_diagnostics_u32(log,"worker",LOAD(task.started));
     z72_diagnostics_u32(log,"jobs_200",LOAD(jobs_200));

@@ -5,49 +5,82 @@
 
 typedef z72_u32 u32;
 enum { WORDS=1+DISP_LIVE_PAGES, FOLLOW=Z72_LCD_GRID_FOLLOW<<Z72_LCD_GRID_SHIFT };
-static const u32 defaults[WORDS]={DISP_MASTER|15u,DISP_DETAILS|FOLLOW,7,FOLLOW|DISP_HORIZON,
-                                  DISP_DETAILS|DISP_HISTOGRAM|DISP_HIGHLIGHTS};
-static u32 settings[WORDS];
-static struct extension_settings_file file=Z72_EXTENSION_SETTINGS("DISPDEV",0x31505344u,0);
-static int valid_page(u32 page) { return page<DISP_CHOICES; }
-static struct extension_settings_file page_file=Z72_EXTENSION_SETTINGS("DISPPAGE",0x31475044u,valid_page);
+static const u32 defaults[DISP_LIVE_PAGES]={DISP_INFO_MASK|FOLLOW,DISP_BASIC,FOLLOW|DISP_HORIZON,
+                                             DISP_INFO_MASK|DISP_HISTOGRAM|DISP_HIGHLIGHTS};
+static u32 settings[DISP_TARGETS][WORDS];
+
+static int lcd_page(u32 page) { return page<DISP_CHOICES; }
+static int evf_page(u32 page) { return page<DISP_LIVE_PAGES; }
 
 static int valid(const u32 *words,u32 count)
 {
-    /* R2 stored only the page and master switches. */
+    /* R2 stored only the LCD page and master switches. */
     if ((count!=1 && count!=WORDS) || words[0]>=64 || !(words[0]&DISP_PAGES_MASK)) return 0;
     for (u32 i=1;i<count;++i)
         if (words[i]>=1u<<14 || z72_lcd_grid_style(words[i])>Z72_LCD_GRID_FOLLOW) return 0;
     return 1;
 }
 
-int disp_load(void)
+static int valid_evf(const u32 *words,u32 count)
 {
-    u32 words[WORDS];
-    for (u32 i=0;i<WORDS;++i) words[i]=defaults[i];
-    extension_settings_load_record(&file,words,WORDS,valid);
-    for (u32 i=0;i<WORDS;++i) __atomic_store_n(&settings[i],words[i],__ATOMIC_RELEASE);
-    return extension_settings_select(&page_file);
+    return count==WORDS && !(words[0]&DISP_INFO_PAGE) && valid(words,count);
 }
 
-int disp_save_page(u32 page) { return extension_settings_save(&page_file,page); }
+static struct {
+    struct extension_settings_file layout,page;
+    extension_record_valid validate;
+} files[DISP_TARGETS]={
+    [DISP_LCD]={Z72_EXTENSION_SETTINGS("DISPDEV",0x31505344u,0),
+                Z72_EXTENSION_SETTINGS("DISPPAGE",0x31475044u,lcd_page),valid},
+    [DISP_EVF]={Z72_EXTENSION_SETTINGS("EVFDISP",0x31445645u,0),
+                Z72_EXTENSION_SETTINGS("EVFPAGE",0x31505645u,evf_page),valid_evf}
+};
 
-u32 disp_settings(void) { return __atomic_load_n(&settings[0],__ATOMIC_ACQUIRE); }
-u32 disp_components(u32 page) { return __atomic_load_n(&settings[1+page],__ATOMIC_ACQUIRE); }
+int disp_load(enum disp_target target)
+{
+    /* Keep the native viewfinder cycle until explicitly enabled. */
+    u32 words[WORDS]={15u | (target==DISP_LCD ? DISP_MASTER : 0u)};
+    for (u32 i=0;i<DISP_LIVE_PAGES;++i) words[i+1]=defaults[i];
+    extension_settings_load_record(&files[target].layout,words,WORDS,files[target].validate);
+    for (u32 i=0;i<WORDS;++i) __atomic_store_n(&settings[target][i],words[i],__ATOMIC_RELEASE);
+    return extension_settings_select(&files[target].page);
+}
+
+int disp_save_page(enum disp_target target,u32 page)
+{
+    return page<disp_choices(target) && extension_settings_save(&files[target].page,page);
+}
+
+u32 disp_settings(enum disp_target target)
+{
+    return __atomic_load_n(&settings[target][0],__ATOMIC_ACQUIRE);
+}
+
+u32 disp_components(enum disp_target target,u32 page)
+{
+    return page<DISP_LIVE_PAGES ? __atomic_load_n(&settings[target][1+page],__ATOMIC_ACQUIRE) : 0;
+}
 
 /* Menu edits are serialized by the camera UI. Publish only after verified save. */
-static int save(u32 index,u32 value)
+static int save(enum disp_target target,u32 index,u32 value)
 {
-    if (settings[index]==value) return 1;
+    u32 *current=settings[target];
+    if (current[index]==value) return 1;
     u32 next[WORDS];
-    for (u32 i=0;i<WORDS;++i) next[i]=settings[i];
+    for (u32 i=0;i<WORDS;++i) next[i]=current[i];
     next[index]=value;
-    if (!extension_settings_save_record(&file,next,WORDS,valid)) return 0;
-    __atomic_store_n(&settings[index],value,__ATOMIC_RELEASE);
+    if (!extension_settings_save_record(&files[target].layout,next,WORDS,files[target].validate)) return 0;
+    __atomic_store_n(&current[index],value,__ATOMIC_RELEASE);
     disp_settings_changed();
     return 1;
 }
 
-int disp_save_flags(u32 value) { return save(0,value); }
-int disp_save_components(u32 page,u32 value) { return save(1+page,value); }
-int disp_reset_components(u32 page) { return save(1+page,defaults[1+page]); }
+int disp_save_flags(enum disp_target target,u32 value) { return save(target,0,value); }
+int disp_save_components(enum disp_target target,u32 page,u32 value)
+{
+    return page<DISP_LIVE_PAGES && save(target,1+page,value);
+}
+int disp_reset_components(enum disp_target target,u32 page)
+{
+    return page<DISP_LIVE_PAGES && save(target,1+page,defaults[page]);
+}

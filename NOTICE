@@ -3,6 +3,12 @@ Third-party data notices
 
 The code in this repository is under the MIT licence (LICENSE). The data below is not.
 
+Adobe DNG Specification patent license
+--------------------------------------
+
+This product includes DNG technology under license by Adobe.
+https://www.adobe.com/support/downloads/dng/dng_sdk.html
+
 
 Lensfun lens database (CC BY-SA 3.0)
 ------------------------------------
@@ -86,3 +92,10 @@ Reserved" and grants no licence for its data. The core holds 34 measured read-no
 chart, page or data set is copied or distributed. If that use is not acceptable, replace
 the table with values from another source (for example dark frames and flat-frame pairs of
 a Z 7II). Details: docs/advanced-pixel-shift/DESIGN.md, "Noise profile".
+
+Pet AF Gen3 training data
+-------------------------
+
+PR #48 by ADTouGou identifies CatFLW and DogFLW as non-commercial research
+datasets under CC BY-NC 4.0 and lists the other training sources.
+https://github.com/JKWTCN/z7ii-extensions/pull/48

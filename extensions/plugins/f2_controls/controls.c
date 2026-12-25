@@ -16,7 +16,8 @@ enum {
     R1_BUTTONS=7, NAV_RELEASE_SHIFT=16,
     UP_ICON=0xe7, DOWN_ICON=0xe5, LEFT_ICON=0xe6, RIGHT_ICON=0xe4, OK_ICON=0x691,
     REAR_COVER_IMAGE=Z72_F2_LEGACY_EXTRA_BUTTONS, RELEASE_BUTTON_IMAGE, NAV_HIGHLIGHT_IMAGE,
-    GROUP=0x18/4, FACTORY_LABEL=Z72_F2_EXTRA_BUTTONS, DIAL_LABEL=FACTORY_LABEL+1
+    GROUP=0x18/4, FACTORY_LABEL=Z72_F2_EXTRA_BUTTONS, DIAL_LABEL=FACTORY_LABEL+1,
+    OVERFLOW_LABEL=DIAL_LABEL+1
 };
 
 static u32 assignments;
@@ -97,7 +98,7 @@ static int release_mode_page(void)
     return (app==0x10 || app==0x11) && Z72_DISPLAY_WORD(0xb202f728u+4*app)==0xb1823430u;
 }
 
-static u32 route(u32 packet,u32 a,u32 b,u32 c)
+static u32 route(u32 packet,u32 a,u32 b,u32 c,const struct z72_f2_directions *directions)
 {
     static u32 nav_claimed;
     static u32 rear_bindings[2];
@@ -109,13 +110,14 @@ static u32 route(u32 packet,u32 a,u32 b,u32 c)
     u32 held=(menu_delete&1u) ? DELETE_MASK : 0;
     u32 previous=(menu_delete&2u) ? DELETE_MASK : 0;
     u32 borrowed=z72_fn_borrowed();
+    u32 consumed_directions=directions->consumed;
     /* The dial task already received these edges. APPLV reads the stock
      * Fn assignments and could use a borrowed edge to open My Menu. */
-    u32 consumed=z72_fn_dial_borrowed(borrowed);
+    u32 consumed=z72_fn_dial_borrowed(borrowed)|consumed_directions;
     int rear_context=shooting || rear_shortcut_context();
     for (u32 button=0;button<Z72_F2_BUTTONS;++button) {
         int rear=button==Z72_F2_PLAY_BUTTON || button==Z72_F2_RELEASE_BUTTON;
-        if ((!shooting && !rear) || (borrowed&(1u<<button))) continue;
+        if ((!shooting && !rear) || ((borrowed|consumed_directions)&(1u<<button))) continue;
         int down=z72_f2_held(packet,button),was_down=z72_f2_was_held(packet,button);
         if (!down && !was_down) continue;
         u32 binding=button>=Z72_F2_NATIVE_BUTTONS ? z72_f2_active_target(&z72_fn_action,button) : 0;
@@ -155,6 +157,7 @@ static u32 route(u32 packet,u32 a,u32 b,u32 c)
     for (u32 i=0;i<Z72_FN_PACKET_WORDS;++i) mapped[i]=source[i];
     for (u32 button=0;button<Z72_F2_BUTTONS;++button)
         if (consumed&(1u<<button)) z72_f2_clear_key(mapped,button);
+    z72_f2_project_directions(mapped,directions);
     u32 changed_bits=held|previous;
     u32 now=mapped[GROUP]|held;
     u32 before=mapped[GROUP+1]|previous;
@@ -193,6 +196,7 @@ static struct z72_f2_extra_controls controls={
 
 static const unsigned short *label(u32 language,u32 offset)
 {
+    if (offset==OVERFLOW_LABEL) return u"--";
     static const unsigned short *const labels[][DIAL_LABEL+1]={
         {u"Playback button",u"Release mode button",u"Delete button",
          u"Up button",u"Down button",u"Left button",u"Right button",u"OK button",
@@ -218,6 +222,7 @@ static void bind(u32 first,u32 icon)
     controls.button_icon[1]=icon+RELEASE_BUTTON_IMAGE;
     controls.factory_label=first+FACTORY_LABEL;
     controls.dial_label=first+DIAL_LABEL;
+    controls.overflow_label=first+OVERFLOW_LABEL;
     z72_f2_extend(&controls);
 }
 
@@ -244,7 +249,7 @@ static const struct z72_menu_font factory_font={
     factory_glyphs,sizeof(factory_glyphs)/sizeof(*factory_glyphs),factory_font_labels,1
 };
 static const struct z72_menu_resources resources={
-    .labels=DIAL_LABEL+1,.label=label,.icons=sizeof(images)/sizeof(*images),.images=images,
+    .labels=OVERFLOW_LABEL+1,.label=label,.icons=sizeof(images)/sizeof(*images),.images=images,
     .bind=bind,.menu_font=&factory_font
 };
 

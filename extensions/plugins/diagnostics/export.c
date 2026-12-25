@@ -117,13 +117,16 @@ static const volatile unsigned char *slave_exception(void)
 static void collect_exception(struct export_file *file,const char *key,
                               const volatile unsigned char *data)
 {
-    u32 size=data ? exception_length(data) : 0;
+    int complete;
+    u32 size=exception_length(data,&complete);
     const char *state=!data ? "unavailable" : !size ? "none" :
-                      size==EXCEPTION_BYTES ? "incomplete" : "present";
+                      complete ? "present" : "incomplete";
     z72_diagnostics_text(&log,key,state);
-    if (size && size<EXCEPTION_BYTES) {
+    if (complete || size>1u) {
         file->data=data;
         file->size=size;
+        if (!complete)
+            z72_diagnostics_u32(&log,key[0]=='m' ? "master_partial_bytes" : "slave_partial_bytes",size);
     }
 }
 

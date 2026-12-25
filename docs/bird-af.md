@@ -24,6 +24,18 @@ The dedicated bird AF area is saved in `EXTENSIONS/BIRDDEV.CFG` on the module ca
 
 鸟身、鸟头、小鸟与鸟眼的公开数据训练流程，包含小目标缩放合成与定点回放。 Public-data training for bird bodies, heads, small birds, and eyes. [训练指南 / Training guide](af-model-training.md)
 
+## v0.43.0
+
+鸟类 AF 改用两阶段纯整数模型，在同一帧先寻找鸟身、鸟头和小鸟，再在候选区域内定位可见鸟眼。模型按当前帧复核候选。在 `1.70-r5` 上，副 EXPEED 6 完成两阶段推理并回传眼点，主模块将符合条件的候选交给相机 AF。请把配对的 `Z72APP.BIN` 和 `Z72SLV.BIN` 放在同一张卡的根目录。没有可用副模块时，由主模块本地推理。
+
+Bird AF uses a two-stage integer model to locate the body, head, or small bird and refine the visible eye in the same frame. On host `1.70-r5`, the second EXPEED 6 runs both stages and returns the eye point. The main module submits eligible candidates to camera AF. Place the matching `Z72APP.BIN` and `Z72SLV.BIN` files in the root of the same card. The main module runs inference locally when the companion is unavailable.
+
+Z 7 II 真机日志在 `[bird_eye]` 显示 `model=bird_twostage`，记录了 717 次副核往返，平均 34.51 ms，最长 83 ms，零超时。这里的耗时包含主、副核通信。
+
+The Z 7 II log reports `model=bird_twostage` in `[bird_eye]`. It recorded 717 companion round trips, averaging 34.51 ms and peaking at 83 ms, with zero timeouts. These timings include communication between processors.
+
+感谢 nie-yuki 贡献两阶段模型。 Thanks to nie-yuki for contributing the two-stage model. [PR #45](https://github.com/JKWTCN/z7ii-extensions/pull/45)
+
 ## v0.41.0
 
 更新 S4 联合检测和独立鸟眼权重。[权重提交 #32（aa53c2f）](https://github.com/JKWTCN/z7ii-extensions/pull/32)

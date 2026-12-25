@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "trap.h"
 #include "../auto_capture/auto_capture.h"
+#include "../non_cpu_focus/focus_assist.h"
 #include "f2_menu.h"
 #include "photo_menu.h"
 #include "shutter_input.h"
@@ -29,6 +30,7 @@ _Static_assert(sizeof(trap_shot_counts)==TRAP_SHOT_OPTIONS,"Trap focus shot opti
 static z72_u32 trap_full_owned,trap_submitting_full;
 static z72_u32 trap_armed_settings, trap_need_loss, trap_remaining, trap_batch_started;
 static z72_u32 trap_focus_lost, trap_focus_lost_since;
+static z72_u32 trap_mf_loss_session,trap_mf_lost_since,trap_mf_trigger_session;
 static z72_u32 trap_release_started, trap_release_pending, trap_half_owned, trap_accepted, trap_maintenance;
 /* Auto capture asks to keep the half-press between and around its bursts so
  * the camera focuses first. Input task only; menus or playback drop it. */
@@ -135,6 +137,7 @@ static void trap_maintain_input(void *unused)
     if (trap_armed_settings!=options || !trap_photo_context()) {
         trap_armed_settings=options;
         trap_focus_lost=trap_need_loss=trap_remaining=0;
+        trap_mf_loss_session=trap_mf_trigger_session=0;
     }
     if (!trap_photo_context()) trap_half_hold=0;
     if ((trap_half_hold || trap_auto_batch) && trap_manual_input()) trap_stop_auto();
@@ -155,14 +158,21 @@ static void trap_maintain_input(void *unused)
         }
         return;
     }
+    /* The first release can wait for the camera or the synthetic half-press. */
+    if (trap_mf_trigger_session &&
+        (trap_mf_trigger_session!=mf_session() || mf_rangefinder_state(now)!=MF_RANGE_CONFIRMED ||
+         !trap_detection_enabled(options))) {
+        trap_mf_trigger_session=trap_remaining=trap_need_loss=0;
+    }
     if (!trap_remaining) {
+        trap_mf_trigger_session=0;
         trap_auto_batch=0;
         if (!trap_half_hold) trap_release_focus();
         STORE(trap_maintenance,trap_half_owned || trap_half_hold || trap_afon_owned);
         return;
     }
     if (now-trap_batch_started>=BATCH_IDLE_TIMEOUT_MS) {
-        trap_remaining=0;
+        trap_remaining=trap_mf_trigger_session=0;
         trap_release_focus();
         return;
     }
@@ -179,6 +189,7 @@ static void trap_maintain_input(void *unused)
         return;
     }
     --trap_remaining;
+    trap_mf_trigger_session=0;
     trap_release_started=now;
     trap_release_pending=1;
     trap_accepted=0;
@@ -234,18 +245,35 @@ static int trap_shutter_event(z72_u32 callback)
 
 struct trap_focus_sample { z72_u32 time, result, options; };
 
+static int trap_focus_available(z72_u32 options)
+{
+    return trap_detection_enabled(options) && trap_photo_view() && !trap_remaining &&
+        !trap_release_pending && trap_capture_idle();
+}
+
+static void trap_fire_on_focus(z72_u32 options,z72_u32 mf_trigger_session)
+{
+    if (trap_need_loss || (trap_shutter_full() && !LOAD(trap_full_owned))) return;
+    trap_need_loss=1;
+    trap_auto_batch=0;
+    trap_remaining=trap_shot_counts[options>>TRAP_SHOTS_SHIFT];
+    trap_mf_trigger_session=mf_trigger_session;
+    trap_batch_started=tick();
+    STORE(trap_maintenance,1);
+    trap_maintain_input(0);
+}
+
 static void trap_consider_focus(const struct trap_focus_sample *sample)
 {
     z72_u32 options=trap_options();
     z72_u32 age=tick()-sample->time;
 
-    if (sample->options!=options) return;
+    if (sample->options!=options || mf_session()) return;
     if (trap_armed_settings!=options || !trap_photo_context()) {
         trap_armed_settings=options;
         trap_focus_lost=trap_need_loss=trap_remaining=0;
     }
-    if (!trap_detection_enabled(options) || !trap_photo_view() || age>FOCUS_MAX_AGE_MS ||
-        trap_remaining || trap_release_pending || !trap_capture_idle()) return;
+    if (age>FOCUS_MAX_AGE_MS || !trap_focus_available(options)) return;
     if (sample->result==FOCUS_LOST) {
         if (!trap_focus_lost) trap_focus_lost_since=sample->time;
         trap_focus_lost=1;
@@ -253,13 +281,32 @@ static void trap_consider_focus(const struct trap_focus_sample *sample)
     }
     if (trap_focus_lost && sample->time-trap_focus_lost_since>=FOCUS_REARM_MS) trap_need_loss=0;
     trap_focus_lost=0;
-    if (trap_need_loss || (trap_shutter_full() && !LOAD(trap_full_owned))) return;
-    trap_need_loss=1;
-    trap_auto_batch=0;
-    trap_remaining=trap_shot_counts[options>>TRAP_SHOTS_SHIFT];
-    trap_batch_started=tick();
-    STORE(trap_maintenance,1);
-    trap_maintain_input(0);
+    trap_fire_on_focus(options,0);
+}
+
+static void trap_poll_input(void *unused)
+{
+    trap_maintain_input(unused);
+    z72_u32 session=mf_session(),options=trap_options();
+    if (!session || !trap_focus_available(options)) {
+        trap_mf_loss_session=0;
+        return;
+    }
+
+    z72_u32 time=tick();
+    enum mf_range_state state=mf_rangefinder_state(time);
+    if (mf_session()!=session) state=MF_RANGE_UNKNOWN;
+    if (state==MF_RANGE_DEFOCUSED) {
+        if (trap_mf_loss_session!=session) {
+            trap_mf_loss_session=session;
+            trap_mf_lost_since=time;
+        }
+        if (time-trap_mf_lost_since>=FOCUS_REARM_MS) trap_need_loss=0;
+        return;
+    }
+    /* Stale, invalid and off-centre measurements interrupt the loss interval. */
+    trap_mf_loss_session=0;
+    if (state==MF_RANGE_CONFIRMED) trap_fire_on_focus(options,session);
 }
 
 static void trap_native_focus_result(z72_u32 event,const unsigned char *report)
@@ -379,7 +426,7 @@ static void trap_timer(void *arg)
     for (;;) {
         z72_u32 enabled=trap_options()&TRAP_ENABLED;
         if (LOAD(trap_ready) && (enabled || LOAD(trap_maintenance)))
-            CALL(0x10228d59u,void,void (*)(void *),const void *,z72_u32)(trap_maintain_input,0,0);
+            CALL(0x10228d59u,void,void (*)(void *),const void *,z72_u32)(trap_poll_input,0,0);
         CALL(0x103dc539u,void,z72_u32)(enabled || LOAD(trap_maintenance) ? 10 : 80);
     }
 }

@@ -5,16 +5,17 @@
 #include "z72.h"
 
 enum lens_exif_result {
-    LENS_EXIF_WRITTEN,     /* A new Exif IFD was appended and IFD0 now points to it. */
-    LENS_EXIF_CURRENT,     /* Known lens, tags already hold the table values. */
-    LENS_EXIF_OTHER,       /* LensModel not in the table: nothing was opened for writing. */
+    LENS_EXIF_WRITTEN,     /* LensMake was written and verified. */
+    LENS_EXIF_CURRENT,     /* LensMake is already populated. */
+    LENS_EXIF_OTHER,       /* No recognized brand in LensModel. */
     LENS_EXIF_LAYOUT,      /* Not a Z 7II NEF layout this code understands. */
     LENS_EXIF_OPEN,
     LENS_EXIF_CHANGED,     /* The file changed between the read and write passes. */
-    LENS_EXIF_APPEND,      /* Append failed: the original Exif IFD is still referenced. */
+    LENS_EXIF_APPEND,      /* The new brand data could not be staged. */
     LENS_EXIF_REOPEN,
-    LENS_EXIF_COMMIT,      /* Pointer write failed: the original pointer was written back. */
-    LENS_EXIF_STOPPED,     /* stop() before the append or the pointer write: the file reads as before. */
+    LENS_EXIF_COMMIT,      /* Publishing the updated Exif entry failed. */
+    LENS_EXIF_STOPPED,     /* stop() interrupted the rewrite before publishing the brand. */
+    LENS_EXIF_MEMORY,      /* The JPEG Exif segment could not be buffered. */
     LENS_EXIF_RESULTS
 };
 
@@ -22,6 +23,8 @@ enum lens_exif_result {
  * stop (may be 0) is polled right before the append and right before the pointer write;
  * a nonzero answer leaves the old pointer (LENS_EXIF_STOPPED). */
 enum lens_exif_result lens_exif_rewrite(const char *path,int (*stop)(void));
+enum lens_exif_result lens_exif_rewrite_jpeg(const char *path,int (*stop)(void));
+const char *lens_exif_brand(const unsigned char *model);
 
 struct z72_feature_setup;
 int lens_exif_enabled(void);
