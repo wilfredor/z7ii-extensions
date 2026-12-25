@@ -20,6 +20,8 @@
  *                    (FAULT_FULL=short: reports success with a short count instead)
  *   FAULT_CANCEL=n   the n-th stop poll and every later one request a cancel
  *   FAULT_TRACE=path write one line per card operation: index, kind, target, bytes, percent
+ *   HARNESS_POOL_FREE / HARNESS_POOL1_FREE=bytes  reported space in pool 0 / 1
+ *   HARNESS_POOL1_FAIL=1      refuse allocations there even if the query succeeded
  *   FAULT_TIMEOUT=s  watchdog (default 600 s): exit 76 with "HANG" when exceeded
  * Output: one line "status=... ops=... polls=... violations=... open_handles=..." on stdout.
  * violations counts every write-capable access (open for writing, create, rename, delete,
@@ -250,11 +252,22 @@ static u32 st_mkdir(const char *dir,u32 mode)
 /* --- memory, cache, time, image catalogue --- */
 static void st_zero(void *p,u32 n){ memset(p,0,n); }
 static void st_noop2(void *p,u32 n){ (void)p;(void)n; }
-static void *st_alloc(u32 n,u32 pool){ (void)pool; return malloc(n); }
+static void *st_alloc(u32 n,u32 pool)
+{
+    if (pool==1u && getenv("HARNESS_POOL1_FAIL")) return 0;
+    return malloc(n);
+}
 static void st_free(void *p){ free(p); }
 static void st_sleep(u32 n){ (void)n; }
 static u32 st_tick(void){ return (u32)(clock()/(CLOCKS_PER_SEC/1000)); }
-static int st_pool(u32 id,u32 *info){ (void)id; (void)info; return 1; }
+static int st_pool(u32 id,u32 *info)
+{
+    const char *space=getenv(id==2u ? "HARNESS_POOL1_FREE" : "HARNESS_POOL_FREE");
+    if (!space) return 1;
+    info[0]=info[1]=0;
+    info[2]=info[3]=(u32)strtoul(space,0,0);
+    return 0;
+}
 static void *st_image(u32 id){ return (void *)(uintptr_t)(id+1); }
 static const char *st_path(void *image){
     static char p[64]; snprintf(p,sizeof p,"B:\\DCIM\\100NZ7_2\\DSC_%04u.NEF",(unsigned)(uintptr_t)image); return p; }
@@ -289,7 +302,11 @@ void *harness_call(unsigned long a)
     }
     fprintf(stderr,"unstubbed firmware call %#lx\n",a); abort();
 }
-unsigned harness_word(unsigned long a) { (void)a; return 0; }
+unsigned harness_word(unsigned long a)
+{
+    if (a==0xb1f7cbacul+20ul && getenv("HARNESS_POOL1_FREE")) return 2u;
+    return a==0xb1f7cbacul && getenv("HARNESS_POOL_FREE") ? 1u : 0u;
+}
 
 static int stop(void) { ++polls; return cancel_at && polls>=cancel_at; }
 static void progress(unsigned p) { last_percent=p; }

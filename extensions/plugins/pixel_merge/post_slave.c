@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "pixel_merge.h"
 #include "post_peer.h"
+#include "post_window.h"
 #include "slave_peer.h"
 #include "pixels.h"
 #include "placement.h"
@@ -63,6 +64,41 @@ static int merge_write(int file,const void *data,unsigned bytes)
 
 static int post_continue(void) { return 0; }
 
+static int post_seal(volatile struct merge_post_tail *tail,uint32_t nonce,unsigned bytes)
+{
+    __asm__ volatile("dsb sy" ::: "memory");
+    tail->bytes=bytes;
+    tail->check=nonce^bytes^MERGE_POST_CHECK;
+    __asm__ volatile("dsb sy" ::: "memory");
+    tail->nonce=nonce;
+    __asm__ volatile("dsb sy" ::: "memory");
+    /* A read cannot overtake the writes queued before it on the link. */
+    return tail->nonce==nonce && tail->bytes==bytes;
+}
+
+/* The master left this job's nonce in the buffer. Read it through the window before the
+ * first write, so that a wrong mapping can never be written to. */
+static int post_link(const struct merge_post_buffer *buffer)
+{
+    unsigned bytes=buffer->config.band_bytes;
+    uint32_t nonce=buffer->request.nonce;
+    unsigned char *to=merge_window_map(buffer->request.inbox,bytes+MERGE_POST_TAIL_BYTES);
+    if (!to || !nonce) return 0;
+    volatile struct merge_post_tail *tail=(void *)(to+bytes);
+    if (*(const volatile uint32_t *)to!=nonce || tail->nonce!=~nonce || tail->bytes!=bytes) return 0;
+    return post_seal(tail,nonce,0);
+}
+
+static int post_push(const struct merge_post_buffer *buffer,const void *data,unsigned bytes)
+{
+    unsigned size=buffer->config.band_bytes;
+    if (!buffer->request.inbox || !bytes || bytes>size) return 0;
+    unsigned char *to=merge_window_map(buffer->request.inbox,size+MERGE_POST_TAIL_BYTES);
+    if (!to) return 0;
+    __aeabi_memcpy4(to,data,bytes);
+    return post_seal((void *)(to+size),buffer->request.nonce,bytes);
+}
+
 static unsigned post_init(struct merge_post_buffer *buffer)
 {
     const struct merge_post_config *c=&buffer->config;
@@ -81,6 +117,7 @@ static unsigned post_init(struct merge_post_buffer *buffer)
             .center_y=c->center_y,.factors=factors,.radius_x=(void *)(factors+MERGE_CA_RADIUS_SIZE),
             .rows=(void *)(merge_post_lookup(buffer)+c->lookup_bytes)};
         z72_slave_peer_invalidate(factors,c->lookup_bytes);
+        merge_ca_prepare(&post.ca);
     }
     if (c->format==MERGE_NEFX) {
         if (c->format_bytes<NEFX_PREVIEW_BYTES) return 0;
@@ -124,7 +161,12 @@ unsigned merge_post_slave_work(struct merge_post_buffer *buffer,unsigned bytes)
     if (action==MERGE_POST_INIT) return post_init(buffer);
     if (post.buffer!=buffer) return 0;
     post.encoded=0;
-    buffer->reply.bytes=buffer->reply.rows=0;
+    buffer->reply.bytes=buffer->reply.rows=buffer->reply.pushed=0;
+    if (action==MERGE_POST_LINK) {
+        buffer->reply.pushed=post_link(buffer);
+        z72_slave_peer_clean(&buffer->reply,sizeof(buffer->reply));
+        return 1;
+    }
     if (action==MERGE_POST_INPUT) {
         unsigned bank=buffer->request.bank,count=buffer->request.count;
         if (bank>1 || !count || count>MERGE_POST_INPUTS) return 0;
@@ -173,7 +215,10 @@ unsigned merge_post_slave_work(struct merge_post_buffer *buffer,unsigned bytes)
                 !merge_jpeg_flush(0,post.jpeg)) return 0;
             n=post.encoded;
             if (n) z72_slave_peer_clean(merge_post_encoded(buffer),n);
-        } else if (n) z72_slave_peer_clean(band,n);
+        } else if (n) {
+            buffer->reply.pushed=post_push(buffer,band,n);
+            z72_slave_peer_clean(band,n);
+        }
         buffer->reply.bytes=n;
         buffer->reply.rows=rows;
     } else if (action==MERGE_POST_FINISH) {

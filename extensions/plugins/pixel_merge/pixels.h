@@ -11,6 +11,27 @@ _Static_assert(MERGE_LEFT>=1+MERGE_HALO && MERGE_LEFT+MERGE_WIDTH+MERGE_HALO<=ME
                MERGE_TOP>=MERGE_HALO && MERGE_TOP+MERGE_HEIGHT+2+MERGE_HALO<=MERGE_RAW_HEIGHT &&
                MERGE_HEIGHT%MERGE_ROWS==0,"Shifted merge bands stay inside the RAW strip");
 
+/* Four consecutive grid positions supply a complete RGB row at one output
+ * phase. After shifting the source pointers, an even row is
+ *   R G / G R / G B / B G  (frames a, b, c, d).
+ * Reverse the four pointers for odd rows. The second cycle of an 8/32-shot
+ * set adds to the first, preserving both green samples until final output. */
+static inline __attribute__((always_inline))
+void merge_quad_row(unsigned short *restrict row,const unsigned short *a,const unsigned short *b,
+                    const unsigned short *c,const unsigned short *d,unsigned step,int add)
+{
+    for (unsigned x=0;x<MERGE_WIDTH;x+=2) {
+        unsigned short *out=row+x*step;
+        if (add) {
+            out[0]+=a[x]; out[1]+=b[x]+d[x]; out[2]+=c[x];
+            out[step]+=b[x+1]; out[step+1]+=a[x+1]+c[x+1]; out[step+2]+=d[x+1];
+        } else {
+            out[0]=a[x]; out[1]=b[x]+d[x]; out[2]=c[x];
+            out[step]=b[x+1]; out[step+1]=a[x+1]+c[x+1]; out[step+2]=d[x+1];
+        }
+    }
+}
+
 static inline __attribute__((always_inline))
 unsigned short merge_srgb_sample(const unsigned short *lut,unsigned value)
 {
