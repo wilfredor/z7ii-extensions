@@ -217,8 +217,11 @@ unsigned merge_post_slave_work(struct merge_post_buffer *buffer,unsigned bytes)
             if (n) z72_slave_peer_clean(merge_post_encoded(buffer),n);
         } else if (n) {
             buffer->reply.pushed=post_push(buffer,band,n);
-            z72_slave_peer_clean(band,n);
         }
+        /* The master writes the next strip straight to this buffer's DRAM. Leave no dirty line
+         * behind, or its write-back could land on top of that strip. The result may be shorter
+         * than what was written here: JPEG, packed NEFX, and the first strips with a CA margin. */
+        z72_slave_peer_clean(band,c->band_bytes);
         buffer->reply.bytes=n;
         buffer->reply.rows=rows;
     } else if (action==MERGE_POST_FINISH) {
