@@ -76,6 +76,8 @@ static void merge_worker(void *arg)
             STORE(job.result,result);
 #ifdef Z72_PIXEL_MERGE_PEER
             STORE(last_elapsed_ms,merge_tick()-start);
+            /* Timings live in RAM and are lost when the camera sleeps. */
+            if (!z72_photo_powering_off()) z72_diagnostics_autosave();
 #endif
         } else {
             merge_sleep(50);

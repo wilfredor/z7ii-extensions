@@ -155,13 +155,15 @@ static int write_log(int file,const struct export_file *source)
     return 1;
 }
 
-static int save_log(char drive)
+static int save_log(char drive,int exceptions)
 {
     struct export_file files[3]={0};
     static const char *const names[]={"Z72DG000","EXMAS000","EXSLA000"};
-    append(&log,"\r\n[exception]\r\n");
-    collect_exception(&files[1],"master",(const volatile unsigned char *)0x12960000u);
-    collect_exception(&files[2],"slave",slave_exception());
+    if (exceptions) {
+        append(&log,"\r\n[exception]\r\n");
+        collect_exception(&files[1],"master",(const volatile unsigned char *)0x12960000u);
+        collect_exception(&files[2],"slave",slave_exception());
+    }
     if (log.overflow || !extension_settings_directory_ready(drive)) return 0;
     files[0].data=(const volatile unsigned char *)log.bytes;
     files[0].size=log.size;
@@ -217,18 +219,26 @@ static const struct z72_menu_input_client menu_input={
     .active=feedback_active,.after=reset_feedback_on_leave
 };
 
+/* The menu and the merge task share one log buffer. Whoever comes second gives up. */
+static int run_export(int exceptions)
+{
+    static u32 busy;
+    char drive=extension_settings_module_drive();
+    if ((drive!='A' && drive!='B') || __atomic_exchange_n(&busy,1,__ATOMIC_ACQUIRE)) return 0;
+    collect_log(drive);
+    int saved=save_log(drive,exceptions);
+    __atomic_store_n(&busy,0,__ATOMIC_RELEASE);
+    return saved;
+}
+
+void z72_diagnostics_autosave(void) { run_export(0); }
+
 static u32 export_log(u32 a,u32 b,u32 c,u32 d)
 {
     (void)a; (void)b; (void)c; (void)d;
     feedback_visible=0;
     z72_setup_menu_refresh_status(&setup);
-    char drive=extension_settings_module_drive();
-    int saved=0;
-    if (drive=='A' || drive=='B') {
-        collect_log(drive);
-        saved=save_log(drive);
-    }
-    feedback_visible=saved;
+    feedback_visible=run_export(1);
     /* Native confirmation redraws the row from its descriptor. */
     z72_setup_menu_refresh_status(&setup);
     return 0;
